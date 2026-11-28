@@ -53,12 +53,25 @@ from uro_core.rulesets.uro_composable.resolvers import Pool, Resolver, TwoD6, ro
 
 _STRICT = ConfigDict(extra="forbid")
 _ADVANCE = "advance"  # the id of the one pending choice: the advancement
+_PACK = "pack"  # the id of the standing choice: what the character carries (D-120)
+_MAX_COUNT = 999  # of one carried thing
 
 
 class TrackState(BaseModel):
     value: int
     min: int
     max: int
+
+
+class Carried(BaseModel):
+    """One thing in a character's pack (D-120): its name, the tags it carries, how many, and the
+    slot it is in use in ("" while packed away)."""
+
+    id: str
+    name: str
+    tags: list[str] = Field(default_factory=list)
+    count: int = 1
+    slot: str = ""
 
 
 class Sheet(BaseModel):
@@ -70,6 +83,7 @@ class Sheet(BaseModel):
     picks: dict[str, list[str]] = Field(default_factory=dict)
     pending: list[str] = Field(default_factory=list)
     sizes: dict[str, int] = Field(default_factory=dict)  # a track's size, when a foe tier set it
+    pack: list[Carried] = Field(default_factory=list)  # what it carries, in a game with a pack
 
 
 class Spec(BaseModel):
@@ -165,6 +179,68 @@ def _resize(defn: Definition, sheet: Sheet, *, fresh: bool = False) -> None:
         del sheet.tracks[gone]
 
 
+def _free(defn: Definition, sheet: Sheet, slot: D.PackSlot, but: str = "") -> int:
+    """How many more things a slot takes, not counting the thing `but`."""
+    return slot.room - sum(1 for c in sheet.pack if c.slot == slot.key and c.id != but)
+
+
+def _fits(defn: Definition, sheet: Sheet, thing: Carried) -> list[str]:
+    """The slots a carried thing may go into now: one of its tags fits, and there is room."""
+    if defn.pack is None:
+        return []
+    return [
+        s.key
+        for s in defn.pack.slots
+        if s.key != thing.slot
+        and any(t in s.fits for t in thing.tags)
+        and _free(defn, sheet, s, thing.id) > 0
+    ]
+
+
+def _carry(
+    defn: Definition,
+    sheet: Sheet,
+    name: str,
+    tags: list[str],
+    *,
+    count: int = 1,
+    ready: bool = False,
+) -> Carried:
+    """Put a thing in the pack: one more of a packed thing of the same name and tags, or a new
+    one (into the first slot it fits when `ready`)."""
+    same = next(
+        (
+            c
+            for c in sheet.pack
+            if not c.slot and c.name.casefold() == name.casefold() and c.tags == tags
+        ),
+        None,
+    )
+    if same is not None and not ready:
+        same.count = min(same.count + count, _MAX_COUNT)
+        return same
+    taken = {c.id for c in sheet.pack}
+    thing = Carried(
+        id=next(f"p{n}" for n in range(1, len(taken) + 2) if f"p{n}" not in taken),
+        name=name,
+        tags=list(tags),
+        count=min(count, _MAX_COUNT),
+    )
+    sheet.pack.append(thing)
+    if ready:
+        thing.slot = next(iter(_fits(defn, sheet, thing)), "")
+    return thing
+
+
+def _in_use(defn: Definition, sheet: Sheet) -> list[str]:
+    """The tags of what a character has in use: the things in a slot, or with no slots declared,
+    everything in the pack."""
+    if defn.pack is None:
+        return []
+    known = {s.key for s in defn.pack.slots}
+    return [t for c in sheet.pack if not known or c.slot in known for t in c.tags]
+
+
 def _tier(defn: Definition, threat: str) -> D.FoeTier | None:
     """The foe tier a threat word picks, if any."""
     return next((f for f in defn.foes if threat and threat in f.threat), None)
@@ -176,6 +252,11 @@ def load(defn: Definition, sheet: SheetDict) -> Sheet:
     earlier version, another campaign's game on the same branch) still reads."""
     s = Sheet.model_validate(sheet)
     s.ratings = {r.key: s.ratings.get(r.key, defn.base_step(r.key)) for r in defn.ratings}
+    if defn.pack is not None:  # a slot the definition no longer has holds nothing
+        known = {slot.key for slot in defn.pack.slots}
+        for thing in s.pack:
+            if thing.slot not in known:
+                thing.slot = ""
     _resize(defn, s)
     return s
 
@@ -293,6 +374,9 @@ def build(
         for key, bonus in option.ratings.items():
             sheet.ratings[key] = scale.clamp(sheet.ratings[key] + bonus)
         sheet.tags += [t for t in option.tags if t not in sheet.tags]
+        if defn.pack is not None:  # what a pick gives to hold goes in the pack, in use if it fits
+            for held in option.holdings:
+                _carry(defn, sheet, held.name, list(held.tags), ready=True)
     _resize(defn, sheet, fresh=True)
     return sheet, problems, left
 
@@ -347,9 +431,11 @@ class _Encounter(EncounterState):
     round: int = 1
 
 
-def _gear(holdings: list[Holding]) -> list[str]:
+def _gear(holdings: list[Holding], in_use: list[str] | None = None) -> list[str]:
+    """The tags whose `gear` rules a character has: those on what the engine says it holds, and
+    those on what its pack has in use (D-120)."""
     tags = [t for h in holdings for t in h.data.get("tags", []) if isinstance(t, str)]
-    return sorted(set(tags))
+    return sorted({*tags, *(in_use or [])})
 
 
 class _Attempt(BaseModel):
@@ -528,7 +614,10 @@ class UroComposable:
 
     def starting_holdings(self, spec: CharSpec) -> list[Holding]:
         """The things a spec's picks give its character to hold from the start. Optional on the
-        port (D-114); the engine makes them items."""
+        port (D-114); the engine makes them items. A game with a pack keeps them in the sheet
+        instead (D-120), so there is nothing for the engine to hold."""
+        if self.d.pack is not None:
+            return []
         try:
             sheet, _, _ = build(self.d, Spec.model_validate(spec.data), spec.threat)
         except ValidationError:
@@ -547,7 +636,33 @@ class UroComposable:
         return s.model_dump()
 
     def pending_choices(self, sheet: SheetDict) -> list[Choice]:
-        s, adv = load(self.d, sheet), self.d.advancement
+        s = load(self.d, sheet)
+        return [*self._advance_choice(s), *self._pack_choice(s)]
+
+    def _pack_choice(self, s: Sheet) -> list[Choice]:
+        """The standing choice of a game with a pack (D-120): what may be done with each carried
+        thing now, and whether one may be added. Answered with `{do: add | ready | stow | use |
+        drop, …}`; it is never settled, so it is always here."""
+        pack = self.d.pack
+        if pack is None:
+            return []
+        options: list[dict[str, Any]] = [
+            {
+                "thing": c.id,
+                "name": c.name,
+                "count": c.count,
+                "tags": list(c.tags),
+                "slot": c.slot,
+                "ready": _fits(self.d, s, c),
+            }
+            for c in s.pack
+        ]
+        if len(s.pack) < pack.room:
+            options.append({"add": True, "kinds": list(pack.claim)})
+        return [Choice(id=_PACK, prompt="What you carry", options=options, standing=True)]
+
+    def _advance_choice(self, s: Sheet) -> list[Choice]:
+        adv = self.d.advancement
         if adv is None or _ADVANCE not in s.pending:
             return []
         if isinstance(adv, D.BudgetChoice):
@@ -575,6 +690,9 @@ class UroComposable:
 
     def answer_choice(self, sheet: SheetDict, choice_id: str, answer: dict[str, Any]) -> SheetDict:
         s, adv = load(self.d, sheet), self.d.advancement
+        if choice_id == _PACK:
+            self._manage(s, answer)
+            return s.model_dump()
         assert adv is not None
         if isinstance(adv, D.BudgetChoice):
             self._spend(s, adv, answer)
@@ -596,6 +714,76 @@ class UroComposable:
             if _ADVANCE in s.pending:  # (a track whose lowest is its highest can't happen)
                 s.pending.remove(_ADVANCE)
         return s.model_dump()
+
+    def _manage(self, s: Sheet, answer: dict[str, Any]) -> None:
+        """One thing done with the pack (D-120). Refused with why: a thing that isn't there, a
+        slot it doesn't fit or that is full, a tag a player may not claim, a pack with no room."""
+        pack = self.d.pack
+        assert pack is not None
+
+        def refuse(message: str, *loc: str) -> CharSpecError:
+            return CharSpecError([SpecProblem(loc=list(loc), message=message)])
+
+        def number(key: str, default: int) -> int:
+            n = answer.get(key, default)
+            if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= _MAX_COUNT:
+                raise refuse(f"a whole number from 1 to {_MAX_COUNT}", key)
+            return n
+
+        do = answer.get("do")
+        if do == "add":
+            if set(answer) - {"do", "name", "kind", "count"}:
+                raise refuse("answer with {do: add, name, kind?, count?}")
+            name = answer.get("name")
+            if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120:
+                raise refuse("a name of 1 to 120 characters", "name")
+            kind = answer.get("kind")
+            if kind is not None and kind not in pack.claim:
+                allowed = ", ".join(pack.claim) or "none"
+                raise refuse(f"a kind a player may give a thing here: {allowed}", "kind")
+            tags = [kind] if isinstance(kind, str) else []
+            new = not any(
+                not c.slot and c.name.casefold() == name.strip().casefold() and c.tags == tags
+                for c in s.pack
+            )
+            if new and len(s.pack) >= pack.room:
+                raise refuse(f"the pack holds {pack.room} different things")
+            _carry(self.d, s, name.strip(), tags, count=number("count", 1))
+            return
+        if do not in ("ready", "stow", "use", "drop"):
+            raise refuse("do is one of: add, ready, stow, use, drop", "do")
+        thing = next((c for c in s.pack if c.id == answer.get("thing")), None)
+        if thing is None:
+            raise refuse("no such thing in the pack", "thing")
+        if do == "ready":
+            if set(answer) - {"do", "thing", "slot"}:
+                raise refuse("answer with {do: ready, thing, slot}")
+            slot = next((x for x in pack.slots if x.key == answer.get("slot")), None)
+            if slot is None:
+                raise refuse("no such slot", "slot")
+            if not any(t in slot.fits for t in thing.tags):
+                raise refuse(f"{thing.name} doesn't go there", "slot")
+            if _free(self.d, s, slot, thing.id) < 1:
+                raise refuse(f"no room there: it takes {slot.room}", "slot")
+            if thing.count > 1:  # one of a stack goes into use; the rest stay packed
+                thing.count -= 1
+                thing = _carry(self.d, s, thing.name, thing.tags, ready=True)
+            thing.slot = slot.key
+        elif do == "stow":
+            if set(answer) - {"do", "thing"}:
+                raise refuse("answer with {do: stow, thing}")
+            name, tags = thing.name, thing.tags
+            s.pack.remove(thing)
+            _carry(self.d, s, name, tags, count=thing.count)  # back among any like it
+        else:  # use one, or drop some: either way there are fewer
+            if set(answer) - {"do", "thing", "count"}:
+                raise refuse(f"answer with {{do: {do}, thing, count?}}")
+            gone = number("count", 1 if do == "use" else thing.count)
+            if gone > thing.count:
+                raise refuse(f"there are {thing.count}", "count")
+            thing.count -= gone
+            if thing.count == 0:
+                s.pack.remove(thing)
 
     def _spend(self, s: Sheet, adv: D.BudgetChoice, answer: dict[str, Any]) -> None:
         raises = answer.get("ratings")
@@ -796,7 +984,8 @@ class UroComposable:
         action, rating = found
         before = load(self.d, req.sheet)
         sheet = before.model_copy(deep=True)
-        tried = self._attempt(sheet, _gear(req.holdings), action, rating, rng)
+        gear = _gear(req.holdings, _in_use(self.d, sheet))
+        tried = self._attempt(sheet, gear, action, rating, rng)
         for cost in tried.paid:
             _move(self.d, sheet, cost.track, by=-cost.by)
         for effect in tried.effects:  # outside a fight there is no target: only what lands on self
@@ -829,7 +1018,8 @@ class UroComposable:
 
     def _fighter(self, c: Combatant) -> _Fighter:
         sheet = load(self.d, c.sheet)  # a sheet from before a definition changed still plays
-        return _Fighter(actor_id=c.actor_id, team=c.team, sheet=sheet, gear=_gear(c.holdings))
+        gear = _gear(c.holdings, _in_use(self.d, sheet))
+        return _Fighter(actor_id=c.actor_id, team=c.team, sheet=sheet, gear=gear)
 
     def start_encounter(self, ctx: EncounterCtx, rng: Rng) -> EncounterState:
         fighters = {c.actor_id: self._fighter(c) for c in ctx.combatants}

@@ -9,6 +9,26 @@ capability map is [`docs/16-honesty-ledger.md`](docs/16-honesty-ledger.md).
 
 ## [Unreleased]
 
+No migration.
+
+### Added
+
+- **A game may keep what its characters carry (D-120).** `uro-composable` takes an optional
+  `pack` in its definition: `slots` a carried thing may be in use in (`key`, `label`, `fits`,
+  `room`), how many different things fit (`room`), and the tags a player may give a thing they
+  add (`claim`). The sheet then carries `pack: [{id, name, tags, count, slot}]`; what a pick
+  gives to hold goes there (and `starting_holdings` gives the engine nothing), and a thing's
+  tags reach the `gear` rules only while it is in a slot. A player manages it by answering the
+  standing choice `pack` with `{do: add | ready | stow | use | drop, …}`. A definition without
+  `pack` plays as before.
+- **`Choice.standing`** (and `ChoiceOut.standing`): a choice that is always there to be made,
+  never waiting to be settled. The CLI lists it with the character and no longer announces it
+  after every beat.
+
+### Changed
+
+- A `uro-composable` sheet dump carries a `pack` key (empty in a game without one).
+
 ## [0.23.0] - 2026-11-22
 
 No migration.

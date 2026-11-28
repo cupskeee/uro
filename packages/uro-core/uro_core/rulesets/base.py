@@ -292,6 +292,10 @@ class Choice(BaseModel):
     id: str
     prompt: str
     options: list[dict[str, Any]] = Field(default_factory=list)
+    # A choice that is always there to be made, never something waiting to be settled (D-120):
+    # what a character has in hand, say. A client lists it with the character rather than
+    # announcing it, and answering it leaves it standing.
+    standing: bool = False
 
 
 def pending_choices(ruleset: Any, sheet: Sheet | None) -> list[Choice]:

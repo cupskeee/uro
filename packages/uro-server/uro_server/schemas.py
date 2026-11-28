@@ -635,6 +635,7 @@ class ChoiceOut(Out):
     id: str
     prompt: str
     options: list[dict[str, Any]]
+    standing: bool = False  # D-120: always there to be made, never waiting to be settled
 
 
 class CharacterOut(Out):

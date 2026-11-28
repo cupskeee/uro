@@ -276,6 +276,32 @@ class GearRule(BaseModel):
     modifier: Modifier
 
 
+class PackSlot(BaseModel):
+    """A place a carried thing may be in use (a hand, the body): which tags fit it, and how many
+    things it takes at once."""
+
+    model_config = _STRICT
+
+    key: Key
+    label: Text = ""
+    fits: list[Key] = Field(min_length=1, max_length=12)
+    room: int = Field(1, ge=1, le=12)
+
+
+class Pack(BaseModel):
+    """What a character carries, kept in the SHEET and so the game's own (D-120): a game without
+    this has no pack at all. `slots` are where a carried thing may be in use; with any declared, a
+    thing's tags mean something (`gear`) only while it sits in one. `room` is how many different
+    things fit. `claim` lists the tags a player may give a thing they add themselves (none: a
+    thing a player adds is only ever a thing)."""
+
+    model_config = _STRICT
+
+    slots: list[PackSlot] = Field(default_factory=list, max_length=12)
+    room: int = Field(_MAX_ITEMS, ge=1, le=_MAX_ITEMS)
+    claim: list[Key] = Field(default_factory=list, max_length=12)
+
+
 class Encounter(BaseModel):
     """Turn order: by a rating (highest first), `alternate` (as they entered) or `simultaneous`
     (everyone commits, then the round resolves at once). `award` is given to each player
@@ -444,6 +470,9 @@ class Definition(BaseModel):
     threat_measures: Text = ""
     threat_examples: Text = ""
     ready_made: list[ReadyMade] = Field(default_factory=list, max_length=_MAX_ITEMS)
+    # What a character carries, as the game's own state in the sheet (D-120). None: no pack; what
+    # a pick gives to hold becomes the engine's held things, as before.
+    pack: Pack | None = None
 
     # --- lookups ---
 
@@ -584,6 +613,10 @@ class Definition(BaseModel):
                 if word in claimed:
                     problems.append(f"foe tier {f.key}: threat {word!r} already picks a tier")
                 claimed.add(word)
+        if self.pack is not None:
+            slots = [s.key for s in self.pack.slots]
+            for dup in sorted(k for k, n in Counter(slots).items() if n > 1):
+                problems.append(f"pack slot {dup!r} is declared twice")
         if problems:
             raise ValueError("; ".join(problems))
         return self

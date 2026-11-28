@@ -67,6 +67,10 @@ reaches the player's own character read as `reads`. `CheckResult.player_view` is
 player may see, the ruleset's choice (the built-ins: the actor's own dice, modifier, total, the
 difficulty faced and the band); the engine sends it only for the acting player's own character.
 
+**A standing choice (D-120).** `Choice.standing = true` marks a choice that is always there to be
+made and is never settled by an answer (what a character has in hand); a client lists it with the
+character instead of announcing it.
+
 **Choices left for the player (D-113, optional).** A ruleset may leave a choice on a character (how
 it grows, what a setback costs): `pending_choices(sheet)` derives them from the sheet, so a choice is
 event-sourced and forks with the character, and `answer_choice` returns the sheet after the player's
@@ -275,6 +279,16 @@ The settings are `{definition, resolver}`:
     `triggers`, `difficulty`, `cost`, `harm`, `in_fight`, and `effects` per band:
     `{adjust, by | to, who}`, `{tag, who}`, `{untag, who}`, `{leave: true}`.
   - `gear`: `{tag, modifier}`, what a tag on a held thing (`data.tags`) means while it is held.
+  - `pack` (D-120): what a character carries, kept in the sheet. `slots` (`key`, `label`, the
+    tags it `fits`, `room`), `room` (how many different things), `claim` (the tags a player may
+    give a thing they add). The sheet then has `pack: [{id, name, tags, count, slot}]`; what a
+    pick gives to hold goes there, in a slot when it fits, and the engine is handed nothing to
+    hold. A carried thing's tags reach `gear` only while it is in a slot (with no slots, while
+    carried). The player answers the standing choice `pack` with `{do: "add", name, kind?,
+    count?}`, `{do: "ready", thing, slot}`, `{do: "stow", thing}`, `{do: "use", thing,
+    count?}` or `{do: "drop", thing, count?}`; its options list each thing (`thing`, `name`,
+    `count`, `tags`, `slot`, the slots it may go to now as `ready`) and `{add: true, kinds}`
+    while there is room. It sees the sheet alone: it doesn't know a fight is on.
   - `lists` of options (each may give tags, steps, room on a track, things to hold), `creation`
     (`array`, `budget`, `roll`, `pick`) and `advancement` (`budget` or `pick`, with `then`).
   - `encounter` (`by`: a rating, `alternate` or `simultaneous`; `award`), `foes` (tiers, each
