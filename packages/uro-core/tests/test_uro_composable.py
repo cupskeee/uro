@@ -1298,6 +1298,122 @@ def test_a_pack_that_weighs_past_its_limit_tags_its_carrier() -> None:
         _manage(game, sheet, do="add", name="x", weight=1001)
 
 
+# --- what the phase-end review found (corrections to D-120..D-125) ---
+
+
+def test_one_of_a_stack_readied_is_the_same_thing_in_every_way() -> None:
+    game = _game(_THINGS)
+    rune = [{"applies_to": ["strike"], "change": {"step": 2}}]
+    sheet = _manage(
+        game, _sheet(game, _HERO), do="add", name="a rune dagger", kind="weapon", count=3,
+        weight=2, modifiers=rune, labels={"rarity": "rare"},
+    )  # fmt: skip
+    assert "burdened" in sheet["tags"]  # six against a limit of five
+    stack = _thing(sheet, "a rune dagger")
+    sheet = _manage(game, sheet, do="ready", thing=stack["id"], slot="hand")
+    held = next(c for c in sheet["pack"] if c["name"] == "a rune dagger" and c["slot"])
+    assert (held["count"], held["weight"], held["labels"]) == (1, 2, {"rarity": "rare"})
+    assert held["modifiers"] == stack["modifiers"]
+    assert "burdened" in sheet["tags"]  # nothing was put down
+    full = _game(_with(_THINGS, pack={**_THINGS["definition"]["pack"], "room": 4, "load": None}))
+    crowded = _manage(full, _sheet(full, _HERO), do="add", name="a dart", kind="weapon", count=2)
+    with pytest.raises(CharSpecError):  # the one readied would be a fifth different thing
+        _manage(full, crowded, do="ready", thing=_thing(crowded, "a dart")["id"], slot="hand")
+
+
+def test_what_a_use_lends_is_held_to_craft_in_all_and_a_second_use_renews_it() -> None:
+    game = _game(_THINGS)  # craft: two modifiers of up to five, two acts
+    sheet = _sheet(game, _HERO)
+    lend = {"lend": [{"applies_to": ["strike"], "change": {"step": 5}}], "acts": 1,
+            "lasts": "encounter"}  # fmt: skip
+    for too_much in ([lend, lend, lend], [{**lend, "acts": 2}, lend]):
+        with pytest.raises(CharSpecError):
+            _manage(game, sheet, do="add", name="a horn", use=too_much, charges={"max": 9})
+    sheet = _manage(game, sheet, do="add", name="a horn", use=[lend, lend], charges={"max": 9})
+    horn = _thing(sheet, "a horn")["id"]
+    bare = _strike_step(game, _sheet(game, _HERO))
+    sheet = _manage(game, sheet, do="use", thing=horn, count=5)
+    assert len(sheet["lent"]) == 2 and _strike_step(game, sheet) == bare + 10
+    # the game's own draught too: three drunk are one lent, not three
+    oiled = _carrying(game, "oil", "oil", "oil")
+    oiled = _manage(game, oiled, do="use", thing=_thing(oiled, "blade oil")["id"], count=3)
+    assert len(oiled["lent"]) == 1
+    # remaking a thing refills nothing
+    sheet = _manage(game, sheet, do="craft", thing=horn, charges={"max": 9})
+    assert _thing(sheet, "a horn")["charges"]["value"] == 4
+
+
+def test_a_one_check_lend_waits_for_a_check_it_counts_in() -> None:
+    pack = deepcopy(_THINGS["definition"]["pack"])
+    pack["wares"].append(
+        {"key": "rage", "name": "a red brew", "use": [{"lasts": "check", "lend": [
+            {"applies_to": ["strike"], "when": {"has": ["marked"]}, "change": {"step": 2}}]}]}
+    )  # fmt: skip
+    game = _game(_with(_THINGS, pack=pack))
+    sheet = _carrying(game, "rage")
+    sheet = _manage(game, sheet, do="use", thing=_thing(sheet, "a red brew")["id"])
+    calm = _check(game, sheet, "strike.str", 1)
+    assert calm.sheet is None  # not marked: the brew didn't count, and isn't spent
+    sheet["tags"].append("marked")
+    assert _check(game, sheet, "strike.str", 1).sheet["lent"] == []
+
+
+def test_the_packs_own_tag_is_its_alone_and_follows_a_rating_that_rises() -> None:
+    base = _THINGS["definition"]["pack"]
+    marked = {**base, "load": {"limit": 5, "over": "marked"}}  # the firepot gives `marked`
+    lapsing = _with(_THINGS, tags=[{"key": "burdened", "lasts": 3}, {"key": "marked"}])
+    for bad in (_with(_THINGS, pack=marked), lapsing):
+        with pytest.raises(ValueError):
+            _game(bad)
+    game = _game(_THINGS)
+    with pytest.raises(CharSpecError):  # nor may a thing a player makes give it
+        _manage(game, _sheet(game, _HERO), do="add", name="x", use=[{"tag": "burdened"}])
+    # growing stronger lifts the limit, and the tag goes with the answer that did it
+    grown = _game(_with(_THINGS, advancement={"choice": "budget", "points": 1, "caps": {"max": 5}}))
+    sheet = _manage(grown, _sheet(grown, _HERO), do="add", name="an anvil", weight=6)
+    assert "burdened" in sheet["tags"]  # six against a limit of five
+    sheet["tracks"]["xp"]["value"] = 3
+    sheet["pending"] = ["advance"]
+    sheet = answer_choice(grown, sheet, "advance", {"ratings": {"str": 1}})
+    assert "burdened" not in sheet["tags"]  # strength four: a limit of six
+
+
+def test_an_advancement_pick_gives_its_things_to_the_pack() -> None:
+    config = _with(_THINGS, advancement={"choice": "pick", "from": "boons", "count": 1})
+    config["definition"]["lists"]["boons"] = [
+        {"key": "healer", "wares": ["salve"], "holdings": [{"name": "a bandage"}]}
+    ]
+    game = _game(config)
+    sheet = _sheet(game, _HERO)
+    sheet["tracks"]["xp"]["value"] = 3
+    sheet["pending"] = ["advance"]
+    sheet = answer_choice(game, sheet, "advance", {"picks": ["healer"]})
+    assert {"healing salve", "a bandage"} <= {c["name"] for c in sheet["pack"]}
+
+
+def test_a_slot_that_narrowed_holds_only_what_still_goes_there() -> None:
+    game = _game(_THINGS)
+    sheet = _sheet(game, _HERO)
+    for name in ("a", "b"):
+        sheet = _manage(game, sheet, do="add", name=name, kind="weapon")
+        sheet = _manage(game, sheet, do="ready", thing=_thing(sheet, name)["id"], slot="hand")
+    sheet = _manage(game, sheet, do="add", name="c", kind="charm")
+    sheet = _manage(game, sheet, do="ready", thing=_thing(sheet, "c")["id"], slot="hand")
+    pack = {**_THINGS["definition"]["pack"], "slots": [{"key": "hand", "fits": ["weapon"]}]}
+    narrow = _game(_with(_THINGS, pack=pack))
+    (choice,) = pending_choices(narrow, sheet)
+    assert [o["name"] for o in choice.options if o.get("slot") == "hand"] == ["a"]
+
+
+def test_a_game_with_cues_and_no_foes_still_tells_the_extractor_its_cues() -> None:
+    from uro_core.pipeline.extraction import DEFAULT_ENV
+
+    game = _game(_with(_CUED, foes=[]))
+    assert game.threat_scale() is None
+    told = DEFAULT_ENV.render("extractor.system.j2", cues=cues_of(game))
+    assert "CUES" in told and "took: the character came to hold something" in told
+
+
 def test_settings_for_use_charges_acts_and_load_must_hold_together() -> None:
     bad_packs = [
         {"wares": [{"key": "a", "name": "a", "use": [{"lend": []}]}]},  # lends nothing

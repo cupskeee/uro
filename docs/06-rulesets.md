@@ -321,11 +321,16 @@ The settings are `{definition, resolver}`:
     `acts` up to `craft.acts`, and a `lend` may give some. `hold` passes what is left of a turn;
     a round where everyone commits at once is one act each. A carried thing with a use left is
     a move, `use:<thing id>` among `legal_actions` (with targets when it is aimed): no check is
-    rolled, what it does lands at once, and the turn's result is `used`.
+    rolled, what it does lands at once, and the effect's kind is `used` (a turn that puts its
+    target out reads `out`, as after a strike). A second use of the like renews what the first
+    lent; it never adds to it. A thing a player makes lends at most `craft.count` modifiers and
+    `craft.acts` acts across its whole use.
     **Weight (D-125).** `pack.load` (`limit`: a number or `{base, per}`, `over`: a tag) and a
     `weight` on wares, on what a pick gives and on a thing a player adds: while everything
     carried weighs more than the limit, its carrier wears the tag, and the game says what that
-    tag does. The choice's options end with `{load: true, weight, limit, over}`.
+    tag does. The tag is the pack's alone: a definition where anything else gives or takes it,
+    or where it lapses, is refused. The choice's options end with `{load: true, weight, limit,
+    over}`. (`room` bounds what a player adds; a kit may start a character past it.)
   - `lists` of options (each may give tags, steps, room on a track, things to hold), `creation`
     (`array`, `budget`, `roll`, `pick`) and `advancement` (`budget` or `pick`, with `then`).
   - `encounter` (`by`: a rating, `alternate` or `simultaneous`; `award`), `foes` (tiers, each

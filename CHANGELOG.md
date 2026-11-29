@@ -44,7 +44,8 @@ No migration.
 - **Several acts a turn, and a carried thing as a fight's move (D-124).** `encounter.acts`
   (default 1) sets how many acts a fighter takes on its turn; a thing in use, or something
   lent, may add more, and `hold` passes the rest. Each carried thing with a use left is the
-  legal action `use:<thing id>`; it rolls no check and its result is `used`.
+  legal action `use:<thing id>`; it rolls no check and its effect's kind is `used` (a turn
+  that puts its target out reads `out`).
 - **A pack may weigh something (D-125).** `pack.load` (`limit`, `over`) and a `weight` on
   things: past the limit the carrier wears the tag `over`.
 - **`Choice.standing`** (and `ChoiceOut.standing`): a choice that is always there to be made,

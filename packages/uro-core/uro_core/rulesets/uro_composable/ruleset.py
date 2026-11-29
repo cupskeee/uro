@@ -19,6 +19,7 @@ Everything is a pure function of its inputs and the Rng, like every ruleset."""
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
@@ -83,6 +84,8 @@ class Lent(BaseModel):
     acts: int = 0
     lasts: Literal["check", "encounter"] | int = "encounter"
     label: str = ""
+    # which thing and which effect of its use lent this: a later use of the like renews it
+    source: str = ""
 
 
 class Carried(BaseModel):
@@ -438,10 +441,15 @@ def load(defn: Definition, sheet: SheetDict) -> Sheet:
     s = Sheet.model_validate(sheet)
     s.ratings = {r.key: s.ratings.get(r.key, defn.base_step(r.key)) for r in defn.ratings}
     if defn.pack is not None:  # a slot the definition no longer has holds nothing
-        known = {slot.key for slot in defn.pack.slots}
-        for thing in s.pack:
-            if thing.slot not in known:
+        slots = {slot.key: slot for slot in defn.pack.slots}
+        filled: Counter[str] = Counter()
+        for thing in s.pack:  # nor one that no longer takes it, or has no room left for it
+            slot = slots.get(thing.slot)
+            fits = slot is not None and any(t in slot.fits for t in thing.tags)
+            if slot is None or not fits or filled[slot.key] >= slot.room:
                 thing.slot = ""
+            else:
+                filled[slot.key] += 1
     _resize(defn, s)
     _burden(defn, s)
     return s
@@ -943,6 +951,7 @@ class UroComposable:
             _move(self.d, s, track.key, to=track.min)
             if _ADVANCE in s.pending:  # (a track whose lowest is its highest can't happen)
                 s.pending.remove(_ADVANCE)
+        _burden(self.d, s)  # a rating the pack's limit is counted from may have risen
         return s.model_dump()
 
     def _manage(self, s: Sheet, answer: dict[str, Any]) -> None:
@@ -1064,11 +1073,20 @@ class UroComposable:
             if _free(self.d, s, slot, thing.id) < 1:
                 raise refuse(f"no room there: it takes {slot.room}", "slot")
             if thing.count > 1:  # one of a stack goes into use; the rest stay packed
+                if len(s.pack) >= pack.room:
+                    raise refuse(f"the pack holds {pack.room} different things")
+                taken = {c.id for c in s.pack}
                 thing.count -= 1
-                thing = _carry(
-                    self.d, s, thing.name, thing.tags, ready=True, text=thing.text,
-                    ware=thing.ware, does=thing.does,
-                )  # fmt: skip
+                thing = thing.model_copy(  # the same thing in every way, and one of it
+                    deep=True,
+                    update={
+                        "id": next(
+                            f"p{n}" for n in range(1, len(taken) + 2) if f"p{n}" not in taken
+                        ),
+                        "count": 1,
+                    },
+                )
+                s.pack.append(thing)
             thing.slot = slot.key
         elif do == "describe":
             if set(answer) - {"do", "thing", "text", "does", "labels"}:
@@ -1101,7 +1119,10 @@ class UroComposable:
             if "acts" in answer:
                 thing.acts = made["acts"]
             if "charges" in answer:
-                thing.charges = made["charges"]
+                was, now = thing.charges, made["charges"]
+                if was is not None and now is not None:  # remaking a thing refills nothing
+                    now.value = min(was.value, now.max)
+                thing.charges = now
             if thing.charges is not None and not thing.use:
                 raise refuse("charges are for a thing with a use", "charges")
             heavy = weight()
@@ -1171,8 +1192,11 @@ class UroComposable:
             thing.count -= 1
             if thing.count == 0:
                 s.pack.remove(thing)
-        for eff in effects:
+        for at, eff in enumerate(effects):
             if isinstance(eff, D.Lend):
+                # A second use of the like renews what the first lent; it never adds to it.
+                source = f"{thing.ware or thing.name.casefold()}#{at}"
+                s.lent = [lent for lent in s.lent if lent.source != source]
                 taken = {lent.id for lent in s.lent}
                 s.lent.append(
                     Lent(
@@ -1182,6 +1206,7 @@ class UroComposable:
                         acts=eff.acts,
                         lasts=eff.lasts,
                         label=eff.label,
+                        source=source,
                     )
                 )
             elif eff.who == "self":
@@ -1215,6 +1240,15 @@ class UroComposable:
                     raise refuse("not something a use may do", "use", str(i)) from exc
                 self._use_allowed(eff, craft, refuse, str(i))
                 out["use"].append(eff.model_dump(exclude_none=True))
+            lends = [e for e in out["use"] if "lend" in e or e.get("acts")]
+            if (
+                sum(len(e.get("lend", [])) for e in lends) > craft.count
+                or sum(e.get("acts", 0) for e in lends) > craft.acts
+            ):
+                raise refuse(
+                    f"a use lends at most {craft.count} modifiers and {craft.acts} acts in all",
+                    "use",
+                )
         if charges is not None:
             if craft is None or not craft.use:
                 raise refuse("a thing added here holds no charges", "charges")
@@ -1245,6 +1279,9 @@ class UroComposable:
             tag = eff.tag if isinstance(eff, D.AddTag) else eff.untag
             if tag not in tags:
                 raise refuse(f"no tag {tag!r}", "use", at)
+            load = self.d.pack.load if self.d.pack is not None else None
+            if load is not None and tag == load.over:
+                raise refuse(f"{tag!r} is the pack's own tag", "use", at)
         else:
             if len(eff.lend) > craft.count or eff.acts > craft.acts:
                 raise refuse(
@@ -1334,6 +1371,15 @@ class UroComposable:
                 for key, bonus in option.ratings.items():
                     s.ratings[key] = self.d.scale.clamp(s.ratings[key] + bonus)
                 s.tags += [t for t in option.tags if t not in s.tags]
+                if (
+                    self.d.pack is not None
+                ):  # what it gives to hold goes in the pack, as at creation
+                    for held in option.holdings:
+                        _carry(self.d, s, held.name, list(held.tags), weight=held.weight)
+                    for key in option.wares:
+                        ware = self.d.pack.ware(key)
+                        assert ware is not None  # the settings were checked
+                        _carry_ware(self.d, s, ware)
 
     def downtime(self, sheet: SheetDict, days: int) -> SheetDict | None:
         """Tracks renewed by this many days go back to their start; tags that last days lapse."""
@@ -1398,19 +1444,26 @@ class UroComposable:
     @staticmethod
     def _once(sheet: Sheet, side: str, action: str, rating: str) -> list[str]:
         """What was lent for one check and counts in this one (D-123): the ids to take back."""
+        have = set(sheet.tags)
+
+        def counts(raw: dict[str, Any]) -> bool:
+            m = D.Modifier.model_validate(raw)
+            return (
+                m.side == side
+                and (m.applies_to == "all" or action in m.applies_to or rating in m.applies_to)
+                and (
+                    m.when is None
+                    or (
+                        all(t in have for t in m.when.has)
+                        and not any(t in have for t in m.when.lacks)
+                    )
+                )
+            )
+
         return [
             lent.id
             for lent in sheet.lent
-            if lent.lasts == "check"
-            and any(
-                m.get("side", "self") == side
-                and (
-                    m.get("applies_to", "all") == "all"
-                    or action in m["applies_to"]
-                    or rating in m["applies_to"]
-                )
-                for m in lent.modifiers
-            )
+            if lent.lasts == "check" and any(counts(m) for m in lent.modifiers)
         ]
 
     @staticmethod
@@ -1770,6 +1823,7 @@ class UroComposable:
                 payload={"thing": name, "target": target},
                 trace=f"round {round_}: {actor} uses {name}{aim}",
                 player_view={"used": name},
+                viewer=actor,  # its player's to see, whoever's turn closes the round
             )
         ]
         if target is not None and not was_out and self._out(fighters[target].sheet):

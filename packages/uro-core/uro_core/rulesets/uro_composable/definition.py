@@ -752,6 +752,21 @@ class Definition(BaseModel):
             if self.pack.load is not None:
                 need("pack.load.over", "tag", self.pack.load.over, gset)
                 formula("pack.load.limit", self.pack.load.limit)
+                # The tag is the pack's alone to give and take, and it can't lapse.
+                over = self.pack.load.over
+                given = {t for tr in self.tracks for t in (tr.at_min, tr.at_max) if t}
+                given |= {t for opts in self.lists.values() for o in opts for t in o.tags}
+                done: list[Effect | UseEffect] = [
+                    e for a in self.actions for effs in a.effects.values() for e in effs
+                ]
+                done += [e for w in self.pack.wares for e in w.use]
+                given |= {e.tag for e in done if isinstance(e, AddTag)}
+                given |= {e.untag for e in done if isinstance(e, RemoveTag)}
+                if over in given:
+                    problems.append(f"pack.load.over: {over!r} is also given or taken elsewhere")
+                tag = next((t for t in self.tags if t.key == over), None)
+                if tag is not None and tag.lasts != "until_removed":
+                    problems.append(f"pack.load.over: {over!r} lasts until the pack is lighter")
         known_wares = {w.key for w in self.pack.wares} if self.pack is not None else set()
         for name, options in self.lists.items():
             for o in options:
