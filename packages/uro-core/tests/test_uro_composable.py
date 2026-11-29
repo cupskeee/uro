@@ -750,7 +750,7 @@ def test_a_pack_keeps_what_a_pick_gives_in_the_sheet_and_in_use_where_it_fits() 
     by_name = {o["name"]: o for o in choice.options if "thing" in o}
     assert by_name["sword"]["ready"] == []  # it carries no tag a slot takes
     assert by_name["shield"]["slot"] == "hand" and by_name["mail shirt"]["ready"] == []
-    assert choice.options[-1] == {"add": True, "kinds": ["weapon"]}
+    assert choice.options[-1] == {"add": True, "kinds": ["weapon"], "wares": [], "craft": None}
 
 
 def test_a_carried_thing_counts_in_the_dice_only_while_it_is_in_use() -> None:
@@ -866,3 +866,136 @@ def test_pack_settings_must_hold_together() -> None:
     for bad in (twice, {"slots": [{"key": "hand", "fits": []}]}, {"room": 0}, {"bag": True}):
         with pytest.raises(ValueError):
             _game(_with(CLASSIC, pack=bad))
+
+
+# --- wares, and a thing's own words and modifiers (D-121) ---
+
+_WARES = _with(
+    CLASSIC,
+    pack={
+        "slots": [{"key": "hand", "fits": ["weapon", "charm"], "room": 2}],
+        "claim": ["weapon", "charm"],
+        "craft": {"step": 1, "count": 1},
+        "wares": [
+            {
+                "key": "salve",
+                "name": "healing salve",
+                "describes": "A clay jar of grey paste.",
+                "use": [{"adjust": "hp", "by": 4}],
+            },
+            {
+                "key": "fine_blade",
+                "name": "a fine blade",
+                "tags": ["weapon"],
+                "modifiers": [{"applies_to": ["strike"], "change": {"step": 1}}],
+            },
+        ],
+    },
+)
+
+
+def _strike_step(game: Any, sheet: dict[str, Any]) -> int:
+    return _check(game, sheet, "strike.str", 1).player_view["step"]
+
+
+def test_a_ware_is_a_thing_the_game_knows_with_its_words_and_what_it_does() -> None:
+    game = _game(_WARES)
+    sheet = _sheet(game, _HERO)
+    bare = _strike_step(game, sheet)
+    sheet = _manage(game, sheet, do="add", ware="fine_blade")
+    blade = next(c for c in sheet["pack"] if c["ware"] == "fine_blade")
+    assert (blade["name"], blade["tags"], blade["slot"]) == ("a fine blade", ["weapon"], "")
+    assert _strike_step(game, sheet) == bare  # packed away, it does nothing
+    sheet = _manage(game, sheet, do="ready", thing=blade["id"], slot="hand")
+    assert _strike_step(game, sheet) == bare + 1
+    (choice,) = pending_choices(game, sheet)
+    assert choice.options[-1]["wares"] == ["salve", "fine_blade"]
+    assert choice.options[-1]["craft"] == {"step": 1, "count": 1}
+
+
+def test_using_a_ware_does_what_it_says_and_uses_it_up() -> None:
+    game = _game(_WARES)
+    sheet = _sheet(game, _HERO)
+    sheet["tracks"]["hp"]["value"] = 3
+    sheet = _manage(game, sheet, do="add", ware="salve", count=2)
+    salve = next(c for c in sheet["pack"] if c["ware"] == "salve")
+    assert salve["text"] == "A clay jar of grey paste." and salve["count"] == 2
+    sheet = _manage(game, sheet, do="use", thing=salve["id"])
+    assert sheet["tracks"]["hp"]["value"] == 7
+    sheet = _manage(game, sheet, do="use", thing=salve["id"])
+    assert sheet["tracks"]["hp"]["value"] == 11
+    assert all(c["ware"] != "salve" for c in sheet["pack"])
+
+
+def test_a_thing_a_player_adds_may_carry_words_and_a_modifier_within_the_games_craft() -> None:
+    game = _game(_WARES)
+    sheet = _sheet(game, _HERO)
+    bare = _strike_step(game, sheet)
+    ring = {"applies_to": ["strike"], "change": {"step": 1}}
+    sheet = _manage(
+        game, sheet, do="add", name="a salt-eaten ring", kind="charm",
+        text="Cold, whatever the weather.", does=["Your strikes are a step better."],
+        modifiers=[ring],
+    )  # fmt: skip
+    thing = sheet["pack"][-1]
+    assert thing["text"] == "Cold, whatever the weather." and thing["does"]
+    sheet = _manage(game, sheet, do="ready", thing=thing["id"], slot="hand")
+    assert _strike_step(game, sheet) == bare + 1
+    # a thing with a modifier of its own is one of a kind: another is another thing
+    sheet = _manage(game, sheet, do="add", name="a salt-eaten ring", kind="charm", modifiers=[ring])
+    assert sum(1 for c in sheet["pack"] if c["name"] == "a salt-eaten ring") == 2
+    # its words can be changed, and nothing else by describing it
+    sheet = _manage(game, sheet, do="describe", thing=thing["id"], text="Warm now.")
+    assert next(c for c in sheet["pack"] if c["id"] == thing["id"])["text"] == "Warm now."
+
+    too_much = [
+        [{"applies_to": ["strike"], "change": {"step": 2}}],  # past the game's step
+        [ring, ring],  # more than the game allows
+        [{"applies_to": "all", "change": {"step": 1}}],  # must name what it applies to
+        [{"applies_to": ["strike"], "change": {"band": 1}}],  # a band is not a step
+        [{"applies_to": ["nope"], "change": {"step": 1}}],
+        [{"applies_to": ["strike"], "change": {"step": 1}, "when": {"has": ["x"]}}],
+        "strong",
+    ]
+    for bad in too_much:
+        with pytest.raises(CharSpecError):
+            _manage(game, sheet, do="add", name="a cheat", modifiers=bad)
+    with pytest.raises(CharSpecError):  # a ware's kind is the ware's own
+        _manage(game, sheet, do="add", ware="salve", kind="weapon")
+    with pytest.raises(CharSpecError):
+        _manage(game, sheet, do="add", ware="nope")
+    with pytest.raises(CharSpecError):
+        _manage(game, sheet, do="describe", thing=thing["id"], does=["x"] * 5)
+    plain = _game(_PACKED)  # a game with no craft: a thing added does only what its kind does
+    with pytest.raises(CharSpecError):
+        _manage(plain, _sheet(plain, _HERO), do="add", name="a ring", modifiers=[ring])
+
+
+def test_a_pick_may_give_wares_and_ware_settings_must_hold_together() -> None:
+    config = deepcopy(_WARES)
+    config["definition"]["lists"]["kits"][0]["wares"] = ["salve", "fine_blade"]
+    sheet = _sheet(_game(config), _HERO)
+    given = {c["ware"]: c["slot"] for c in sheet["pack"] if c["ware"]}
+    assert given == {"salve": "", "fine_blade": "hand"}
+    bad_packs = [
+        {"wares": [{"key": "a", "name": "a"}, {"key": "a", "name": "b"}]},
+        {"wares": [{"key": "a", "name": "a", "use": [{"adjust": "hp", "by": "1d6"}]}]},
+        {"wares": [{"key": "a", "name": "a", "use": [{"adjust": "nope", "by": 1}]}]},
+        {
+            "wares": [
+                {
+                    "key": "a",
+                    "name": "a",
+                    "modifiers": [{"applies_to": ["nope"], "change": {"step": 1}}],
+                }
+            ]
+        },
+        {"craft": {"step": 9}},
+    ]
+    for bad in bad_packs:
+        with pytest.raises(ValueError):
+            _game(_with(CLASSIC, pack=bad))
+    unknown = deepcopy(_WARES)
+    unknown["definition"]["lists"]["kits"][0]["wares"] = ["ghost"]
+    with pytest.raises(ValueError):
+        _game(unknown)

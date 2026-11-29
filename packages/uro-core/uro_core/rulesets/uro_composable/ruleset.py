@@ -72,6 +72,12 @@ class Carried(BaseModel):
     tags: list[str] = Field(default_factory=list)
     count: int = 1
     slot: str = ""
+    # D-121: what it is in words, the ware it is one of, what it does in words (the game's or the
+    # player's own, read by nobody but a client), and modifiers of its own within `craft`.
+    text: str = ""
+    ware: str = ""
+    does: list[str] = Field(default_factory=list)
+    modifiers: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class Sheet(BaseModel):
@@ -197,6 +203,23 @@ def _fits(defn: Definition, sheet: Sheet, thing: Carried) -> list[str]:
     ]
 
 
+def _like(sheet: Sheet, name: str, tags: list[str], ware: str = "") -> Carried | None:
+    """A packed thing this one would stack with: the same name, tags and ware, and nothing of
+    its own (a thing with modifiers of its own is one of a kind)."""
+    return next(
+        (
+            c
+            for c in sheet.pack
+            if not c.slot
+            and not c.modifiers
+            and c.name.casefold() == name.casefold()
+            and c.tags == tags
+            and c.ware == ware
+        ),
+        None,
+    )
+
+
 def _carry(
     defn: Definition,
     sheet: Sheet,
@@ -205,19 +228,17 @@ def _carry(
     *,
     count: int = 1,
     ready: bool = False,
+    text: str = "",
+    ware: str = "",
+    does: list[str] | None = None,
+    modifiers: list[dict[str, Any]] | None = None,
 ) -> Carried:
-    """Put a thing in the pack: one more of a packed thing of the same name and tags, or a new
-    one (into the first slot it fits when `ready`)."""
-    same = next(
-        (
-            c
-            for c in sheet.pack
-            if not c.slot and c.name.casefold() == name.casefold() and c.tags == tags
-        ),
-        None,
-    )
+    """Put a thing in the pack: one more of a packed thing like it, or a new one (into the first
+    slot it fits when `ready`)."""
+    same = None if modifiers else _like(sheet, name, tags, ware)
     if same is not None and not ready:
         same.count = min(same.count + count, _MAX_COUNT)
+        same.text, same.does = text or same.text, list(does or same.does)
         return same
     taken = {c.id for c in sheet.pack}
     thing = Carried(
@@ -225,6 +246,10 @@ def _carry(
         name=name,
         tags=list(tags),
         count=min(count, _MAX_COUNT),
+        text=text,
+        ware=ware,
+        does=list(does or []),
+        modifiers=list(modifiers or []),
     )
     sheet.pack.append(thing)
     if ready:
@@ -239,6 +264,21 @@ def _in_use(defn: Definition, sheet: Sheet) -> list[str]:
         return []
     known = {s.key for s in defn.pack.slots}
     return [t for c in sheet.pack if not known or c.slot in known for t in c.tags]
+
+
+def _worn(defn: Definition, sheet: Sheet) -> list[D.Modifier]:
+    """The modifiers of what a character has in use (D-121): each thing's ware's, and its own."""
+    if defn.pack is None:
+        return []
+    known = {s.key for s in defn.pack.slots}
+    mods: list[D.Modifier] = []
+    for c in sheet.pack:
+        if known and c.slot not in known:
+            continue
+        ware = defn.pack.ware(c.ware) if c.ware else None
+        mods += ware.modifiers if ware is not None else []
+        mods += [D.Modifier.model_validate(m) for m in c.modifiers]
+    return mods
 
 
 def _tier(defn: Definition, threat: str) -> D.FoeTier | None:
@@ -377,6 +417,13 @@ def build(
         if defn.pack is not None:  # what a pick gives to hold goes in the pack, in use if it fits
             for held in option.holdings:
                 _carry(defn, sheet, held.name, list(held.tags), ready=True)
+            for key in option.wares:
+                ware = defn.pack.ware(key)
+                assert ware is not None  # the settings were checked
+                _carry(
+                    defn, sheet, ware.name, list(ware.tags), ready=True,
+                    text=ware.describes, ware=ware.key,
+                )  # fmt: skip
     _resize(defn, sheet, fresh=True)
     return sheet, problems, left
 
@@ -654,11 +701,21 @@ class UroComposable:
                 "tags": list(c.tags),
                 "slot": c.slot,
                 "ready": _fits(self.d, s, c),
+                "text": c.text,
+                "ware": c.ware,
+                "does": list(c.does),
             }
             for c in s.pack
         ]
         if len(s.pack) < pack.room:
-            options.append({"add": True, "kinds": list(pack.claim)})
+            options.append(
+                {
+                    "add": True,
+                    "kinds": list(pack.claim),
+                    "wares": [w.key for w in pack.wares],
+                    "craft": pack.craft.model_dump() if pack.craft is not None else None,
+                }
+            )
         return [Choice(id=_PACK, prompt="What you carry", options=options, standing=True)]
 
     def _advance_choice(self, s: Sheet) -> list[Choice]:
@@ -730,28 +787,52 @@ class UroComposable:
                 raise refuse(f"a whole number from 1 to {_MAX_COUNT}", key)
             return n
 
+        def words() -> tuple[str | None, list[str] | None]:
+            """The words an answer gives a thing: what it is, and what it does (read by no rule)."""
+            text, does = answer.get("text"), answer.get("does")
+            if text is not None and (not isinstance(text, str) or len(text) > 400):
+                raise refuse("at most 400 characters", "text")
+            if does is not None and (
+                not isinstance(does, list)
+                or len(does) > 4
+                or any(not isinstance(d, str) or not 1 <= len(d) <= 160 for d in does)
+            ):
+                raise refuse("at most 4 lines of 1 to 160 characters", "does")
+            return text, does
+
         do = answer.get("do")
         if do == "add":
-            if set(answer) - {"do", "name", "kind", "count"}:
-                raise refuse("answer with {do: add, name, kind?, count?}")
-            name = answer.get("name")
+            allowed_keys = {"do", "name", "kind", "count", "ware", "text", "does", "modifiers"}
+            if set(answer) - allowed_keys:
+                raise refuse(
+                    "answer with {do: add, name | ware, kind?, count?, text?, does?, modifiers?}"
+                )
+            ware = None
+            if answer.get("ware") is not None:
+                ware = pack.ware(str(answer["ware"]))
+                if ware is None:
+                    raise refuse("no such ware in this game", "ware")
+            name = answer.get("name", ware.name if ware is not None else None)
             if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120:
                 raise refuse("a name of 1 to 120 characters", "name")
             kind = answer.get("kind")
-            if kind is not None and kind not in pack.claim:
+            if kind is not None and (ware is not None or kind not in pack.claim):
                 allowed = ", ".join(pack.claim) or "none"
                 raise refuse(f"a kind a player may give a thing here: {allowed}", "kind")
-            tags = [kind] if isinstance(kind, str) else []
-            new = not any(
-                not c.slot and c.name.casefold() == name.strip().casefold() and c.tags == tags
-                for c in s.pack
-            )
+            tags = list(ware.tags) if ware is not None else [kind] if isinstance(kind, str) else []
+            own = self._crafted(answer.get("modifiers"), refuse)
+            text, does = words()
+            new = bool(own) or _like(s, name.strip(), tags, ware.key if ware else "") is None
             if new and len(s.pack) >= pack.room:
                 raise refuse(f"the pack holds {pack.room} different things")
-            _carry(self.d, s, name.strip(), tags, count=number("count", 1))
+            _carry(
+                self.d, s, name.strip(), tags, count=number("count", 1),
+                text=text if text is not None else (ware.describes if ware is not None else ""),
+                ware=ware.key if ware is not None else "", does=does, modifiers=own,
+            )  # fmt: skip
             return
-        if do not in ("ready", "stow", "use", "drop"):
-            raise refuse("do is one of: add, ready, stow, use, drop", "do")
+        if do not in ("ready", "stow", "use", "drop", "describe"):
+            raise refuse("do is one of: add, ready, stow, use, drop, describe", "do")
         thing = next((c for c in s.pack if c.id == answer.get("thing")), None)
         if thing is None:
             raise refuse("no such thing in the pack", "thing")
@@ -767,23 +848,78 @@ class UroComposable:
                 raise refuse(f"no room there: it takes {slot.room}", "slot")
             if thing.count > 1:  # one of a stack goes into use; the rest stay packed
                 thing.count -= 1
-                thing = _carry(self.d, s, thing.name, thing.tags, ready=True)
+                thing = _carry(
+                    self.d, s, thing.name, thing.tags, ready=True, text=thing.text,
+                    ware=thing.ware, does=thing.does,
+                )  # fmt: skip
             thing.slot = slot.key
+        elif do == "describe":
+            if set(answer) - {"do", "thing", "text", "does"}:
+                raise refuse("answer with {do: describe, thing, text?, does?}")
+            text, does = words()
+            if text is not None:
+                thing.text = text
+            if does is not None:
+                thing.does = list(does)
         elif do == "stow":
             if set(answer) - {"do", "thing"}:
                 raise refuse("answer with {do: stow, thing}")
-            name, tags = thing.name, thing.tags
             s.pack.remove(thing)
-            _carry(self.d, s, name, tags, count=thing.count)  # back among any like it
+            _carry(  # back among any like it
+                self.d, s, thing.name, thing.tags, count=thing.count, text=thing.text,
+                ware=thing.ware, does=thing.does, modifiers=thing.modifiers,
+            )  # fmt: skip
         else:  # use one, or drop some: either way there are fewer
             if set(answer) - {"do", "thing", "count"}:
                 raise refuse(f"answer with {{do: {do}, thing, count?}}")
             gone = number("count", 1 if do == "use" else thing.count)
             if gone > thing.count:
                 raise refuse(f"there are {thing.count}", "count")
+            ware = pack.ware(thing.ware) if thing.ware else None
+            if do == "use" and ware is not None:  # what using one does, once for each used
+                for _ in range(gone):
+                    for eff in ware.use:
+                        by = eff.by if isinstance(eff.by, int) else 0
+                        _move(self.d, s, eff.adjust, by=by, to=eff.to)
             thing.count -= gone
             if thing.count == 0:
                 s.pack.remove(thing)
+
+    def _crafted(self, given: Any, refuse: Any) -> list[dict[str, Any]]:
+        """The modifiers of its own a thing a player adds may carry (D-121), within the game's
+        `craft`: so many, each moving a step by so much, each naming the ratings or actions it
+        applies to. Nothing that reads tags, moves a band or applies to everything."""
+        pack = self.d.pack
+        assert pack is not None
+        if given is None or given == []:
+            return []
+        craft = pack.craft
+        if craft is None:
+            raise refuse("a thing added here does only what its kind does", "modifiers")
+        if not isinstance(given, list) or len(given) > craft.count:
+            raise refuse(f"at most {craft.count} here", "modifiers")
+        names = {r.key for r in self.d.ratings} | {a.key for a in self.d.actions}
+        out: list[dict[str, Any]] = []
+        for i, raw in enumerate(given):
+            try:
+                m = D.Modifier.model_validate(raw)
+            except ValidationError as exc:
+                raise refuse("not a modifier", "modifiers", str(i)) from exc
+            if (
+                m.change.band
+                or not 1 <= abs(m.change.step) <= craft.step
+                or m.when is not None
+                or not isinstance(m.applies_to, list)
+                or not m.applies_to
+                or any(k not in names for k in m.applies_to)
+            ):
+                raise refuse(
+                    f"a step of up to {craft.step}, on ratings or actions it names",
+                    "modifiers",
+                    str(i),
+                )
+            out.append(m.model_dump(exclude_none=True))
+        return out
 
     def _spend(self, s: Sheet, adv: D.BudgetChoice, answer: dict[str, Any]) -> None:
         raises = answer.get("ratings")
@@ -870,11 +1006,16 @@ class UroComposable:
                 )
         return out
 
-    def _modifiers(self, tags: list[str], gear: list[str], side: str) -> list[D.Modifier]:
-        """The modifiers a character has standing on `side`: the definition's own and those of
-        the tags on what it holds, each when its `when` reads true of the character's tags."""
-        have = set(tags)
-        mods = [*self.d.modifiers, *(g.modifier for g in self.d.gear if g.tag in gear)]
+    def _modifiers(self, sheet: Sheet, gear: list[str], side: str) -> list[D.Modifier]:
+        """The modifiers a character has standing on `side`: the definition's own, those of the
+        tags on what it holds, and those of what its pack has in use (D-121), each when its `when`
+        reads true of the character's tags."""
+        have = set(sheet.tags)
+        mods = [
+            *self.d.modifiers,
+            *(g.modifier for g in self.d.gear if g.tag in gear),
+            *_worn(self.d, sheet),
+        ]
         return [
             m
             for m in mods
@@ -930,9 +1071,9 @@ class UroComposable:
                 trace=f"{name}: nothing left to pay for it ({action.cost.track})",
                 view={"action": action.key, "rating": rating, "band": "fail", "unpaid": True},
             )
-        mods = self._modifiers(sheet.tags, gear, "self")
+        mods = self._modifiers(sheet, gear, "self")
         if foe is not None:
-            mods += self._modifiers(foe[0].tags, foe[1], "against")
+            mods += self._modifiers(foe[0], foe[1], "against")
         d_step, d_band = self._sum(mods, action.key, rating)
         step = max(0, sheet.ratings.get(rating, self.d.scale.default_step) + d_step)
         push = self.resolver.push if isinstance(self.resolver, Pool) else None

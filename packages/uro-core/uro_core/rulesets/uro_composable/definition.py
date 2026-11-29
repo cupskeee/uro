@@ -288,18 +288,50 @@ class PackSlot(BaseModel):
     room: int = Field(1, ge=1, le=12)
 
 
+class Ware(BaseModel):
+    """A thing the game knows by name (D-121): what it is, the tags it carries, the modifiers its
+    holder has while it is in use, and what using one up does to the one who uses it (`use`:
+    tracks moved by a number or to a value; no dice, since using a thing is no roll)."""
+
+    model_config = _STRICT
+
+    key: Key
+    name: Annotated[str, StringConstraints(min_length=1, max_length=120)]
+    describes: Text = ""
+    tags: list[Key] = Field(default_factory=list, max_length=8)
+    modifiers: list[Modifier] = Field(default_factory=list, max_length=8)
+    use: list[Adjust] = Field(default_factory=list, max_length=4)
+
+
+class Craft(BaseModel):
+    """How much a thing a player adds may do by itself (D-121): at most `count` modifiers, each
+    moving a step by no more than `step`. Absent, a thing a player adds does only what its tags
+    and its ware say."""
+
+    model_config = _STRICT
+
+    step: int = Field(1, ge=1, le=3)
+    count: int = Field(1, ge=1, le=4)
+
+
 class Pack(BaseModel):
     """What a character carries, kept in the SHEET and so the game's own (D-120): a game without
     this has no pack at all. `slots` are where a carried thing may be in use; with any declared, a
     thing's tags mean something (`gear`) only while it sits in one. `room` is how many different
     things fit. `claim` lists the tags a player may give a thing they add themselves (none: a
-    thing a player adds is only ever a thing)."""
+    thing a player adds is only ever a thing). `wares` are the things the game knows by name, and
+    `craft` how much a thing a player adds may do of its own (D-121)."""
 
     model_config = _STRICT
 
     slots: list[PackSlot] = Field(default_factory=list, max_length=12)
     room: int = Field(_MAX_ITEMS, ge=1, le=_MAX_ITEMS)
     claim: list[Key] = Field(default_factory=list, max_length=12)
+    wares: list[Ware] = Field(default_factory=list, max_length=_MAX_ITEMS)
+    craft: Craft | None = None
+
+    def ware(self, key: str) -> Ware | None:
+        return next((w for w in self.wares if w.key == key), None)
 
 
 class Encounter(BaseModel):
@@ -347,6 +379,7 @@ class Option(BaseModel):
     ratings: dict[Key, int] = Field(default_factory=dict)
     tracks: dict[Key, int] = Field(default_factory=dict)
     holdings: list[HeldThing] = Field(default_factory=list, max_length=12)
+    wares: list[Key] = Field(default_factory=list, max_length=12)  # things the pack knows (D-121)
 
 
 class Caps(BaseModel):
@@ -617,6 +650,24 @@ class Definition(BaseModel):
             slots = [s.key for s in self.pack.slots]
             for dup in sorted(k for k, n in Counter(slots).items() if n > 1):
                 problems.append(f"pack slot {dup!r} is declared twice")
+            wares = [w.key for w in self.pack.wares]
+            for dup in sorted(k for k, n in Counter(wares).items() if n > 1):
+                problems.append(f"ware {dup!r} is declared twice")
+            for w in self.pack.wares:
+                for i, m in enumerate(w.modifiers):
+                    modifier(f"ware {w.key}.modifiers[{i}]", m)
+                for eff in w.use:
+                    adjust(f"ware {w.key}.use", eff)
+                    if isinstance(eff.by, str) or eff.who != "self":
+                        problems.append(
+                            f"ware {w.key}.use: a number or `to`, on the one who uses it"
+                        )
+        known_wares = {w.key for w in self.pack.wares} if self.pack is not None else set()
+        for name, options in self.lists.items():
+            for o in options:
+                for k in o.wares:
+                    if k not in known_wares:
+                        problems.append(f"list {name}.{o.key}: no ware {k!r} in the pack")
         if problems:
             raise ValueError("; ".join(problems))
         return self

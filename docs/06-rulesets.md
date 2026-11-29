@@ -289,6 +289,12 @@ The settings are `{definition, resolver}`:
     count?}` or `{do: "drop", thing, count?}`; its options list each thing (`thing`, `name`,
     `count`, `tags`, `slot`, the slots it may go to now as `ready`) and `{add: true, kinds}`
     while there is room. It sees the sheet alone: it doesn't know a fight is on.
+    `wares` (D-121) are things the game knows by name (`key`, `name`, `describes`, `tags`,
+    `modifiers` held while in use, `use`: what using one up does, tracks moved by a number);
+    `{do: "add", ware}` adds one, and a pick's option may give `wares`. A carried thing keeps
+    `text`, `does` (words a client shows; no rule reads them) and `ware`, changed with `{do:
+    "describe", thing, text?, does?}`. `craft` (`step`, `count`) lets an added thing carry
+    `modifiers` of its own: so many, each a step of so much, each naming what it applies to.
   - `lists` of options (each may give tags, steps, room on a track, things to hold), `creation`
     (`array`, `budget`, `roll`, `pick`) and `advancement` (`budget` or `pick`, with `then`).
   - `encounter` (`by`: a rating, `alternate` or `simultaneous`; `award`), `foes` (tiers, each
