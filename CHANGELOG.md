@@ -9,6 +9,16 @@ capability map is [`docs/16-honesty-ledger.md`](docs/16-honesty-ledger.md).
 
 ## [Unreleased]
 
+No migration.
+
+### Added
+
+- **Lent until ended, and a use that costs nothing (D-126).** In `uro-composable`, a `lend` may
+  last `until_ended`: its holder ends it with `{do: "end", lent}` or, in a fight, the legal
+  action `end:<lent id>`. `kept: true` on a ware or on a thing a player makes means a use spends
+  neither one of them nor a charge. In a fight, ending something lent and a use that only lends
+  until ended take no act. A thing's option in the `pack` choice carries `kept` and `lent`.
+
 ## [0.24.0] - 2026-11-29
 
 No migration.

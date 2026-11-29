@@ -325,6 +325,14 @@ The settings are `{definition, resolver}`:
     target out reads `out`, as after a strike). A second use of the like renews what the first
     lent; it never adds to it. A thing a player makes lends at most `craft.count` modifiers and
     `craft.acts` acts across its whole use.
+    **Until ended, and at no cost (D-126).** A `lend` may last `until_ended`: no check, fight
+    or rest takes it back; its holder ends it with `{do: "end", lent}` (any lent thing may be
+    ended so), and it goes when the thing that lent it leaves the pack. `kept: true` on a ware
+    (or on a thing a player makes, where `craft.use` allows a use) makes a use cost nothing:
+    the thing is neither used up nor holds charges. In a fight each thing lent until ended is
+    the legal action `end:<lent id>` (the effect's kind is `ended`), and it and a use that only
+    lends until ended take no act: they land at once and the turn is still the fighter's. A
+    thing's option carries `kept` and `lent` (the ids of what it has lent and still holds).
     **Weight (D-125).** `pack.load` (`limit`: a number or `{base, per}`, `over`: a tag) and a
     `weight` on wares, on what a pick gives and on a thing a player adds: while everything
     carried weighs more than the limit, its carrier wears the tag, and the game says what that

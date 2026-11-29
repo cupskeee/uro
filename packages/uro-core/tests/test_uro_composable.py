@@ -1414,6 +1414,106 @@ def test_a_game_with_cues_and_no_foes_still_tells_the_extractor_its_cues() -> No
     assert "CUES" in told and "took: the character came to hold something" in told
 
 
+# --- lent until ended, and a use that costs nothing (D-126) ---
+
+_LIT = {"lend": [{"applies_to": ["strike"], "change": {"step": 2}}], "acts": 1,
+        "lasts": "until_ended", "label": "Lit"}  # fmt: skip
+
+
+def _switched(game: Any) -> tuple[dict[str, Any], str]:
+    sheet = _manage(
+        game, _sheet(game, _HERO), do="add", name="a brand", kind="weapon", use=[_LIT], kept=True
+    )
+    return sheet, _thing(sheet, "a brand")["id"]
+
+
+def test_a_thing_may_be_switched_on_and_off_at_no_cost() -> None:
+    game = _game(_THINGS)
+    sheet, brand = _switched(game)
+    bare = _strike_step(game, sheet)
+    sheet = _manage(game, sheet, do="use", thing=brand)
+    sheet = _manage(game, sheet, do="use", thing=brand)  # on again is still on, once
+    kept = _thing(sheet, "a brand")
+    assert (kept["count"], kept["charges"], len(sheet["lent"])) == (1, None, 1)
+    assert _strike_step(game, sheet) == bare + 2
+    (choice,) = pending_choices(game, sheet)
+    shown = next(o for o in choice.options if o.get("thing") == brand)
+    assert shown["kept"] is True and shown["lent"] == [sheet["lent"][0]["id"]]
+    # it outlasts a check, a fight's end and a rest: only its holder ends it
+    assert _check(game, sheet, "strike.str", 1).sheet is None
+    assert game.leave_encounter(_fight(game, sheet), "a:hero")["lent"]
+    rested = game.downtime(sheet, 30)
+    assert (rested or sheet)["lent"]
+    off = _manage(game, sheet, do="end", lent=sheet["lent"][0]["id"])
+    assert off["lent"] == [] and _strike_step(game, off) == bare
+    with pytest.raises(CharSpecError):
+        _manage(game, off, do="end", lent="l9")
+    # dropped while on, it takes back what it lent
+    assert _manage(game, sheet, do="drop", thing=brand)["lent"] == []
+
+
+def test_switching_and_ending_take_no_act_in_a_fight() -> None:
+    game = _game(_THINGS)  # two acts a turn
+    sheet, brand = _switched(game)
+    state = _fight(game, sheet)
+    while game.current_actor(state) != "a:hero":
+        state, _ = game.resolve_action(state, Action(kind="hold", actor_id="a:foe"), Rng(1))
+    on = Action(kind=f"use:{brand}", actor_id="a:hero")
+    state, effects = game.resolve_action(state, on, Rng(1))
+    assert effects[0].kind == "used" and game.current_actor(state) == "a:hero"
+    lent = game.sheets(state)["a:hero"]["lent"][0]["id"]
+    kinds = [a.kind for a in game.legal_actions(state, "a:hero")]
+    assert f"end:{lent}" in kinds and f"use:{brand}" in kinds
+    # lit, the turn has three acts (the game's two and the brand's one), all still to take
+    strike = Action(kind="strike.str", actor_id="a:hero", target_id="a:foe")
+    taken = 0
+    while game.current_actor(state) == "a:hero" and game.is_over(state) is None and taken < 9:
+        state, _ = game.resolve_action(state, strike, Rng(taken))
+        taken += 1
+    assert taken == 3 or game.is_over(state) is not None
+    fresh = _fight(game, sheet)
+    while game.current_actor(fresh) != "a:hero":
+        fresh, _ = game.resolve_action(fresh, Action(kind="hold", actor_id="a:foe"), Rng(1))
+    fresh, _ = game.resolve_action(fresh, on, Rng(1))
+    off = Action(kind=f"end:{lent}", actor_id="a:hero")
+    fresh, effects = game.resolve_action(fresh, off, Rng(1))
+    assert effects[0].kind == "ended" and effects[0].player_view == {"ended": "a brand"}
+    assert game.sheets(fresh)["a:hero"]["lent"] == [] and game.current_actor(fresh) == "a:hero"
+    with pytest.raises(ValueError, match="nothing a:hero holds"):
+        game.resolve_action(fresh, off, Rng(1))
+
+
+def test_a_use_may_cost_nothing_and_settings_for_it_must_hold_together() -> None:
+    game = _game(_THINGS)
+    sheet = _sheet(game, _HERO)
+    sheet["tracks"]["hp"]["value"] = 1
+    sheet = _manage(
+        game, sheet, do="add", name="a spring", use=[{"adjust": "hp", "by": 1}], kept=True
+    )
+    spring = _thing(sheet, "a spring")["id"]
+    sheet = _manage(game, sheet, do="use", thing=spring, count=3)
+    assert sheet["tracks"]["hp"]["value"] == 4 and _thing(sheet, "a spring")["count"] == 1
+    refused = [
+        {"do": "add", "name": "x", "kept": True},  # nothing to use
+        {"do": "add", "name": "x", "kept": True, "use": [_LIT], "charges": {"max": 1}},
+        {"do": "add", "name": "x", "kept": "yes", "use": [_LIT]},
+        {"do": "craft", "thing": spring, "charges": {"max": 2}},  # kept and charges
+        {"do": "end"},
+    ]
+    for bad in refused:
+        with pytest.raises(CharSpecError):
+            _manage(game, sheet, **bad)
+    closed = _game(_WARES)  # a game whose craft allows no use
+    with pytest.raises(CharSpecError):
+        _manage(closed, _sheet(closed, _HERO), do="add", name="x", kept=True)
+    lamp = {"key": "lamp", "name": "a lamp", "kept": True, "use": [_LIT]}
+    assert _carrying(_game(_with(_THINGS, pack={"wares": [lamp]})), "lamp")["pack"][-1]["kept"]
+    bare = {"key": "a", "name": "a", "kept": True}
+    for bad in (bare, {**bare, "use": [_LIT], "charges": {"max": 1}}):
+        with pytest.raises(ValueError):
+            _game(_with(_THINGS, pack={"wares": [bad]}))
+
+
 def test_settings_for_use_charges_acts_and_load_must_hold_together() -> None:
     bad_packs = [
         {"wares": [{"key": "a", "name": "a", "use": [{"lend": []}]}]},  # lends nothing
