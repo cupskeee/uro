@@ -21,6 +21,12 @@ No migration.
   tags reach the `gear` rules only while it is in a slot. A player manages it by answering the
   standing choice `pack` with `{do: add | ready | stow | use | drop, …}`. A definition without
   `pack` plays as before.
+- **A ruleset may ask to be told what the story showed: cues (D-122).** An optional port hook,
+  `cues()`, returns `[Cue(key, describes)]`; `uro-composable` takes `cues` in a definition. The
+  extractor is asked, in its existing call, which of them the narration showed happening to the
+  acting character, and the fenced answer rides the beat: `BeatResolved.cues`,
+  `BeatResult.cues`, `beat_committed.cues` and the chronicle's beats, each `{key, text, count}`.
+  The engine changes nothing because of one.
 - **A thing in a pack may be one the game knows, and do something of its own (D-121).**
   `pack.wares` lists things by name with their words, tags, the `modifiers` their holder has
   while they are in use, and what using one up does (`use`: tracks moved by a number). A carried

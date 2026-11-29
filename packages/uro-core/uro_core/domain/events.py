@@ -93,6 +93,16 @@ class WorldGenesisPayload(BaseModel):
     manifest: dict[str, Any] = Field(default_factory=dict)
 
 
+class NoticedCue(BaseModel):
+    """A cue the beat's narration showed (D-122): the ruleset's own key, what it was about in a
+    few of the prose's words ("the brass key"; "" when about nothing in particular), and a count
+    only when the prose stated one. A report and nothing more: no projection reads it."""
+
+    key: str
+    text: str = ""
+    count: int | None = None
+
+
 class BeatResolvedPayload(BaseModel):
     v: int = 1
     beat_id: str
@@ -109,6 +119,8 @@ class BeatResolvedPayload(BaseModel):
     # The character the participant played the beat as (D-115), "" when none or not recorded:
     # whose dice a saved check's player view is.
     pc_actor_id: str = ""
+    # The ruleset's cues this beat's narration showed happening to that character (D-122).
+    cues: list[NoticedCue] = Field(default_factory=list)
 
 
 # --- Constructors (the only sanctioned way to mint these events) ---
@@ -163,6 +175,7 @@ def beat_resolved(
     threads: list[str] | None = None,
     paced_thread: str = "",
     pc_actor_id: str = "",
+    cues: list[NoticedCue] | None = None,
 ) -> DomainEvent:
     return DomainEvent(
         event_type="BeatResolved",
@@ -176,6 +189,7 @@ def beat_resolved(
             threads=threads or [],
             paced_thread=paced_thread,
             pc_actor_id=pc_actor_id,
+            cues=cues or [],
         ).model_dump(),
     )
 

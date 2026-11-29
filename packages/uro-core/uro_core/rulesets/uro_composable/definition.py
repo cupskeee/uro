@@ -334,6 +334,17 @@ class Pack(BaseModel):
         return next((w for w in self.wares if w.key == key), None)
 
 
+class CueDef(BaseModel):
+    """Something the game asks to be told of when a beat's narration shows it (D-122): a key and
+    the sentence the extractor reads to know it by. What the game does about one is not here:
+    the engine only reports it."""
+
+    model_config = _STRICT
+
+    key: Key
+    describes: Annotated[str, StringConstraints(min_length=1, max_length=400)]
+
+
 class Encounter(BaseModel):
     """Turn order: by a rating (highest first), `alternate` (as they entered) or `simultaneous`
     (everyone commits, then the round resolves at once). `award` is given to each player
@@ -506,6 +517,8 @@ class Definition(BaseModel):
     # What a character carries, as the game's own state in the sheet (D-120). None: no pack; what
     # a pick gives to hold becomes the engine's held things, as before.
     pack: Pack | None = None
+    # What the game asks to be told of when the story shows it happening to a character (D-122).
+    cues: list[CueDef] = Field(default_factory=list, max_length=16)
 
     # --- lookups ---
 
@@ -646,6 +659,8 @@ class Definition(BaseModel):
                 if word in claimed:
                     problems.append(f"foe tier {f.key}: threat {word!r} already picks a tier")
                 claimed.add(word)
+        for dup in sorted(k for k, n in Counter(c.key for c in self.cues).items() if n > 1):
+            problems.append(f"cue {dup!r} is declared twice")
         if self.pack is not None:
             slots = [s.key for s in self.pack.slots]
             for dup in sorted(k for k, n in Counter(slots).items() if n > 1):

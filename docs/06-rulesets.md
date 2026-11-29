@@ -67,6 +67,12 @@ reaches the player's own character read as `reads`. `CheckResult.player_view` is
 player may see, the ruleset's choice (the built-ins: the actor's own dice, modifier, total, the
 difficulty faced and the band); the engine sends it only for the acting player's own character.
 
+**Cues (D-122, optional).** A ruleset may ask to be told when a beat's narration shows something
+happening to the acting character: `cues()` returns `[Cue(key, describes)]`, its own keys and a
+sentence for each ("the character came to hold something they did not have before"). The engine
+hands them to the extractor and reports which it saw on the beat (`cues: [{key, text, count}]`);
+it understands none of them and changes nothing for one. What a cue does is the game's to decide.
+
 **A standing choice (D-120).** `Choice.standing = true` marks a choice that is always there to be
 made and is never settled by an answer (what a character has in hand); a client lists it with the
 character instead of announcing it.
@@ -279,6 +285,7 @@ The settings are `{definition, resolver}`:
     `triggers`, `difficulty`, `cost`, `harm`, `in_fight`, and `effects` per band:
     `{adjust, by | to, who}`, `{tag, who}`, `{untag, who}`, `{leave: true}`.
   - `gear`: `{tag, modifier}`, what a tag on a held thing (`data.tags`) means while it is held.
+  - `cues` (D-122): `{key, describes}`, what the game asks to be told of when the story shows it.
   - `pack` (D-120): what a character carries, kept in the sheet. `slots` (`key`, `label`, the
     tags it `fits`, `room`), `room` (how many different things), `claim` (the tags a player may
     give a thing they add). The sheet then has `pack: [{id, name, tags, count, slot}]`; what a

@@ -35,6 +35,7 @@ from uro_core.rulesets.base import (
     CheckResult,
     Choice,
     Combatant,
+    Cue,
     Effect,
     EncounterCtx,
     EncounterOutcome,
@@ -529,6 +530,10 @@ class UroComposable:
             examples=self.d.threat_examples
             or (FIVE_WORDS.examples if standard and not self.d.threat_measures else ""),
         )
+
+    def cues(self) -> list[Cue]:
+        """What this game asks to be told of when the story shows it (D-122)."""
+        return [Cue(key=c.key, describes=c.describes) for c in self.d.cues]
 
     def sheet_schema(self) -> dict[str, Any]:
         """The sheet's shape, with this definition's ratings and tracks named in it."""

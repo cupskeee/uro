@@ -6,6 +6,7 @@ odds, creation choices with guidance, checks and their effects, tags and modifie
 through a pending choice, fights (in order, simultaneous, leaving, joining), and a campaign played
 on a definition through the engine. Deterministic (no LLM)."""
 
+import json
 import tomllib
 from collections.abc import AsyncIterator
 from copy import deepcopy
@@ -41,6 +42,7 @@ from uro_core.rulesets.base import (
     answer_choice,
     build_character,
     creation_guidance,
+    cues_of,
     join_encounter,
     pending_choices,
     spec_schema_of,
@@ -999,3 +1001,83 @@ def test_a_pick_may_give_wares_and_ware_settings_must_hold_together() -> None:
     unknown["definition"]["lists"]["kits"][0]["wares"] = ["ghost"]
     with pytest.raises(ValueError):
         _game(unknown)
+
+
+# --- cues: what a game asks to be told of when the story shows it (D-122) ---
+
+_CUED = _with(
+    CLASSIC,
+    cues=[
+        {"key": "took", "describes": "the character came to hold something they did not have"},
+        {"key": "lost", "describes": "the character no longer has something they had"},
+    ],
+)
+
+
+class _Noticing(_Narrator):
+    """An extractor that reports cues: two the game declared, a repeat, one it didn't, and a
+    count that is no count."""
+
+    asked: str = ""
+
+    async def complete(self, req: CompletionRequest) -> str:
+        if req.stage_tag != "extractor":
+            return await super().complete(req)
+        type(self).asked = "\n".join(m.content for m in req.messages)
+        return json.dumps(
+            {
+                "actors": [],
+                "claims": [],
+                "cues": [
+                    {"key": "took", "text": "the   brass key"},
+                    {"key": "took", "text": "The Brass Key"},
+                    {"key": "lost", "text": "three coins", "count": 3},
+                    {"key": "took", "text": "a rope", "count": "many"},
+                    {"key": "flew", "text": "away"},
+                ],
+            }
+        )
+
+
+def test_a_game_declares_its_cues_and_settings_refuse_a_cue_declared_twice() -> None:
+    assert [(c.key, c.describes[:13]) for c in cues_of(_game(_CUED))] == [
+        ("took", "the character"),
+        ("lost", "the character"),
+    ]
+    assert cues_of(_game(CLASSIC)) == [] and cues_of(None) == []
+    with pytest.raises(ValueError):
+        _game(_with(CLASSIC, cues=[{"key": "took", "describes": "a"}] * 2))
+
+
+async def test_a_beat_reports_the_cues_its_story_showed_and_changes_nothing_for_them(
+    store: PostgresEventStore,
+) -> None:
+    c = await _campaign(store, _CUED, spec=_HERO)
+    game = await registry.resolve_for_campaign(store, c)
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Noticing()), ruleset=game)
+    before = (await own_character(store, c, "p1")).sheet
+    beat = await engine.run_beat(c, "p1", "I pick up the brass key", plan=BeatPlan())
+    # only the game's own keys, each thing once, a count only when it is one
+    assert [(n.key, n.text, n.count) for n in beat.cues] == [
+        ("took", "the brass key", None),
+        ("lost", "three coins", 3),
+        ("took", "a rope", None),
+    ]
+    # the extractor was told the game's cues in the game's own words
+    assert "took: the character came to hold something" in _Noticing.asked
+    assert '"cues"' in _Noticing.asked
+    # a report and nothing more: the sheet is as it was, and the saved beat carries the cues
+    assert (await own_character(store, c, "p1")).sheet == before
+    (saved,) = [b for b in await store.recent_beats(c.branch_id, 5) if b.beat_id == beat.beat_id]
+    assert [n.key for n in saved.cues] == ["took", "lost", "took"]
+
+
+async def test_a_game_with_no_cues_is_asked_for_none_and_reports_none(
+    store: PostgresEventStore,
+) -> None:
+    c = await _campaign(store, CLASSIC, spec=_HERO)
+    game = await registry.resolve_for_campaign(store, c)
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Noticing()), ruleset=game)
+    _Noticing.asked = ""
+    beat = await engine.run_beat(c, "p1", "I pick up the brass key", plan=BeatPlan())
+    assert beat.cues == [] and "CUES" not in _Noticing.asked and '"cues"' not in _Noticing.asked

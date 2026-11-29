@@ -46,6 +46,9 @@ DIFFERENT people; keep their factions distinct so they aren't merged. A person s
 is still the same person. Leave out a field you don't know — never write "unknown".
 
 {% if threat_words is defined and threat_words %}THREAT (only for a NEW person, only when the prose SHOWS it): `threat` is {{ threat_measures }}, one of {{ threat_words | join(", ") }}{% if threat_examples %} ({{ threat_examples }}){% endif %}. Leave it out when the narration doesn't show it.
+{% if cues is defined and cues %}CUES (about the player character, "you", only): the game asks to be told when one of these HAPPENS in this narration. Report one entry per thing that happened. `key` is one of the keys below. `text` names what it was in a few words taken from the prose ("the brass key"), or is empty when the cue is about nothing in particular. `count` only when the prose states a number. Report a cue only when the narration shows it actually happening now: not something tried that failed, not something remembered or planned, not something already so before this narration, and not something another character did.
+{% for c in cues %}  {{ c.key }}: {{ c.describes }}
+{% endfor %}{% endif %}
 
 {% endif %}ALREADY KNOWN: the KNOWN lists are the world state so far. Never restate a KNOWN CLAIM or a KNOWN
 THREAD — the same fact in new words is still a restatement. KNOWN CLAIMS includes the rumors the

@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from uro_core.domain.events import (
     CausedBy,
     DomainEvent,
+    NoticedCue,
     ThreadState,
     WorldTime,
     beat_resolved,
@@ -55,6 +56,7 @@ from uro_core.pipeline.encounter import (
 from uro_core.pipeline.extraction import (
     Extraction,
     build_extractor_messages,
+    noticed_cues,
     parse_extraction,
     run_gauntlet,
     touched_threads,
@@ -100,6 +102,7 @@ from uro_core.rulesets.base import (
     Ruleset,
     ThreatScale,
     build_character,
+    cues_of,
     leaving_sheet,
     pending_choices,
     ruleset_contract_problem,
@@ -163,6 +166,9 @@ class BeatResult(BaseModel):
     # D-113: the choices the ruleset leaves on the acting player's character after this beat (a
     # level-up to spend, a setback to pick); they wait, play doesn't
     choices: list[Choice] = Field(default_factory=list)
+    # D-122: the ruleset's cues the beat's narration showed happening to the acting character.
+    # A report: the engine changed nothing because of one.
+    cues: list[NoticedCue] = Field(default_factory=list)
 
 
 class EncounterWait(BaseModel):
@@ -284,6 +290,14 @@ def fight_lines(events: list[DomainEvent], names: dict[str, str]) -> list[str]:
             line += f". Now out of the fight: {', '.join(fallen)}"
         lines.append(line)
     return lines
+
+
+def _cues(events: list[DomainEvent]) -> list[NoticedCue]:
+    """The cues the beat's own BeatResolved recorded (D-122)."""
+    for e in events:
+        if e.event_type == "BeatResolved":
+            return [NoticedCue.model_validate(c) for c in e.payload.get("cues") or []]
+    return []
 
 
 def _created(events: list[DomainEvent]) -> list[CreatedEntity]:
@@ -1126,6 +1140,7 @@ class Engine:
             threads_changed=await self._threads_changed(campaign.branch_id, threads_before, events),
             encounter=ctx.waiting,
             choices=await self._choices(campaign.branch_id, ctx.pc_actor_id),
+            cues=_cues(events),
         )
 
     async def _choices(self, branch_id: str, actor_id: str) -> list[Choice]:
@@ -1649,8 +1664,8 @@ class Engine:
         else:
             # Free-roam: canonicalize prose through the extractor gauntlet. Bare mode records
             # only the transcript.
-            extracted, touched = (
-                ([], [])
+            extracted, touched, cues = (
+                ([], [], [])
                 if self._bare
                 else await self._extract(
                     campaign.branch_id,
@@ -1667,6 +1682,8 @@ class Engine:
                     threads=touched,
                     paced_thread=ctx.paced_thread.thread_id if ctx.paced_thread else "",
                     pc_actor_id=ctx.pc_actor_id,
+                    # what the game asked to be told of, when a character was there to do it
+                    cues=cues if ctx.pc_actor_id else [],
                 ),
                 *check_events,
                 *extracted,
@@ -2058,16 +2075,18 @@ class Engine:
 
     async def _extract(
         self, branch_id: str, recall: RecallBundle, narration: str
-    ) -> tuple[list[DomainEvent], list[str]]:
+    ) -> tuple[list[DomainEvent], list[str], list[NoticedCue]]:
         """Extract state from prose through the gauntlet. Up to 2 re-asks on unparseable
         output (docs/13, mirroring the planner); exhausting them → narration-only beat (state
         integrity is never sacrificed to keep prose, and prose is never lost to keep state).
-        Also returns the live threads the beat brought into play (D-95), for its BeatResolved."""
+        Also returns the live threads the beat brought into play (D-95) and the bound ruleset's
+        cues the narration showed (D-122), both for its BeatResolved."""
         _, env = await self._prompt_style(branch_id)
         # the bound ruleset's own threat scale (D-116); without a ruleset, the one this engine
         # was given (a campaign played without mechanics), else none
         scale = threat_scale(self._ruleset) if self._ruleset is not None else self._threat
-        messages = build_extractor_messages(recall, narration, env=env, threat=scale)
+        declared = cues_of(self._ruleset) if self._ruleset is not None else []
+        messages = build_extractor_messages(recall, narration, env=env, threat=scale, cues=declared)
         raw = ""
         for _ in range(3):  # 1 attempt + 2 re-asks (docs/13)
             try:
@@ -2087,7 +2106,7 @@ class Engine:
             except ProviderError as exc:
                 # A call failure is the adapter's to retry, not ours — bail to narration-only.
                 logger.warning("extractor call failed; committing narration-only beat: %s", exc)
-                return [], []
+                return [], [], []
             extraction = parse_extraction(raw)
             if extraction is not None:
                 policy = await self._store.get_extraction_policy()
@@ -2099,7 +2118,8 @@ class Engine:
                     narration=narration,
                     threat_words=scale.words if scale else (),
                 )
-                return events, touched_threads(extraction, recall.active_threads, events)
+                touched = touched_threads(extraction, recall.active_threads, events)
+                return events, touched, noticed_cues(extraction, declared)
             messages = [
                 *messages,
                 Message(
@@ -2116,4 +2136,4 @@ class Engine:
             _EXCERPT,
             raw[:_EXCERPT],
         )
-        return [], []
+        return [], [], []

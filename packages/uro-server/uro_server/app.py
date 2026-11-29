@@ -3165,6 +3165,8 @@ def _beat_details(result: BeatResult) -> dict[str, object]:
         "world_day": result.world_day,
         "created": [c.model_dump() for c in result.created],
         "threads_changed": [t.model_dump() for t in result.threads_changed],  # D-103
+        # D-122: the game's cues the narration showed; a report, nothing was changed for one
+        "cues": [c.model_dump() for c in result.cues],
         # D-112: the fight this beat left waiting on a player's choice, or null
         "encounter": result.encounter.model_dump() if result.encounter is not None else None,
         # D-113: choices the ruleset left on the acting player's character (for `participant_id`)
