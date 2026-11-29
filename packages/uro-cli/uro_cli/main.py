@@ -820,6 +820,8 @@ def beat_detail_lines(
         lines.append(f"  ~ plot {moved}: {t['stakes']}")
     if mine:  # D-113: choices the ruleset left on the player's own character
         for c in details.get("choices") or []:
+            if c.get("standing"):  # D-120: always there, so not news after every beat
+                continue
             lines.append(f"  ? {c['id']}: {c['prompt']} — `uro character choose` or /choose")
     wait = details.get("encounter")  # D-112: the fight waits on a player's choice
     if wait:

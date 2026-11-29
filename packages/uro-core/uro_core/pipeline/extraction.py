@@ -67,6 +67,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from uro_core.domain.events import (
     DomainEvent,
+    NoticedCue,
     Truth,
     actor_created,
     actor_threat_noted,
@@ -86,7 +87,7 @@ from uro_core.pipeline.prompts import DEFAULT_ENV, PromptEnv
 from uro_core.pipeline.recall import RecallBundle
 from uro_core.ports.projections import ProjectionQueries
 from uro_core.providers.base import Message
-from uro_core.rulesets.base import ThreatScale
+from uro_core.rulesets.base import Cue, ThreatScale
 from uro_core.timeline.models import ClaimView, ThreadView
 
 logger = logging.getLogger(__name__)
@@ -141,6 +142,24 @@ class ProposedClaim(BaseModel):
     #                       structural safety net — the prompt should keep flavor out entirely)
 
 
+class ProposedCue(BaseModel):
+    """A cue the extractor says the narration showed (D-122). Fenced by `noticed_cues`."""
+
+    key: str
+    text: str = ""
+    count: int | None = None
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _any_text(cls, v: object) -> str:
+        return v if isinstance(v, str) else ""
+
+    @field_validator("count", mode="before")
+    @classmethod
+    def _any_count(cls, v: object) -> int | None:
+        return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
 class Extraction(BaseModel):
     actors: list[ProposedActor] = Field(default_factory=list)
     places: list[ProposedPlace] = Field(default_factory=list)  # emergent locations (D-49)
@@ -153,6 +172,32 @@ class Extraction(BaseModel):
     # ids of KNOWN threads the narration brings into play (D-95): it changes no state, only notes
     # that the plot came up, so the pacing director can tell a quiet thread from a live one.
     develops: list[str] = Field(default_factory=list)
+    # the bound ruleset's cues the narration showed happening to the acting character (D-122)
+    cues: list[ProposedCue] = Field(default_factory=list)
+
+
+_MAX_CUES = 8  # a beat is a few sentences: more than this is a model listing, not noticing
+_CUE_TEXT = 120
+
+
+def noticed_cues(extraction: Extraction, declared: list[Cue]) -> list[NoticedCue]:
+    """The cues a beat reports (D-122), from what the extractor proposed: only keys the ruleset
+    declared, each (key, text) once, the text cut to a few words, a count kept only when it is a
+    sane one, and no more than a handful. Drop-only, like the gauntlet: nothing is invented."""
+    known = {c.key for c in declared}
+    out: list[NoticedCue] = []
+    seen: set[tuple[str, str]] = set()
+    for cue in extraction.cues:
+        text = " ".join(cue.text.split())[:_CUE_TEXT]
+        mark = (cue.key, text.casefold())
+        if cue.key not in known or mark in seen:
+            continue
+        seen.add(mark)
+        count = cue.count if cue.count is not None and 1 <= cue.count <= 999 else None
+        out.append(NoticedCue(key=cue.key, text=text, count=count))
+        if len(out) == _MAX_CUES:
+            break
+    return out
 
 
 # Entity-name canonicalization: fold case/whitespace and strip a leading article, so an actor
@@ -416,9 +461,11 @@ def build_extractor_messages(
     *,
     env: PromptEnv | None = None,
     threat: ThreatScale | None = None,
+    cues: list[Cue] | None = None,
 ) -> list[Message]:
     """`threat` is the bound ruleset's scale (D-116): with one, the prompt asks for a word of it
-    for a new person; with none (no ruleset, or one that sizes nobody up) it doesn't ask."""
+    for a new person; with none (no ruleset, or one that sizes nobody up) it doesn't ask. `cues`
+    are the bound ruleset's (D-122): with any, the prompt asks which the narration showed."""
     known_actors = "\n".join(f"- {a.name} [{a.actor_id}]" for a in recall.actors) or "(none known)"
     known_places = "\n".join(f"- {p.name} [{p.place_id}]" for p in recall.places) or "(none)"
     known_factions = "\n".join(f"- {f.name} [{f.faction_id}]" for f in recall.factions) or "(none)"
@@ -454,7 +501,14 @@ def build_extractor_messages(
         '"supersedes": [known claim ids this narration CHANGES], '
         '"durable": false for any passing moment, gesture, mood, or sensation / true for a '
         "lasting fact, or news or a plan a character reports, "
-        '"confidence": 0..1, how sure the SPEAKER sounds}]}\n\n'
+        '"confidence": 0..1, how sure the SPEAKER sounds}]'
+        + (
+            ', "cues": [{"key": one of the CUES, "text": what it was about in a few words '
+            'of the prose, "count": a number only if the prose states one}]'
+            if cues
+            else ""
+        )
+        + "}\n\n"
         "LAST CHECK before you answer: delete every claim that only describes THIS moment — what "
         "someone does, sees, hears or feels right now (a gesture, a sound, light, weather, a "
         "smell, a mood, a comparison). Keep a claim if it would still be true and worth knowing a "
@@ -468,6 +522,7 @@ def build_extractor_messages(
         threat_words=list(threat.words) if threat else [],
         threat_measures=threat.measures if threat else "",
         threat_examples=threat.examples if threat else "",
+        cues=[c.model_dump() for c in cues or []],
     )
     return [
         Message(role="system", content=system),
@@ -505,6 +560,7 @@ def parse_extraction(raw: str) -> Extraction | None:
                 ),
                 resolves=_salvage_ids(data, "resolves"),
                 develops=_salvage_ids(data, "develops"),
+                cues=_salvage(data, "cues", ProposedCue),
             )
     return None
 

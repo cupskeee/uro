@@ -9,6 +9,59 @@ capability map is [`docs/16-honesty-ledger.md`](docs/16-honesty-ledger.md).
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-11-29
+
+No migration.
+
+### Added
+
+- **A game may keep what its characters carry (D-120).** `uro-composable` takes an optional
+  `pack` in its definition: `slots` a carried thing may be in use in (`key`, `label`, `fits`,
+  `room`), how many different things fit (`room`), and the tags a player may give a thing they
+  add (`claim`). The sheet then carries `pack: [{id, name, tags, count, slot}]`; what a pick
+  gives to hold goes there (and `starting_holdings` gives the engine nothing), and a thing's
+  tags reach the `gear` rules only while it is in a slot. A player manages it by answering the
+  standing choice `pack` with `{do: add | ready | stow | use | drop, …}`. A definition without
+  `pack` plays as before.
+- **A ruleset may ask to be told what the story showed: cues (D-122).** An optional port hook,
+  `cues()`, returns `[Cue(key, describes)]`; `uro-composable` takes `cues` in a definition. The
+  extractor is asked, in its existing call, which of them the narration showed happening to the
+  acting character, and the fenced answer rides the beat: `BeatResolved.cues`,
+  `BeatResult.cues`, `beat_committed.cues` and the chronicle's beats, each `{key, text, count}`.
+  The engine changes nothing because of one.
+- **A thing in a pack may be one the game knows, and do something of its own (D-121).**
+  `pack.wares` lists things by name with their words, tags, the `modifiers` their holder has
+  while they are in use, and what using one up does (`use`: tracks moved by a number). A carried
+  thing keeps `text`, `does` and `ware`; `{do: "add", ware}` adds a known one and `{do:
+  "describe", …}` changes its words. `pack.craft` (`step`, `count`) bounds the modifiers a thing
+  a player adds may carry of its own. A pick's option may give `wares`.
+- **Things that are used, charges, and things a player makes (D-123).** A ware's `use` may
+  lend its user modifiers for a while (`{lend, acts?, lasts: check | encounter | <days>,
+  label?}`), add or remove a tag, and, on a target in a fight, move a track (dice too). What is
+  lent is kept in the sheet's `lent`. `charges` (`max`, `renew`) make a thing one that is used
+  without being used up. `pack.craft` goes up to `step` 5 and `count` 8 and gains `use` and
+  `acts`; `{do: "add", …, use?, charges?, acts?, weight?, labels?}` and `{do: "craft", thing,
+  …}` make and remake a thing of a player's own. Each thing's option in the `pack` choice also
+  carries `modifiers`, `use`, `usable`, `charges`, `acts`, `weight` and `labels`.
+- **Several acts a turn, and a carried thing as a fight's move (D-124).** `encounter.acts`
+  (default 1) sets how many acts a fighter takes on its turn; a thing in use, or something
+  lent, may add more, and `hold` passes the rest. Each carried thing with a use left is the
+  legal action `use:<thing id>`; it rolls no check and its effect's kind is `used` (a turn
+  that puts its target out reads `out`).
+- **A pack may weigh something (D-125).** `pack.load` (`limit`, `over`) and a `weight` on
+  things: past the limit the carrier wears the tag `over`.
+- **`Choice.standing`** (and `ChoiceOut.standing`): a choice that is always there to be made,
+  never waiting to be settled. The CLI lists it with the character and no longer announces it
+  after every beat.
+
+### Changed
+
+- A `uro-composable` sheet dump carries a `pack` key (empty in a game without one) and a `lent`
+  key (empty until something is lent).
+- `{do: "use"}` on a thing with a use takes one use an answer names (a charge, or one of
+  them), refuses a thing with none left, and refuses a thing whose use is aimed at someone:
+  that one is a fight's move.
+
 ## [0.23.0] - 2026-11-22
 
 No migration.
@@ -1421,7 +1474,8 @@ milestones** below (P1–P10) are the pre-1.0 history folded into this release.
 - Initial design: re-scoped from a consumer *platform* to a headless *engine* (the engine/platform
   boundary). Decisions D-1…D-15 (see [`docs/decisions.md`](docs/decisions.md)).
 
-[Unreleased]: https://github.com/cupskeee/uro/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/cupskeee/uro/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/cupskeee/uro/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/cupskeee/uro/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/cupskeee/uro/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/cupskeee/uro/compare/v0.21.0...v0.22.0

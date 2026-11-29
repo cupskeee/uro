@@ -106,6 +106,25 @@ class ThreatScale(BaseModel):
         return v
 
 
+class Cue(BaseModel):
+    """Something a ruleset asks to be told of when a beat's narration shows it happening to the
+    acting character (D-122): a key of its own and a sentence saying what it means ("the
+    character came to hold something they did not have before"). The engine understands neither:
+    it hands them to the extractor, as it does the threat scale, and reports back which were seen.
+    What, if anything, a cue changes is the game's to decide; the engine changes nothing."""
+
+    key: str
+    describes: str
+
+
+def cues_of(ruleset: Any) -> list[Cue]:
+    """The cues a ruleset declares, or none: an optional port hook (`cues()`). With none (or no
+    ruleset bound) the extractor isn't asked for any and none is ever reported."""
+    hook = getattr(ruleset, "cues", None)
+    found = hook() if callable(hook) else None
+    return [c if isinstance(c, Cue) else Cue.model_validate(c) for c in (found or [])]
+
+
 def threat_scale(ruleset: Any) -> ThreatScale | None:
     """The ruleset's threat scale, or None: an optional port hook (`threat_scale()`). A ruleset
     without one (or with no ruleset bound) has no such word: the extractor isn't asked for one,
@@ -292,6 +311,10 @@ class Choice(BaseModel):
     id: str
     prompt: str
     options: list[dict[str, Any]] = Field(default_factory=list)
+    # A choice that is always there to be made, never something waiting to be settled (D-120):
+    # what a character has in hand, say. A client lists it with the character rather than
+    # announcing it, and answering it leaves it standing.
+    standing: bool = False
 
 
 def pending_choices(ruleset: Any, sheet: Sheet | None) -> list[Choice]:
