@@ -295,13 +295,37 @@ The settings are `{definition, resolver}`:
     count?}`, `{do: "ready", thing, slot}`, `{do: "stow", thing}`, `{do: "use", thing,
     count?}` or `{do: "drop", thing, count?}`; its options list each thing (`thing`, `name`,
     `count`, `tags`, `slot`, the slots it may go to now as `ready`) and `{add: true, kinds}`
-    while there is room. It sees the sheet alone: it doesn't know a fight is on.
+    while there is room. It sees the sheet alone: it doesn't know a fight is on (a fight plays
+    from the sheets its fighters entered with, so what this choice changes mid-fight is
+    overwritten at the fight's end; in a fight a thing is used as a move, D-124).
     `wares` (D-121) are things the game knows by name (`key`, `name`, `describes`, `tags`,
     `modifiers` held while in use, `use`: what using one up does, tracks moved by a number);
     `{do: "add", ware}` adds one, and a pick's option may give `wares`. A carried thing keeps
     `text`, `does` (words a client shows; no rule reads them) and `ware`, changed with `{do:
     "describe", thing, text?, does?}`. `craft` (`step`, `count`) lets an added thing carry
     `modifiers` of its own: so many, each a step of so much, each naming what it applies to.
+    **Using a thing (D-123).** A ware's `use` lists what one use does: to its user `{adjust, by
+    | to}` (a number, never dice), `{tag}`, `{untag}` and `{lend: [modifier], acts?, lasts,
+    label?}`; to someone else in a fight (`who: "target"`) `{adjust}` (dice too) and tags.
+    What is lent sits in the sheet's `lent` until it lapses: `lasts: "check"` (the next check
+    one of its modifiers applies to), `"encounter"` (a fight's end) or a number of days of
+    rest. `charges` (`max`, `renew` like a track's) make a thing one that is used without being
+    used up; without them a use takes one of them. `{do: "use"}` outside a fight refuses a
+    thing aimed at someone. `craft.use` lets a thing a player adds carry a `use` and `charges`
+    of its own (`{do: "add", …, use?, charges?}`), and `{do: "craft", thing, kind?, weight?,
+    modifiers?, use?, charges?, acts?}` sets what such a thing does again; a thing also keeps
+    `labels` (words under names a client chooses; no rule reads them). Each thing's option
+    carries `modifiers`, `use`, `usable`, `charges`, `acts`, `weight` and `labels`.
+    **In a fight (D-124).** `encounter.acts` (default 1) is how many acts a fighter takes on its
+    turn; a ware's `acts` adds to its holder's while in use, a thing a player made may carry
+    `acts` up to `craft.acts`, and a `lend` may give some. `hold` passes what is left of a turn;
+    a round where everyone commits at once is one act each. A carried thing with a use left is
+    a move, `use:<thing id>` among `legal_actions` (with targets when it is aimed): no check is
+    rolled, what it does lands at once, and the turn's result is `used`.
+    **Weight (D-125).** `pack.load` (`limit`: a number or `{base, per}`, `over`: a tag) and a
+    `weight` on wares, on what a pick gives and on a thing a player adds: while everything
+    carried weighs more than the limit, its carrier wears the tag, and the game says what that
+    tag does. The choice's options end with `{load: true, weight, limit, over}`.
   - `lists` of options (each may give tags, steps, room on a track, things to hold), `creation`
     (`array`, `budget`, `roll`, `pick`) and `advancement` (`budget` or `pick`, with `then`).
   - `encounter` (`by`: a rating, `alternate` or `simultaneous`; `award`), `foes` (tiers, each

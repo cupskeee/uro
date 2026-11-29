@@ -33,13 +33,31 @@ No migration.
   thing keeps `text`, `does` and `ware`; `{do: "add", ware}` adds a known one and `{do:
   "describe", …}` changes its words. `pack.craft` (`step`, `count`) bounds the modifiers a thing
   a player adds may carry of its own. A pick's option may give `wares`.
+- **Things that are used, charges, and things a player makes (D-123).** A ware's `use` may
+  lend its user modifiers for a while (`{lend, acts?, lasts: check | encounter | <days>,
+  label?}`), add or remove a tag, and, on a target in a fight, move a track (dice too). What is
+  lent is kept in the sheet's `lent`. `charges` (`max`, `renew`) make a thing one that is used
+  without being used up. `pack.craft` goes up to `step` 5 and `count` 8 and gains `use` and
+  `acts`; `{do: "add", …, use?, charges?, acts?, weight?, labels?}` and `{do: "craft", thing,
+  …}` make and remake a thing of a player's own. Each thing's option in the `pack` choice also
+  carries `modifiers`, `use`, `usable`, `charges`, `acts`, `weight` and `labels`.
+- **Several acts a turn, and a carried thing as a fight's move (D-124).** `encounter.acts`
+  (default 1) sets how many acts a fighter takes on its turn; a thing in use, or something
+  lent, may add more, and `hold` passes the rest. Each carried thing with a use left is the
+  legal action `use:<thing id>`; it rolls no check and its result is `used`.
+- **A pack may weigh something (D-125).** `pack.load` (`limit`, `over`) and a `weight` on
+  things: past the limit the carrier wears the tag `over`.
 - **`Choice.standing`** (and `ChoiceOut.standing`): a choice that is always there to be made,
   never waiting to be settled. The CLI lists it with the character and no longer announces it
   after every beat.
 
 ### Changed
 
-- A `uro-composable` sheet dump carries a `pack` key (empty in a game without one).
+- A `uro-composable` sheet dump carries a `pack` key (empty in a game without one) and a `lent`
+  key (empty until something is lent).
+- `{do: "use"}` on a thing with a use takes one use an answer names (a charge, or one of
+  them), refuses a thing with none left, and refuses a thing whose use is aimed at someone:
+  that one is a fight's move.
 
 ## [0.23.0] - 2026-11-22
 

@@ -233,6 +233,42 @@ class Leave(BaseModel):
 Effect = Adjust | AddTag | RemoveTag | Leave
 
 
+class Lend(BaseModel):
+    """What using a thing gives for a while (D-123): modifiers its user has, and acts on their
+    turns in a fight (D-124), until they lapse. `lasts` a `check` (the next check one of the
+    modifiers applies to), an `encounter` (to the end of a fight) or so many days of rest."""
+
+    model_config = _STRICT
+
+    lend: list[Modifier] = Field(default_factory=list, max_length=4)
+    acts: int = Field(0, ge=0, le=3)
+    lasts: Literal["check", "encounter"] | Annotated[int, Field(ge=1, le=36500)] = "encounter"
+    label: Text = ""
+
+    @model_validator(mode="after")
+    def _check(self) -> Lend:
+        if not self.lend and not self.acts:
+            raise ValueError("lend: modifiers, or acts")
+        if self.acts and self.lasts == "check":
+            raise ValueError("lend: acts last a fight or days, not one check")
+        return self
+
+
+# What using a thing up may do (D-123): to the one who uses it, a track moved by a number or to a
+# value, a tag, or something lent for a while; to someone else in a fight, a track or a tag.
+UseEffect = Adjust | AddTag | RemoveTag | Lend
+
+
+class Charges(BaseModel):
+    """A thing that is used without being used up (D-123): it holds so many uses, and gets them
+    back as a track does (`renew`: days of rest, a fight's end). With none left it can't be used."""
+
+    model_config = _STRICT
+
+    max: int = Field(1, ge=1, le=99)
+    renew: Renew | None = None
+
+
 class Cost(BaseModel):
     model_config = _STRICT
 
@@ -290,8 +326,9 @@ class PackSlot(BaseModel):
 
 class Ware(BaseModel):
     """A thing the game knows by name (D-121): what it is, the tags it carries, the modifiers its
-    holder has while it is in use, and what using one up does to the one who uses it (`use`:
-    tracks moved by a number or to a value; no dice, since using a thing is no roll)."""
+    holder has while it is in use, and what using one does (`use`, D-123): to the one who uses
+    it, tracks moved by a number or to a value, tags, something lent for a while; to someone else
+    in a fight (`who = "target"`), tracks (by dice too) and tags."""
 
     model_config = _STRICT
 
@@ -300,18 +337,35 @@ class Ware(BaseModel):
     describes: Text = ""
     tags: list[Key] = Field(default_factory=list, max_length=8)
     modifiers: list[Modifier] = Field(default_factory=list, max_length=8)
-    use: list[Adjust] = Field(default_factory=list, max_length=4)
+    use: list[UseEffect] = Field(default_factory=list, max_length=4)
+    charges: Charges | None = None  # D-123: used, not used up
+    acts: int = Field(0, ge=0, le=3)  # D-124: more acts a turn while it is in use
+    weight: int = Field(0, ge=0, le=1000)  # D-125: of one of them
 
 
 class Craft(BaseModel):
     """How much a thing a player adds may do by itself (D-121): at most `count` modifiers, each
     moving a step by no more than `step`. Absent, a thing a player adds does only what its tags
-    and its ware say."""
+    and its ware say. `use` (D-123) lets such a thing do something when used and hold charges;
+    `acts` (D-124) is how many more acts a turn one may give."""
 
     model_config = _STRICT
 
-    step: int = Field(1, ge=1, le=3)
-    count: int = Field(1, ge=1, le=4)
+    step: int = Field(1, ge=1, le=5)
+    count: int = Field(1, ge=1, le=8)
+    use: bool = False
+    acts: int = Field(0, ge=0, le=3)
+
+
+class Load(BaseModel):
+    """How much a character carries before it tells (D-125): each thing weighs something, and
+    while the pack weighs more than `limit` its carrier wears the tag `over`. The game says what
+    that tag does, as for any tag."""
+
+    model_config = _STRICT
+
+    limit: int | Formula = 20
+    over: Key
 
 
 class Pack(BaseModel):
@@ -329,6 +383,7 @@ class Pack(BaseModel):
     claim: list[Key] = Field(default_factory=list, max_length=12)
     wares: list[Ware] = Field(default_factory=list, max_length=_MAX_ITEMS)
     craft: Craft | None = None
+    load: Load | None = None
 
     def ware(self, key: str) -> Ware | None:
         return next((w for w in self.wares if w.key == key), None)
@@ -354,6 +409,9 @@ class Encounter(BaseModel):
 
     by: str = "alternate"
     award: Adjust | None = None
+    # D-124: how many acts a fighter takes on its turn (what it has in use, or was lent, may add
+    # more). A round where everyone commits at once is one act each, whatever this says.
+    acts: int = Field(1, ge=1, le=6)
 
 
 class FoeTier(BaseModel):
@@ -375,6 +433,7 @@ class HeldThing(BaseModel):
 
     name: Annotated[str, StringConstraints(min_length=1, max_length=120)]
     tags: list[Key] = Field(default_factory=list, max_length=8)
+    weight: int = Field(0, ge=0, le=1000)  # D-125, in a game whose pack has a load
 
 
 class Option(BaseModel):
@@ -574,6 +633,22 @@ class Definition(BaseModel):
         def adjust(where: str, eff: Adjust) -> None:
             need(where, "track", eff.adjust, tset)
 
+        def use(where: str, effects: list[UseEffect]) -> None:
+            """What using a thing does (D-123): every name known; on the one who uses it a
+            number, on someone else whatever a fight's effect may be."""
+            for eff in effects:
+                if isinstance(eff, Adjust):
+                    adjust(where, eff)
+                    if eff.who == "self" and isinstance(eff.by, str):
+                        problems.append(f"{where}: on the one who uses it, a number or `to`")
+                elif isinstance(eff, AddTag):
+                    need(where, "tag", eff.tag, gset)
+                elif isinstance(eff, RemoveTag):
+                    need(where, "tag", eff.untag, gset)
+                else:
+                    for i, m in enumerate(eff.lend):
+                        modifier(f"{where}.lend[{i}]", m)
+
         def modifier(where: str, m: Modifier) -> None:
             if isinstance(m.applies_to, list):
                 names = rset | {a.key for a in self.actions}
@@ -671,12 +746,12 @@ class Definition(BaseModel):
             for w in self.pack.wares:
                 for i, m in enumerate(w.modifiers):
                     modifier(f"ware {w.key}.modifiers[{i}]", m)
-                for eff in w.use:
-                    adjust(f"ware {w.key}.use", eff)
-                    if isinstance(eff.by, str) or eff.who != "self":
-                        problems.append(
-                            f"ware {w.key}.use: a number or `to`, on the one who uses it"
-                        )
+                use(f"ware {w.key}.use", w.use)
+                if w.charges is not None and not w.use:
+                    problems.append(f"ware {w.key}: charges are for a thing with a use")
+            if self.pack.load is not None:
+                need("pack.load.over", "tag", self.pack.load.over, gset)
+                formula("pack.load.limit", self.pack.load.limit)
         known_wares = {w.key for w in self.pack.wares} if self.pack is not None else set()
         for name, options in self.lists.items():
             for o in options:

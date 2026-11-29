@@ -107,6 +107,7 @@ def test_with_no_settings_it_is_a_game_with_no_checks() -> None:
         "pending": [],
         "sizes": {},
         "pack": [],
+        "lent": [],
     }
     assert game.downtime(_sheet(game), 30) is None
     assert pending_choices(game, _sheet(game)) == []
@@ -912,7 +913,7 @@ def test_a_ware_is_a_thing_the_game_knows_with_its_words_and_what_it_does() -> N
     assert _strike_step(game, sheet) == bare + 1
     (choice,) = pending_choices(game, sheet)
     assert choice.options[-1]["wares"] == ["salve", "fine_blade"]
-    assert choice.options[-1]["craft"] == {"step": 1, "count": 1}
+    assert choice.options[-1]["craft"] == {"step": 1, "count": 1, "use": False, "acts": 0}
 
 
 def test_using_a_ware_does_what_it_says_and_uses_it_up() -> None:
@@ -1001,6 +1002,320 @@ def test_a_pick_may_give_wares_and_ware_settings_must_hold_together() -> None:
     unknown["definition"]["lists"]["kits"][0]["wares"] = ["ghost"]
     with pytest.raises(ValueError):
         _game(unknown)
+
+
+# --- things that are used: lending, charges, a move in a fight, weight (D-123, D-124, D-125) ---
+
+_STRIKE_UP = {"applies_to": ["strike"], "change": {"step": 2}}
+_THINGS = _with(
+    CLASSIC,
+    tags=[{"key": "burdened"}, {"key": "marked"}],
+    modifiers=[{"when": {"has": ["burdened"]}, "change": {"step": -1}}],
+    encounter={"by": "dex", "award": {"adjust": "xp", "by": 1}, "acts": 2},
+    pack={
+        "slots": [{"key": "hand", "fits": ["weapon", "charm"], "room": 3}],
+        "claim": ["weapon", "charm"],
+        "craft": {"step": 5, "count": 2, "use": True, "acts": 2},
+        "load": {"limit": {"base": 2, "per": {"rating": "str", "times": 1}}, "over": "burdened"},
+        "wares": [
+            {"key": "salve", "name": "healing salve", "use": [{"adjust": "hp", "by": 4}],
+             "weight": 1},
+            {"key": "draught", "name": "a keen draught",
+             "use": [{"lend": [_STRIKE_UP], "lasts": "check", "label": "Keen"}]},
+            {"key": "oil", "name": "blade oil",
+             "use": [{"lend": [_STRIKE_UP], "lasts": "encounter"}]},
+            {"key": "tonic", "name": "a week's tonic", "use": [{"lend": [_STRIKE_UP], "lasts": 7}]},
+            {"key": "wand", "name": "a wand of mending", "tags": ["charm"],
+             "use": [{"adjust": "hp", "by": 1}],
+             "charges": {"max": 2, "renew": {"downtime_days": 1, "encounter": True}}},
+            {"key": "firepot", "name": "a firepot",
+             "use": [{"adjust": "hp", "by": "-2d6", "who": "target"},
+                     {"tag": "marked", "who": "target"}]},
+            {"key": "boots", "name": "quick boots", "tags": ["charm"], "acts": 1},
+        ],
+    },
+)  # fmt: skip
+
+
+def _thing(sheet: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(c for c in sheet["pack"] if c["name"] == name)
+
+
+def _carrying(game: Any, *wares: str) -> dict[str, Any]:
+    sheet = _sheet(game, _HERO)
+    for ware in wares:
+        sheet = _manage(game, sheet, do="add", ware=ware)
+    return sheet
+
+
+def test_using_a_thing_lends_its_user_something_for_one_check_a_fight_or_days() -> None:
+    game = _game(_THINGS)
+    sheet = _carrying(game, "draught", "oil", "tonic")
+    bare = _strike_step(game, sheet)
+    sheet = _manage(game, sheet, do="use", thing=_thing(sheet, "a keen draught")["id"])
+    assert [(x["name"], x["lasts"], x["label"]) for x in sheet["lent"]] == [
+        ("a keen draught", "check", "Keen")
+    ]
+    assert all(c["name"] != "a keen draught" for c in sheet["pack"])  # it was used up
+    # a check it doesn't apply to leaves it; the first it applies to has it, and takes it
+    other = _check(game, sheet, "persuade", 1)
+    assert other.sheet is None or other.sheet["lent"]
+    struck = _check(game, sheet, "strike.str", 1)
+    assert struck.player_view["step"] == bare + 2 and struck.sheet["lent"] == []
+    sheet = struck.sheet
+
+    sheet = _manage(game, sheet, do="use", thing=_thing(sheet, "blade oil")["id"])
+    sheet = _manage(game, sheet, do="use", thing=_thing(sheet, "a week's tonic")["id"])
+    after = _check(game, sheet, "strike.str", 1)
+    assert after.player_view["step"] == bare + 4 and after.sheet is None  # both still lent
+    # a fight's end takes back what lasts a fight; days of rest what lasts that long
+    start = game.start_encounter(
+        EncounterCtx(
+            encounter_id="e",
+            combatants=[
+                Combatant(actor_id="a:hero", team="aggressor", sheet=sheet, is_pc=True),
+                Combatant(actor_id="a:foe", team="defender", sheet=_sheet(game, threat="weak")),
+            ],
+        ),
+        Rng(0),
+    )
+    left = game.leave_encounter(start, "a:hero")
+    assert [x["name"] for x in left["lent"]] == ["a week's tonic"]
+    assert game.downtime(left, 6)["lent"] if game.downtime(left, 6) else left["lent"]
+    assert game.downtime(left, 7)["lent"] == []
+
+
+def test_a_thing_with_charges_is_used_without_being_used_up_and_gets_them_back() -> None:
+    game = _game(_THINGS)
+    sheet = _carrying(game, "wand", "wand")
+    wands = [c for c in sheet["pack"] if c["ware"] == "wand"]
+    assert len(wands) == 2 and all(c["charges"]["value"] == 2 for c in wands)  # never a stack
+    with pytest.raises(CharSpecError):
+        _manage(game, sheet, do="add", ware="wand", count=2)
+    sheet["tracks"]["hp"]["value"] = 1
+    wand = wands[0]["id"]
+    sheet = _manage(game, sheet, do="use", thing=wand, count=2)
+    used = next(c for c in sheet["pack"] if c["id"] == wand)
+    assert sheet["tracks"]["hp"]["value"] == 3 and used["count"] == 1
+    assert used["charges"]["value"] == 0
+    with pytest.raises(CharSpecError):
+        _manage(game, sheet, do="use", thing=wand)
+    (choice,) = pending_choices(game, sheet)
+    usable = {o["thing"]: o["usable"] for o in choice.options if o.get("ware") == "wand"}
+    assert usable == {wand: False, wands[1]["id"]: True}
+    rested = game.downtime(sheet, 1)
+    assert next(c for c in rested["pack"] if c["id"] == wand)["charges"]["value"] == 2
+
+
+def test_a_thing_a_player_makes_may_have_a_use_charges_and_acts_within_the_games_craft() -> None:
+    game = _game(_THINGS)
+    sheet = _sheet(game, _HERO)
+    eye = {
+        "do": "add", "name": "an eye of brass", "kind": "charm", "weight": 1,
+        "labels": {"rarity": "rare"},
+        "modifiers": [{"applies_to": ["wis"], "change": {"step": 2}}],
+        "use": [{"lend": [{"applies_to": ["wis"], "change": {"step": 5}}], "lasts": "check"}],
+        "charges": {"max": 1, "renew": {"downtime_days": 1}},
+        "acts": 2,
+    }  # fmt: skip
+    sheet = _manage(game, sheet, **eye)
+    made = _thing(sheet, "an eye of brass")
+    renew = {"downtime_days": 1, "encounter": False}
+    assert made["charges"] == {"value": 1, "max": 1, "renew": renew}
+    assert (made["acts"], made["weight"], made["labels"]) == (2, 1, {"rarity": "rare"})
+    bare = _check(game, sheet, "notice.wis", 1).player_view["step"]
+    sheet = _manage(game, sheet, do="ready", thing=made["id"], slot="hand")
+    assert _check(game, sheet, "notice.wis", 1).player_view["step"] == min(5, bare + 2)
+    sheet = _manage(game, sheet, do="use", thing=made["id"])
+    assert sheet["lent"][0]["modifiers"][0]["change"]["step"] == 5
+    assert _thing(sheet, "an eye of brass")["charges"]["value"] == 0  # used, and still theirs
+    (choice,) = pending_choices(game, sheet)
+    shown = next(o for o in choice.options if o.get("thing") == made["id"])
+    assert shown["modifiers"] and shown["use"] and shown["usable"] is False
+
+    # what it does can be set again, and only within the game's craft
+    sheet = _manage(game, sheet, do="craft", thing=made["id"], modifiers=[], acts=0, kind=None)
+    plain = _thing(sheet, "an eye of brass")
+    assert (plain["modifiers"], plain["acts"], plain["tags"], plain["slot"]) == ([], 0, [], "")
+    assert plain["use"]  # what the answer didn't name stays
+    refused = [
+        {"do": "craft", "thing": plain["id"], "acts": 3},
+        {"do": "craft", "thing": plain["id"], "use": []},  # charges with no use
+        {"do": "craft", "thing": plain["id"], "use": [{"adjust": "nope", "by": 1}]},
+        {"do": "craft", "thing": plain["id"], "use": [{"adjust": "hp", "by": "1d6"}]},
+        {"do": "craft", "thing": plain["id"], "use": [{"tag": "nope"}]},
+        {"do": "craft", "thing": plain["id"], "kind": "armor"},
+        {"do": "craft", "thing": plain["id"], "weight": -1},
+        {"do": "craft", "thing": plain["id"],
+         "use": [{"lend": [{"applies_to": "all", "change": {"step": 1}}]}]},
+        {"do": "add", "name": "x", "charges": {"max": 2}},  # charges with no use
+        {"do": "add", "name": "x", "labels": {"a": "b" * 81}},
+        {"do": "add", "ware": "salve", "acts": 1},  # a ware does what the game says
+    ]  # fmt: skip
+    for bad in refused:
+        with pytest.raises(CharSpecError):
+            _manage(game, sheet, **bad)
+    with pytest.raises(CharSpecError):  # nor may a ware be made over
+        salved = _manage(game, sheet, do="add", ware="salve")
+        _manage(game, salved, do="craft", thing=_thing(salved, "healing salve")["id"], acts=1)
+    closed = _game(_WARES)  # a game whose craft allows no use and no acts
+    for bad in ({"use": [{"adjust": "hp", "by": 1}]}, {"acts": 1}):
+        with pytest.raises(CharSpecError):
+            _manage(closed, _sheet(closed, _HERO), do="add", name="x", **bad)
+
+
+def _fight(game: Any, hero: dict[str, Any]) -> Any:
+    return game.start_encounter(
+        EncounterCtx(
+            encounter_id="e",
+            combatants=[
+                Combatant(actor_id="a:hero", team="aggressor", sheet=hero, is_pc=True),
+                Combatant(actor_id="a:foe", team="defender", sheet=_sheet(game, threat="strong")),
+            ],
+        ),
+        Rng(0),
+    )
+
+
+def test_a_turn_has_as_many_acts_as_the_game_and_what_is_in_use_give() -> None:
+    game = _game(_THINGS)
+    hero = _carrying(game, "boots")
+    strike = Action(kind="strike.str", actor_id="a:hero", target_id="a:foe")
+
+    def acts_of(sheet: dict[str, Any], last: Action = strike) -> int:
+        state, n = _fight(game, sheet), 0
+        while game.current_actor(state) != "a:hero":
+            state, _ = game.resolve_action(state, game.npc_action(state, "a:foe", Rng(1)), Rng(1))
+        while game.current_actor(state) == "a:hero" and n < 9:
+            state, _ = game.resolve_action(state, last, Rng(1))
+            n += 1
+        return n
+
+    assert acts_of(hero) == 2  # the game's two; the boots are packed away
+    worn = _manage(game, hero, do="ready", thing=_thing(hero, "quick boots")["id"], slot="hand")
+    assert acts_of(worn) == 3
+    assert acts_of(worn, Action(kind="hold", actor_id="a:hero")) == 1  # holding passes the turn
+    one = _game(_WARES)  # a game that says nothing: one act a turn, as before
+    state = _fight(one, _sheet(one, _HERO))
+    first = one.current_actor(state)
+    state, _ = one.resolve_action(state, one.npc_action(state, first, Rng(1)), Rng(1))
+    assert one.current_actor(state) != first
+
+
+def test_a_carried_thing_with_a_use_is_a_move_in_a_fight() -> None:
+    game = _game(_THINGS)
+    hero = _carrying(game, "salve", "firepot", "wand")
+    hero["tracks"]["hp"]["value"] = 2
+    ids = {c["name"]: c["id"] for c in hero["pack"]}
+    state = _fight(game, hero)
+    while game.current_actor(state) != "a:hero":
+        state, _ = game.resolve_action(state, Action(kind="hold", actor_id="a:foe"), Rng(1))
+    offered = {a.kind: a.targets for a in game.legal_actions(state, "a:hero")}
+    assert offered[f"use:{ids['healing salve']}"] == []
+    assert offered[f"use:{ids['a firepot']}"] == ["a:foe"]  # aimed: it names who
+    assert f"use:{ids['a wand of mending']}" in offered
+
+    salve = Action(kind=f"use:{ids['healing salve']}", actor_id="a:hero")
+    state, effects = game.resolve_action(state, salve, Rng(1))
+    assert effects[0].kind == "used" and effects[0].player_view == {"used": "healing salve"}
+    mine = game.sheets(state)["a:hero"]
+    assert mine["tracks"]["hp"]["value"] == 6 and "healing salve" not in {
+        c["name"] for c in mine["pack"]
+    }
+    assert game.current_actor(state) == "a:hero"  # one act of two
+    with pytest.raises(ValueError, match="nothing a:hero can use"):
+        game.resolve_action(state, salve, Rng(1))
+    before = game.sheets(state)["a:foe"]["tracks"]["hp"]["value"]
+    with pytest.raises(ValueError, match="needs a target"):
+        game.resolve_action(
+            state, Action(kind=f"use:{ids['a firepot']}", actor_id="a:hero"), Rng(1)
+        )
+    state, _ = game.resolve_action(
+        state, Action(kind=f"use:{ids['a firepot']}", actor_id="a:hero", target_id="a:foe"), Rng(1)
+    )
+    foe = game.sheets(state)["a:foe"]
+    assert foe["tracks"]["hp"]["value"] < before and "marked" in foe["tags"]
+    assert game.current_actor(state) == "a:foe"  # both acts taken
+    # outside a fight an aimed thing has nobody to be used on
+    with pytest.raises(CharSpecError):
+        _manage(game, hero, do="use", thing=ids["a firepot"])
+    # a fight's end gives back the charges a fight renews
+    spent = _manage(game, hero, do="use", thing=ids["a wand of mending"], count=2)
+    after = game.leave_encounter(_fight(game, spent), "a:hero")
+    assert _thing(after, "a wand of mending")["charges"]["value"] == 2
+
+
+async def test_a_player_uses_a_thing_as_their_move_through_the_engine(
+    store: PostgresEventStore,
+) -> None:
+    config = deepcopy(_THINGS)
+    config["definition"]["lists"]["kits"][0]["wares"] = ["salve"]
+    c = await _campaign(store, config, spec=_HERO, encounters="turns")
+    game = await registry.resolve_for_campaign(store, c)
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Narrator()), ruleset=game)
+    await store.append_beat(
+        c.branch_id, [actor_created(actor_id="a:brute", name="Brute", threat="weak")]
+    )
+    attack = BeatPlan(
+        triggers=["violence"], mechanics=[PlanMechanic(affordance="strike.str", target="a:brute")]
+    )
+    wait = (await engine.run_beat(c, "p1", "I attack the brute", plan=attack)).encounter
+    for _ in range(60):  # hold until a turn of theirs begins with the salve still to use
+        if wait is None:
+            break
+        use = next((a for a in wait.legal_actions if a.kind.startswith("use:")), None)
+        if use is not None:
+            break
+        wait = (await engine.run_beat(c, "p1", "hold", action=TurnChoice(kind="hold"))).encounter
+    assert wait is not None and use is not None and use.targets == []
+    after = (await engine.run_beat(c, "p1", "I use it", action=TurnChoice(kind=use.kind))).encounter
+    if after is not None and after.participant_id == "p1":
+        # the same turn goes on (two acts), and the salve is gone from what they may do
+        assert all(not a.kind.startswith("use:") for a in after.legal_actions)
+    for _ in range(60):
+        if after is None:
+            break
+        spec = after.legal_actions[0]
+        choice = TurnChoice(kind=spec.kind, target_id=spec.targets[0] if spec.targets else None)
+        after = (await engine.run_beat(c, "p1", spec.kind, action=choice)).encounter
+    mine = await own_character(store, c, "p1")
+    assert mine.sheet is not None
+    assert all(thing["ware"] != "salve" for thing in mine.sheet["pack"])  # used up, for good
+
+
+def test_a_pack_that_weighs_past_its_limit_tags_its_carrier() -> None:
+    game = _game(_THINGS)
+    sheet = _sheet(game, _HERO)  # strength 3: a limit of 5
+    bare = _strike_step(game, sheet)
+    sheet = _manage(game, sheet, do="add", ware="salve", count=5)
+    (choice,) = pending_choices(game, sheet)
+    assert choice.options[-1] == {"load": True, "weight": 5, "limit": 5, "over": False}
+    sheet = _manage(game, sheet, do="add", name="an anvil", weight=3)
+    assert "burdened" in sheet["tags"] and _strike_step(game, sheet) == bare - 1
+    sheet = _manage(game, sheet, do="drop", thing=_thing(sheet, "an anvil")["id"])
+    assert "burdened" not in sheet["tags"] and _strike_step(game, sheet) == bare
+    with pytest.raises(CharSpecError):
+        _manage(game, sheet, do="add", name="x", weight=1001)
+
+
+def test_settings_for_use_charges_acts_and_load_must_hold_together() -> None:
+    bad_packs = [
+        {"wares": [{"key": "a", "name": "a", "use": [{"lend": []}]}]},  # lends nothing
+        {"wares": [{"key": "a", "name": "a", "use": [{"lend": [], "acts": 1, "lasts": "check"}]}]},
+        {"wares": [{"key": "a", "name": "a", "use": [{"tag": "nope"}]}]},
+        {"wares": [{"key": "a", "name": "a", "charges": {"max": 2}}]},  # charges, no use
+        {"wares": [{"key": "a", "name": "a", "acts": 4}]},
+        {"wares": [{"key": "a", "name": "a",
+                    "use": [{"lend": [{"applies_to": ["nope"], "change": {"step": 1}}]}]}]},
+        {"load": {"limit": 5, "over": "nope"}},
+        {"load": {"limit": {"base": 1, "per": {"rating": "nope"}}, "over": "burdened"}},
+        {"craft": {"acts": 4}},
+    ]  # fmt: skip
+    for bad in bad_packs:
+        with pytest.raises(ValueError):
+            _game(_with(CLASSIC, tags=[{"key": "burdened"}], pack=bad))
+    with pytest.raises(ValueError):
+        _game(_with(CLASSIC, encounter={"by": "dex", "acts": 0}))
 
 
 # --- cues: what a game asks to be told of when the story shows it (D-122) ---
