@@ -207,3 +207,14 @@ def test_an_admin_token_alone_opens_no_default_token(monkeypatch: pytest.MonkeyP
     # two tokens for different players is a party
     code, out = _uro("serve", "--provider", "stub", "--token", "a=p1", "--token", "b=p2")
     assert code == 0 and "arbiter=PartyArbiter" in out
+
+
+def test_codex_list_shows_the_key_remove_takes(env: SimpleNamespace) -> None:
+    assert _uro("codex", "add", env.campaign, "the vault code is 4-7-1")[0] == 0
+    code, out = _uro("codex", "list", env.campaign)
+    assert code == 0 and "the vault code is 4-7-1" in out
+    key = out.split("[", 1)[1].split("]", 1)[0]
+    assert _uro("codex", "remove", env.campaign, key)[0] == 0
+    assert "codex empty" in _uro("codex", "list", env.campaign)[1]
+    assert _uro("codex", "remove", env.campaign, key)[0] == 1  # nothing there now
+    assert _uro("codex", "add", env.campaign, "x", "--key", "a/b")[0] == 1  # no slash in a key

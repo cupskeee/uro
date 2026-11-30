@@ -100,3 +100,14 @@ async def test_note_never_becomes_canon_or_a_belief(store: PostgresEventStore) -
     assert not any("4-7-2" in c.statement for c in claims)
     for actor in await store.list_actors(branch):
         assert await store.beliefs_of(branch, actor.actor_id) == []
+
+
+async def test_a_note_is_removed_by_its_key_and_only_that_one(store: PostgresEventStore) -> None:
+    world = await store.create_world(f"W-{new_id()}")
+    kept = await store.participant_remember("p1", world.world_id, "the vault code is 4-7-1")
+    gone = await store.participant_remember("p1", world.world_id, "a wrong guess", key="guess")
+    await store.participant_remember("p2", world.world_id, "another player's", key="guess")
+    assert await store.participant_forget("p1", world.world_id, gone) is True
+    assert [n.key for n in await store.participant_notes("p1", world.world_id)] == [kept]
+    assert [n.key for n in await store.participant_notes("p2", world.world_id)] == ["guess"]
+    assert await store.participant_forget("p1", world.world_id, gone) is False  # nothing there

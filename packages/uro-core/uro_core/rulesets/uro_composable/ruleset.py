@@ -347,18 +347,19 @@ def _in_use(defn: Definition, sheet: Sheet) -> list[str]:
     return [t for c in sheet.pack if not known or c.slot in known for t in c.tags]
 
 
-def _worn(defn: Definition, sheet: Sheet) -> list[D.Modifier]:
-    """The modifiers of what a character has in use (D-121): each thing's ware's, and its own."""
+def _worn(defn: Definition, sheet: Sheet) -> list[tuple[D.Modifier, str]]:
+    """The modifiers of what a character has in use (D-121): each thing's ware's, and its own,
+    each with the name of the thing it is on (D-131)."""
     if defn.pack is None:
         return []
     known = {s.key for s in defn.pack.slots}
-    mods: list[D.Modifier] = []
+    mods: list[tuple[D.Modifier, str]] = []
     for c in sheet.pack:
         if known and c.slot not in known:
             continue
         ware = defn.pack.ware(c.ware) if c.ware else None
-        mods += ware.modifiers if ware is not None else []
-        mods += [D.Modifier.model_validate(m) for m in c.modifiers]
+        mods += [(m, c.name) for m in (ware.modifiers if ware is not None else [])]
+        mods += [(D.Modifier.model_validate(m), c.name) for m in c.modifiers]
     return mods
 
 
@@ -677,6 +678,10 @@ def _gear(holdings: list[Holding], in_use: list[str] | None = None) -> list[str]
     return sorted({*tags, *(in_use or [])})
 
 
+# A modifier with where it comes from (D-131): `{"from": rule|gear|worn|lent|foe, ...}`.
+_Sourced = tuple[D.Modifier, dict[str, Any]]
+
+
 class _Attempt(BaseModel):
     band: D.Band
     trace: str
@@ -818,17 +823,37 @@ class UroComposable:
             "ratings": self._readings(sheet, left),
         }
 
-    def sheet_reads(self, sheet: SheetDict) -> dict[str, Any]:
+    def sheet_reads(
+        self, sheet: SheetDict, holdings: list[Holding] | None = None
+    ) -> dict[str, Any]:
         """Each rating of a character in play as its player reads it (D-119): the step the sheet
         keeps, the scale's word for it and the resolver's reading (`+3`, `3d6`), the same values
-        a creation preview's guidance gives. Optional on the port."""
+        a creation preview's guidance gives. When what the character has in use, holds or was
+        lent changes a rating itself (a modifier that names the rating, or every check), `with`
+        says the rating as it then stands and `parts` where the difference comes from (D-132);
+        a modifier on one action only is that action's and is not counted here. Optional on the
+        port."""
         s, scale = load(self.d, sheet), self.d.scale
-        return {
-            "ratings": {
-                key: {"step": step, "word": scale.word(step), "reads": self.resolver.reads(step)}
-                for key, step in s.ratings.items()
+        gear = _gear(holdings or [], _in_use(self.d, s))
+        standing = self._sourced(s, gear, "self")
+        out: dict[str, dict[str, Any]] = {}
+        for key, step in s.ratings.items():
+            reading: dict[str, Any] = {
+                "step": step,
+                "word": scale.word(step),
+                "reads": self.resolver.reads(step),
             }
-        }
+            counted = [x for x in self._counted(standing, "", key) if x[0].change.step]
+            now = max(0, step + sum(m.change.step for m, _ in counted))
+            if now != step:  # modifiers that cancel out, or the floor, leave it as kept
+                reading["with"] = {
+                    "step": now,
+                    "word": scale.word(now),
+                    "reads": self.resolver.reads(now),
+                    "parts": self._parts(counted),
+                }
+            out[key] = reading
+        return {"ratings": out}
 
     def _readings(self, sheet: Sheet, left: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """Each rating as a creator shows it: its step, the scale's word for it, how the resolver
@@ -1490,26 +1515,42 @@ class UroComposable:
                 )
         return out
 
-    def _modifiers(self, sheet: Sheet, gear: list[str], side: str) -> list[D.Modifier]:
-        """The modifiers a character has standing on `side`: the definition's own, those of the
-        tags on what it holds, and those of what its pack has in use (D-121), each when its `when`
-        reads true of the character's tags."""
+    def _sourced(self, sheet: Sheet, gear: list[str], side: str) -> list[_Sourced]:
+        """The modifiers a character has standing on `side`, each with where it comes from
+        (D-131): the definition's own (`rule`, named by the tag its `when` reads), those of the
+        tags on what it holds (`gear`), those of what its pack has in use (`worn`, D-121) and
+        those a used thing lent (`lent`, D-123), each when its `when` reads true of the
+        character's tags."""
         have = set(sheet.tags)
-        mods = [
-            *self.d.modifiers,
-            *(g.modifier for g in self.d.gear if g.tag in gear),
-            *_worn(self.d, sheet),
-            *(D.Modifier.model_validate(m) for lent in sheet.lent for m in lent.modifiers),
+        labels = {t.key: t.label or t.key for t in self.d.tags}
+
+        def rule(m: D.Modifier) -> dict[str, Any]:
+            named = next((labels.get(t, t) for t in (m.when.has if m.when else [])), m.key)
+            return {"from": "rule", **({"name": named} if named else {})}
+
+        rows: list[_Sourced] = [
+            *((m, rule(m)) for m in self.d.modifiers),
+            *((g.modifier, {"from": "gear", "tag": g.tag}) for g in self.d.gear if g.tag in gear),
+            *((m, {"from": "worn", "name": name}) for m, name in _worn(self.d, sheet)),
+            *(
+                (D.Modifier.model_validate(m), {"from": "lent", "name": lent.label or lent.name})
+                for lent in sheet.lent
+                for m in lent.modifiers
+            ),
         ]
         return [
-            m
-            for m in mods
+            (m, source)
+            for m, source in rows
             if m.side == side
             and (
                 m.when is None
                 or (all(t in have for t in m.when.has) and not any(t in have for t in m.when.lacks))
             )
         ]
+
+    def _modifiers(self, sheet: Sheet, gear: list[str], side: str) -> list[D.Modifier]:
+        """The modifiers a character has standing on `side` (see `_sourced`)."""
+        return [m for m, _ in self._sourced(sheet, gear, side)]
 
     @staticmethod
     def _once(sheet: Sheet, side: str, action: str, rating: str) -> list[str]:
@@ -1537,23 +1578,44 @@ class UroComposable:
         ]
 
     @staticmethod
-    def _sum(mods: list[D.Modifier], action: str, rating: str) -> tuple[int, int]:
-        """(step, band) the modifiers that apply add up to; of a shared stack, the largest."""
-        step = band = 0
-        stacked: dict[str, D.Modifier] = {}
-        for m in mods:
+    def _counted(mods: list[_Sourced], action: str, rating: str) -> list[_Sourced]:
+        """The modifiers that count in a check of `action` on `rating`: those that apply, and of a
+        shared stack only the largest (the first of equals)."""
+        counted: list[_Sourced] = []
+        stacked: dict[str, _Sourced] = {}
+        for m, source in mods:
             if m.applies_to != "all" and action not in m.applies_to and rating not in m.applies_to:
                 continue
             if m.stack is None:
-                step, band = step + m.change.step, band + m.change.band
+                counted.append((m, source))
                 continue
             best = stacked.get(m.stack)
             size = (abs(m.change.step), abs(m.change.band))
-            if best is None or size > (abs(best.change.step), abs(best.change.band)):
-                stacked[m.stack] = m
-        for m in stacked.values():
-            step, band = step + m.change.step, band + m.change.band
-        return step, band
+            if best is None or size > (abs(best[0].change.step), abs(best[0].change.band)):
+                stacked[m.stack] = (m, source)
+        return [*counted, *stacked.values()]
+
+    @classmethod
+    def _sum(cls, mods: list[D.Modifier], action: str, rating: str) -> tuple[int, int]:
+        """(step, band) the modifiers that apply add up to; of a shared stack, the largest."""
+        counted = cls._counted([(m, {}) for m in mods], action, rating)
+        return (
+            sum(m.change.step for m, _ in counted),
+            sum(m.change.band for m, _ in counted),
+        )
+
+    @staticmethod
+    def _parts(counted: list[_Sourced]) -> list[dict[str, Any]]:
+        """Each counted modifier as a player reads it (D-131): where it comes from and what it
+        changes. One made against the holder (a foe's armour) says no more than that."""
+        return [
+            {
+                **source,
+                "step": m.change.step,
+                **({"band": m.change.band} if m.change.band else {}),
+            }
+            for m, source in counted
+        ]
 
     def _can_pay(self, sheet: Sheet, cost: D.Cost | None) -> bool:
         if cost is None:
@@ -1581,11 +1643,14 @@ class UroComposable:
                 trace=f"{name}: nothing left to pay for it ({action.cost.track})",
                 view={"action": action.key, "rating": rating, "band": "fail", "unpaid": True},
             )
-        mods = self._modifiers(sheet, gear, "self")
-        if foe is not None:
-            mods += self._modifiers(foe[0], foe[1], "against")
-        d_step, d_band = self._sum(mods, action.key, rating)
-        step = max(0, sheet.ratings.get(rating, self.d.scale.default_step) + d_step)
+        mods = self._sourced(sheet, gear, "self")
+        if foe is not None:  # what stands against the check says only that it is the foe's
+            mods += [(m, {"from": "foe"}) for m in self._modifiers(foe[0], foe[1], "against")]
+        counted = self._counted(mods, action.key, rating)
+        d_step = sum(m.change.step for m, _ in counted)
+        d_band = sum(m.change.band for m, _ in counted)
+        kept = sheet.ratings.get(rating, self.d.scale.default_step)
+        step = max(0, kept + d_step)
         push = self.resolver.push if isinstance(self.resolver, Pool) else None
         after_cost = sheet
         if push is not None and action.cost is not None:  # the push is paid after the action
@@ -1603,6 +1668,23 @@ class UroComposable:
             **({"word": self.d.scale.word(step)} if self.d.scale.words else {}),
             **rolled.view,
             "band": band,
+            # D-131: where the step comes from, when more than the rating made it
+            **(
+                {
+                    "parts": [
+                        {
+                            "from": "rating",
+                            "name": r.label or r.key,
+                            "step": kept,
+                            # a step is a place on the scale, not what the dice add: this is
+                            "reads": self.resolver.reads(kept),
+                        },
+                        *self._parts(counted),
+                    ]
+                }
+                if counted
+                else {}
+            ),
         }
         return _Attempt(
             band=band,
@@ -1892,6 +1974,9 @@ class UroComposable:
                 payload={"target": target, **tried.view},
                 trace=f"round {round_}: {actor}{aim}: {tried.trace}",
                 player_view=tried.view or None,  # the acting character's own roll (D-118)
+                # theirs alone: in a round where all commit, every fighter's roll comes back on
+                # the commit that closes it, and no one is shown another's (D-119, D-131)
+                viewer=actor,
             )
         ]
         if target is not None and not was_out and self._out(write[target].sheet):

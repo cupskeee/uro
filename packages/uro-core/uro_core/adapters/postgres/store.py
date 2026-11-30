@@ -1984,6 +1984,17 @@ class PostgresEventStore:
             )
         return note_key
 
+    async def participant_forget(self, participant_id: str, world_ref: str, key: str) -> bool:
+        async with self.pool.acquire() as conn:
+            gone = await conn.fetchval(
+                "DELETE FROM participant_notes WHERE participant_id = $1 AND world_ref = $2 "
+                "AND key = $3 RETURNING key",
+                participant_id,
+                world_ref,
+                key,
+            )
+        return gone is not None
+
     async def participant_notes(self, participant_id: str, world_ref: str) -> list[ParticipantNote]:
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(

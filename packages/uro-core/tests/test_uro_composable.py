@@ -1796,3 +1796,157 @@ async def test_what_to_do_next_is_offered_after_the_telling_and_kept_with_the_tu
     assert (await quiet.run_beat(c, "p1", "I look around", plan=guessed)).suggestions == [
         "Make camp and wait for the tide"
     ]
+
+
+# --- D-131, D-132: where a roll's step comes from, and a rating as it stands with what is worn ---
+
+
+def test_a_roll_says_where_its_step_comes_from_when_more_than_the_rating_made_it() -> None:
+    game = _game(_WARES)
+    sheet = _sheet(game, _HERO)
+    bare = _check(game, sheet, "strike.str", 1).player_view
+    assert "parts" not in bare  # the rating alone: nothing to tell apart
+    sheet = _manage(game, sheet, do="add", ware="fine_blade")
+    blade = next(c for c in sheet["pack"] if c["ware"] == "fine_blade")
+    sheet = _manage(game, sheet, do="ready", thing=blade["id"], slot="hand")
+    ring = {"applies_to": ["strike"], "change": {"step": 1}}
+    sheet = _manage(game, sheet, do="add", name="a salt-eaten ring", kind="charm", modifiers=[ring])
+    sheet = _manage(game, sheet, do="ready", thing=sheet["pack"][-1]["id"], slot="hand")
+    view = _check(game, sheet, "strike.str", 1).player_view
+    rating, *rest = view["parts"]
+    assert (rating["from"], rating["step"]) == ("rating", bare["step"])
+    assert rating["reads"] == game.resolver.reads(bare["step"])  # a step said as the dice read it
+    assert {"from": "worn", "name": "a salt-eaten ring", "step": 1} in rest
+    assert {"from": "worn", "name": "a fine blade", "step": 1} in rest
+    assert sum(part["step"] for part in view["parts"]) == view["step"]
+    # a check none of it applies to says no parts
+    assert "parts" not in _check(game, sheet, "persuade", 1).player_view
+    # a tag on what the engine says they hold is the game's gear rule for that tag
+    rule = {"tag": "weapon", "modifier": {"applies_to": ["strike"], "change": {"step": 1}}}
+    game = _game(_with(CLASSIC, gear=[rule]))
+    held = [Holding(item_id="i:1", name="a sword", data={"tags": ["weapon"]})]
+    armed = _check(game, _sheet(game, _HERO), "strike.str", 1, holdings=held).player_view
+    assert armed["parts"][1:] == [{"from": "gear", "tag": "weapon", "step": 1}]
+
+
+def test_a_roll_names_what_a_used_thing_lent_it() -> None:
+    game = _game(_THINGS)
+    sheet = _carrying(game, "draught")
+    sheet = _manage(game, sheet, do="use", thing=_thing(sheet, "a keen draught")["id"])
+    view = _check(game, sheet, "strike.str", 1).player_view
+    assert {"from": "lent", "name": "Keen", "step": 2} in view["parts"]
+
+
+def test_a_rating_reads_as_it_stands_with_what_is_in_use() -> None:
+    game = _game(_WARES)
+    sheet = _sheet(game, _HERO)
+    kept = game.sheet_reads(sheet)["ratings"]["str"]
+    assert "with" not in kept
+    strong = {"applies_to": ["str"], "change": {"step": 1}}
+    sheet = _manage(game, sheet, do="add", name="a giant's belt", kind="charm", modifiers=[strong])
+    belt = sheet["pack"][-1]
+    assert "with" not in game.sheet_reads(sheet)["ratings"]["str"]  # packed away
+    sheet = _manage(game, sheet, do="ready", thing=belt["id"], slot="hand")
+    reads = game.sheet_reads(sheet)["ratings"]
+    assert reads["str"]["step"] == kept["step"] and reads["str"]["reads"] == kept["reads"]
+    assert reads["str"]["with"] == {
+        "step": kept["step"] + 1,
+        "word": game.d.scale.word(kept["step"] + 1),
+        "reads": game.resolver.reads(kept["step"] + 1),
+        "parts": [{"from": "worn", "name": "a giant's belt", "step": 1}],
+    }
+    assert "with" not in reads["dex"]  # a rating nothing changes reads as kept
+    # a modifier on one action is that action's, never a rating's
+    ring = {"applies_to": ["strike"], "change": {"step": 1}}
+    plain = _sheet(game, _HERO)
+    plain = _manage(game, plain, do="add", name="a ring", kind="charm", modifiers=[ring])
+    plain = _manage(game, plain, do="ready", thing=plain["pack"][-1]["id"], slot="hand")
+    assert all("with" not in reading for reading in game.sheet_reads(plain)["ratings"].values())
+
+
+# --- D-133: what to do next, after the beat that ends a fight ---
+
+
+class _AfterAFight(_Narrator):
+    """An extractor that offers what to do next and names someone new; it counts its calls."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.read = 0
+
+    async def complete(self, req: CompletionRequest) -> str:
+        if req.stage_tag != "extractor":
+            return await super().complete(req)
+        self.read += 1
+        return json.dumps(
+            {
+                "actors": [{"name": "a watcher on the wall", "role": "lookout"}],
+                "claims": [],
+                "suggestions": ["Search the fallen cultist", "Slip away before the watch comes"],
+            }
+        )
+
+
+async def test_the_beat_that_ends_a_fight_offers_what_to_do_next_and_keeps_nothing_else_it_read(
+    store: PostgresEventStore,
+) -> None:
+    offered = ["Search the fallen cultist", "Slip away before the watch comes"]
+    attack = BeatPlan(
+        triggers=["violence"],
+        mechanics=[PlanMechanic(affordance="strike.str", foe="a cultist", foe_threat="weak")],
+    )
+    # a fight resolved in one beat ends in it
+    c = await _campaign(store, CLASSIC, spec=_HERO)
+    game = await registry.resolve_for_campaign(store, c)
+    reader = _AfterAFight()
+    engine = Engine(store, ProviderRouter(bindings={}, default=reader), ruleset=game)
+    beat = await engine.run_beat(c, "p1", "I cut the cultist down", plan=attack)
+    assert beat.encounter is None and beat.suggestions == offered and reader.read == 1
+    (saved,) = [b for b in await store.recent_beats(c.branch_id, 5) if b.beat_id == beat.beat_id]
+    assert saved.suggestions == offered
+    # a fight's state is the ruleset's events alone: who the reader named is not made
+    assert [k.name for k in beat.created] == ["a cultist"]
+    assert await store.find_actor_by_name(c.branch_id, "a watcher on the wall") is None
+
+    # turn by turn, only the beat that ends it is read
+    c = await _campaign(store, CLASSIC, spec=_HERO, encounters="turns")
+    game = await registry.resolve_for_campaign(store, c)
+    reader = _AfterAFight()
+    engine = Engine(store, ProviderRouter(bindings={}, default=reader), ruleset=game)
+    beat = await engine.run_beat(c, "p1", "I swing at the cultist", plan=attack)
+    assert beat.encounter is not None and beat.suggestions == [] and reader.read == 0
+    for _ in range(60):
+        turn = beat.encounter.legal_actions[0]
+        choice = TurnChoice(kind=turn.kind, target_id=turn.targets[0] if turn.targets else None)
+        beat = await engine.run_beat(c, "p1", "I press on", action=choice)
+        if beat.encounter is None:
+            break
+        assert beat.suggestions == [] and reader.read == 0
+    assert beat.encounter is None and beat.suggestions == offered and reader.read == 1
+
+
+def test_a_rating_whose_modifiers_cancel_or_meet_the_floor_reads_as_kept() -> None:
+    up = {"applies_to": ["str"], "change": {"step": 1}}
+    down = {"applies_to": ["int"], "change": {"step": -1}}
+    game = _game(_with(CLASSIC, modifiers=[up, {**up, "change": {"step": -1}}, down]))
+    reads = game.sheet_reads(_sheet(game, _HERO))["ratings"]
+    assert "with" not in reads["str"]  # +1 and -1: nothing changed
+    assert _HERO["ratings"]["int"] == 0 and "with" not in reads["int"]  # held at the floor
+
+
+def test_in_a_round_where_all_commit_each_roll_is_its_own_fighters_to_see() -> None:
+    game = _game(_with(CLASSIC, encounter={"by": "simultaneous"}))
+    start = game.start_encounter(EncounterCtx(encounter_id="e", combatants=_fighters(game)), Rng(0))
+    first = game.current_actor(start)
+    other = "a:foe" if first == "a:hero" else "a:hero"
+    state, effects = game.resolve_action(
+        start, Action(kind="strike.str", actor_id=first, target_id=other), Rng(1)
+    )
+    assert effects == []
+    _, effects = game.resolve_action(
+        state, Action(kind="strike.str", actor_id=other, target_id=first), Rng(1)
+    )
+    rolls = [e for e in effects if e.player_view]
+    assert {e.actor_id for e in rolls} == {"a:hero", "a:foe"}
+    # the runner shows a turn the first view that is nobody's or its actor's: never another's
+    assert all(e.viewer == e.actor_id for e in rolls)

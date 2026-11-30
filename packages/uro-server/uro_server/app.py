@@ -2913,6 +2913,10 @@ def create_app(
             raise HTTPException(
                 status_code=403, detail="can only write your own codex (or as operator)"
             )
+        if "/" in str(body.get("key") or ""):
+            # a key is a path segment where a note is removed (D-134): one with a slash in it
+            # could be added and never reached
+            raise HTTPException(status_code=400, detail="a key can't contain '/'")
         key = await store.participant_remember(
             target,
             c.world_id,
@@ -2921,6 +2925,27 @@ def create_app(
             pinned=bool(body.get("pinned", False)),
             entity_refs=body.get("refs") or [],
         )
+        return {"participant": target, "key": key}
+
+    @app.delete("/campaigns/{campaign_id}/codex/{key}", **_out(S.Noted))
+    async def remove_codex(campaign_id: str, key: str, request: Request) -> dict[str, Any]:
+        """Remove one out-of-world player note by its key (`uro codex remove`; D-134).
+        SELF-or-admin (D-39): a caller removes their OWN note; an operator may remove another's
+        (`?participant=`). 404 when that participant has no note by that key in this campaign's
+        world. A note is no event: nothing told is changed."""
+        _auth(request)
+        store = _mgmt()
+        c = await store.get_campaign(campaign_id)
+        if c is None:
+            raise HTTPException(status_code=404, detail="no such campaign")
+        _, caller, admin = _scope(request)
+        target = request.query_params.get("participant") or caller or ""
+        if target != caller and not admin:
+            raise HTTPException(
+                status_code=403, detail="can only remove your own notes (or as operator)"
+            )
+        if not await store.participant_forget(target, c.world_id, key):
+            raise HTTPException(status_code=404, detail="no such note")
         return {"participant": target, "key": key}
 
     @app.websocket("/campaigns/{campaign_id}/play")

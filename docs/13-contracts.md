@@ -131,7 +131,7 @@ The INTENDED per-template context contract (Jinja2, `StrictUndefined` — shippe
 
 ## Latency budget
 
-Placeholder targets (see `11` placeholder constants) — a design constraint, not an SLA, but a beat that blows it 2× is a bug, not a shrug: **p50 first narration token < 2s · p50 beat committed < 10s · p95 < 20s · context assembly < 300ms.** Budget-driven design consequences: dialogue calls for multiple speakers run concurrently; extraction overlaps narration streaming; suggestions come out of the planner call, never a separate one; recall queries are indexed, never scanned. Stage-tagged metering (`07` `llm_calls`) is how the budget gets measured from Phase 0.
+Placeholder targets (see `11` placeholder constants) — a design constraint, not an SLA, but a beat that blows it 2× is a bug, not a shrug: **p50 first narration token < 2s · p50 beat committed < 10s · p95 < 20s · context assembly < 300ms.** Budget-driven design consequences: dialogue calls for multiple speakers run concurrently; extraction overlaps narration streaming; suggestions come out of the extractor call a beat already makes (D-128; the planner's are the fallback), never a separate one, except on the beat that ends a fight, which runs the extractor for them alone (D-133); recall queries are indexed, never scanned. Stage-tagged metering (`07` `llm_calls`) is how the budget gets measured from Phase 0.
 
 ## Failure taxonomy
 

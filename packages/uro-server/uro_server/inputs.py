@@ -389,6 +389,9 @@ QUERY: dict[tuple[str, str], list[Query]] = {
     ("GET", "/campaigns/{campaign_id}/codex"): [
         Query("participant", "Whose notes (an operator may read anyone's). Absent = the caller.")
     ],
+    ("DELETE", "/campaigns/{campaign_id}/codex/{key}"): [
+        Query("participant", "Whose note (an operator may remove anyone's). Absent = the caller.")
+    ],
 }
 
 # Routes that take no token: a liveness probe advertises nothing, so it needs none.

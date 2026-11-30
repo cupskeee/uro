@@ -1669,6 +1669,16 @@ class Engine:
                     caused_by=cause,
                 )
             ]
+            if ctx.fight_ends and not self._bare:
+                # D-133: the beat that ends a fight leaves the player in free play again, so the
+                # one who reads the narration offers what to do next. Nothing else it reads is
+                # kept: a fight's state is the ruleset's events alone.
+                *_, offered = await self._extract(
+                    campaign.branch_id,
+                    await self._known_to_extractor(campaign.branch_id, intent_text, narration, ctx),
+                    narration,
+                )
+                ctx.suggestions = offered or ctx.suggestions
             events: list[DomainEvent] = [
                 *(opening if ctx.fight_opens else []),
                 *check_events,  # before the fight, which started from these sheets
