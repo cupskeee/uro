@@ -87,7 +87,7 @@ Default sampling per role (deployment-overridable): narrator 0.9 · dialogue 0.8
   "mechanics": [{"affordance": "persuade", "actor": "...", "target": "...", "context": "..."}],
   "mode_transition": null,                                  // or {"to": "encounter", "cause": "..."}
   "narration_directives": "one line of pacing/tone guidance for [4]",
-  "suggestions": ["2-4 short next-action hints, affordance-grounded — returned with the beat result (D-23)"]
+  "suggestions": ["2-4 short next-action hints — the fallback for the beat result (D-23); since D-128 the extractor's, written after the narration, replace them when it offers any"]
 }
 ```
 

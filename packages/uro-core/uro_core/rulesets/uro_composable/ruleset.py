@@ -58,6 +58,7 @@ _USE_EFFECT: TypeAdapter[D.UseEffect] = TypeAdapter(D.UseEffect)
 _ADVANCE = "advance"  # the id of the one pending choice: the advancement
 _PACK = "pack"  # the id of the standing choice: what the character carries (D-120)
 _USE = "use:"  # a fight's move that uses a carried thing: `use:<thing id>` (D-124)
+_END = "end:"  # a fight's move that ends something lent until ended: `end:<lent id>` (D-126)
 _MAX_COUNT = 999  # of one carried thing
 
 
@@ -82,7 +83,7 @@ class Lent(BaseModel):
     name: str  # of the thing it came from
     modifiers: list[dict[str, Any]] = Field(default_factory=list)
     acts: int = 0
-    lasts: Literal["check", "encounter"] | int = "encounter"
+    lasts: Literal["check", "encounter", "until_ended"] | int = "encounter"
     label: str = ""
     # which thing and which effect of its use lent this: a later use of the like renews it
     source: str = ""
@@ -110,6 +111,7 @@ class Carried(BaseModel):
     labels: dict[str, str] = Field(default_factory=dict)
     acts: int = 0  # D-124: more acts a turn while it is in use, when that is its own
     weight: int = 0  # D-125: of one of them
+    kept: bool = False  # D-126: a use of it costs nothing
 
 
 class Sheet(BaseModel):
@@ -248,6 +250,7 @@ def _like(sheet: Sheet, name: str, tags: list[str], ware: str = "") -> Carried |
             and not c.use
             and not c.acts
             and c.charges is None
+            and not c.kept
             and c.name.casefold() == name.casefold()
             and c.tags == tags
             and c.ware == ware
@@ -273,11 +276,12 @@ def _carry(
     labels: dict[str, str] | None = None,
     acts: int = 0,
     weight: int = 0,
+    kept: bool = False,
 ) -> Carried:
     """Put a thing in the pack: one more of a packed thing like it, or a new one (into the first
     slot it fits when `ready`). A thing with something of its own (modifiers, a use, charges,
     acts) is one of a kind and never joins another."""
-    own = bool(modifiers or use or acts or charges is not None)
+    own = bool(modifiers or use or acts or kept or charges is not None)
     same = None if own else _like(sheet, name, tags, ware)
     if same is not None and not ready:
         same.count = min(same.count + count, _MAX_COUNT)
@@ -300,6 +304,7 @@ def _carry(
         labels=dict(labels or {}),
         acts=acts,
         weight=weight,
+        kept=kept,
     )
     sheet.pack.append(thing)
     if ready:
@@ -329,7 +334,7 @@ def _carry_ware(
     return _carry(
         defn, sheet, name or ware.name, list(ware.tags), count=count, ready=ready,
         text=text if text is not None else ware.describes, ware=ware.key, does=does,
-        charges=charges, labels=labels, weight=ware.weight,
+        charges=charges, labels=labels, weight=ware.weight, kept=ware.kept,
     )  # fmt: skip
 
 
@@ -371,8 +376,42 @@ def _aimed(effects: list[D.UseEffect]) -> bool:
 
 
 def _usable(thing: Carried) -> bool:
-    """Whether there is a use left in it: a charge, when it holds charges; else one of them."""
+    """Whether there is a use left in it: a charge, when it holds charges; else one of them (a
+    kept thing always has one)."""
     return thing.charges.value > 0 if thing.charges is not None else thing.count > 0
+
+
+def _source(thing: Carried) -> str:
+    """How what a thing lends is keyed to it: its ware (any of them lends the same), else the
+    thing itself, by its id. Two things a player made are never one source, whatever they are
+    called."""
+    return thing.ware or f"@{thing.id}"
+
+
+def _switch(effects: list[D.UseEffect]) -> bool:
+    """Whether a use only switches something on (D-126): everything it does is lent until ended.
+    Such a use, like ending what it lent, costs no act in a fight."""
+    return bool(effects) and all(
+        isinstance(e, D.Lend) and e.lasts == "until_ended" for e in effects
+    )
+
+
+def _holds(use: list[dict[str, Any]]) -> bool:
+    """Whether a use, as a thing keeps it, lends anything until ended."""
+    return any(e.get("lasts") == "until_ended" for e in use)
+
+
+def _unlend(sheet: Sheet, thing: Carried) -> None:
+    """A thing that has left the pack takes back what it lent until ended, unless another of
+    its ware is still carried."""
+    key = _source(thing)
+    if any(_source(c) == key for c in sheet.pack):
+        return
+    sheet.lent = [
+        lent
+        for lent in sheet.lent
+        if not (lent.lasts == "until_ended" and lent.source.rsplit("#", 1)[0] == key)
+    ]
 
 
 def _acts(defn: Definition, sheet: Sheet) -> int:
@@ -872,6 +911,9 @@ class UroComposable:
                 "acts": c.acts,
                 "weight": c.weight,
                 "labels": dict(c.labels),
+                # D-126: whether a use costs nothing, and what it has lent that is still held
+                "kept": c.kept,
+                "lent": [lent.id for lent in s.lent if lent.source.rsplit("#", 1)[0] == _source(c)],
             }
             for c in s.pack
         ]
@@ -1007,7 +1049,7 @@ class UroComposable:
                 raise refuse("a whole number from 0 to 1000", "weight")
             return n
 
-        own_keys = {"modifiers", "use", "charges", "acts"}
+        own_keys = {"modifiers", "use", "charges", "acts", "kept"}
         do = answer.get("do")
         if do == "add":
             allowed_keys = {
@@ -1017,7 +1059,7 @@ class UroComposable:
             if set(answer) - allowed_keys:
                 raise refuse(
                     "answer with {do: add, name | ware, kind?, count?, text?, does?, labels?, "
-                    "weight?, modifiers?, use?, charges?, acts?}"
+                    "weight?, modifiers?, use?, charges?, kept?, acts?}"
                 )
             ware = None
             if answer.get("ware") is not None:
@@ -1037,12 +1079,16 @@ class UroComposable:
             made = self._made(answer, refuse)
             if made["charges"] is not None and not made["use"]:
                 raise refuse("charges are for a thing with a use", "charges")
+            if made["kept"] and (not made["use"] or made["charges"] is not None):
+                raise refuse("kept is for a thing with a use and no charges", "kept")
+            if _holds(made["use"]) and not made["kept"] and made["charges"] is None:
+                raise refuse("what lasts until ended is lent by a thing that stays: kept", "use")
             text, does = words()
             count = number("count", 1)
             charged = made["charges"] is not None or (ware is not None and ware.charges is not None)
             if charged and count > 1:
                 raise refuse("a thing that holds charges is added one at a time", "count")
-            one_of_a_kind = charged or any(made[k] for k in ("modifiers", "use", "acts"))
+            one_of_a_kind = charged or any(made[k] for k in ("modifiers", "use", "acts", "kept"))
             new = one_of_a_kind or _like(s, name.strip(), tags, ware.key if ware else "") is None
             if new and len(s.pack) >= pack.room:
                 raise refuse(f"the pack holds {pack.room} different things")
@@ -1057,8 +1103,15 @@ class UroComposable:
                     labels=labels(), weight=weight() or 0, **made,
                 )  # fmt: skip
             return
+        if do == "end":  # D-126: what was lent is ended by the one who holds it
+            if set(answer) - {"do", "lent"}:
+                raise refuse("answer with {do: end, lent}")
+            if not any(lent.id == answer.get("lent") for lent in s.lent):
+                raise refuse("nothing lent by that id", "lent")
+            s.lent = [lent for lent in s.lent if lent.id != answer["lent"]]
+            return
         if do not in ("ready", "stow", "use", "drop", "describe", "craft"):
-            raise refuse("do is one of: add, ready, stow, use, drop, describe, craft", "do")
+            raise refuse("do is one of: add, ready, stow, use, drop, describe, craft, end", "do")
         thing = next((c for c in s.pack if c.id == answer.get("thing")), None)
         if thing is None:
             raise refuse("no such thing in the pack", "thing")
@@ -1105,7 +1158,7 @@ class UroComposable:
             if set(answer) - {"do", "thing", "kind", "weight", *own_keys}:
                 raise refuse(
                     "answer with {do: craft, thing, kind?, weight?, modifiers?, use?, charges?, "
-                    "acts?}"
+                    "kept?, acts?}"
                 )
             if thing.ware:
                 raise refuse("a thing the game knows does what the game says", "thing")
@@ -1123,8 +1176,14 @@ class UroComposable:
                 if was is not None and now is not None:  # remaking a thing refills nothing
                     now.value = min(was.value, now.max)
                 thing.charges = now
+            if "kept" in answer:
+                thing.kept = made["kept"]
             if thing.charges is not None and not thing.use:
                 raise refuse("charges are for a thing with a use", "charges")
+            if thing.kept and (not thing.use or thing.charges is not None):
+                raise refuse("kept is for a thing with a use and no charges", "kept")
+            if _holds(thing.use) and not thing.kept and thing.charges is None:
+                raise refuse("what lasts until ended is lent by a thing that stays: kept", "use")
             heavy = weight()
             if heavy is not None:
                 thing.weight = heavy
@@ -1140,11 +1199,15 @@ class UroComposable:
         elif do == "stow":
             if set(answer) - {"do", "thing"}:
                 raise refuse("answer with {do: stow, thing}")
+            if thing.modifiers or thing.use or thing.acts or thing.kept or thing.charges:
+                thing.slot = ""  # one of a kind: it joins nothing, and stays itself (its id too)
+                return
             s.pack.remove(thing)
             _carry(  # back among any like it
                 self.d, s, thing.name, thing.tags, count=thing.count, text=thing.text,
                 ware=thing.ware, does=thing.does, modifiers=thing.modifiers, use=thing.use,
                 charges=thing.charges, labels=thing.labels, acts=thing.acts, weight=thing.weight,
+                kept=thing.kept,
             )  # fmt: skip
         elif do == "use":
             # D-123: a thing with a use is used once an answer (a charge of it, or one of them);
@@ -1175,6 +1238,7 @@ class UroComposable:
             thing.count -= gone
             if thing.count == 0:
                 s.pack.remove(thing)
+                _unlend(s, thing)
 
     def _use(
         self,
@@ -1188,14 +1252,14 @@ class UroComposable:
         does. Effects on a target land only where there is one (a fight, which also has dice)."""
         if thing.charges is not None:
             thing.charges.value -= 1
-        else:
+        elif not thing.kept:  # a kept thing's use costs nothing (D-126)
             thing.count -= 1
             if thing.count == 0:
                 s.pack.remove(thing)
         for at, eff in enumerate(effects):
             if isinstance(eff, D.Lend):
                 # A second use of the like renews what the first lent; it never adds to it.
-                source = f"{thing.ware or thing.name.casefold()}#{at}"
+                source = f"{_source(thing)}#{at}"
                 s.lent = [lent for lent in s.lent if lent.source != source]
                 taken = {lent.id for lent in s.lent}
                 s.lent.append(
@@ -1226,8 +1290,14 @@ class UroComposable:
             "use": [],
             "charges": None,
             "acts": 0,
+            "kept": False,
         }
         use, charges, acts = answer.get("use"), answer.get("charges"), answer.get("acts")
+        kept = answer.get("kept")
+        if kept not in (None, False):
+            if craft is None or not craft.use or kept is not True:
+                raise refuse("a thing added here is used up when it is used", "kept")
+            out["kept"] = True
         if use not in (None, []):
             if craft is None or not craft.use:
                 raise refuse("a thing added here has no use of its own", "use")
@@ -1679,6 +1749,11 @@ class UroComposable:
             if aims and not foes:
                 continue
             specs.append(ActionSpec(kind=f"{_USE}{thing.id}", targets=foes if aims else []))
+        specs += [  # D-126: what is lent until ended may be ended, at no cost
+            ActionSpec(kind=f"{_END}{lent.id}")
+            for lent in me.sheet.lent
+            if lent.lasts == "until_ended"
+        ]
         return [*specs, ActionSpec(kind="hold")]
 
     def npc_action(self, state: EncounterState, actor_id: str, rng: Rng) -> Action:
@@ -1704,6 +1779,10 @@ class UroComposable:
         self, state: EncounterState, action: Action, rng: Rng
     ) -> tuple[EncounterState, list[Effect]]:
         st = _as_enc(state).model_copy(deep=True)
+        if self._costs_nothing(st, action):
+            # D-126: switching something on, or ending what was lent, is no act: it lands at once
+            # and the turn (or the round's commit) is still the fighter's to take.
+            return st, self._act(st.fighters, st.fighters, action, rng, st.round)
         if self._mode != "simultaneous":
             done = self._act(st.fighters, st.fighters, action, rng, st.round)
             # D-124: the turn goes on while its fighter has acts left and didn't pass
@@ -1735,6 +1814,17 @@ class UroComposable:
         st.committed, st.round = {}, st.round + 1
         return st, effects
 
+    def _costs_nothing(self, st: _Encounter, action: Action) -> bool:
+        """Whether a move takes no act (D-126): ending something lent, or a use that only switches
+        something on."""
+        if action.kind.startswith(_END):
+            return True
+        if not action.kind.startswith(_USE) or action.actor_id not in st.fighters:
+            return False
+        pack = st.fighters[action.actor_id].sheet.pack
+        thing = next((c for c in pack if c.id == action.kind[len(_USE) :]), None)
+        return thing is not None and _switch(_uses(self.d, thing))
+
     def _act(
         self,
         read: dict[str, _Fighter],
@@ -1752,6 +1842,22 @@ class UroComposable:
             return [Effect(kind="hold", actor_id=actor, trace=f"{actor} holds")]
         if action.kind.startswith(_USE):
             return self._use_move(write, action, rng, round_)
+        if action.kind.startswith(_END):
+            sheet = write[actor].sheet
+            lent = next((x for x in sheet.lent if x.id == action.kind[len(_END) :]), None)
+            if lent is None:
+                raise ValueError(f"uro-composable: {action.kind!r} is nothing {actor} holds")
+            sheet.lent = [x for x in sheet.lent if x.id != lent.id]
+            return [
+                Effect(
+                    kind="ended",
+                    actor_id=actor,
+                    payload={"thing": lent.name},
+                    trace=f"round {round_}: {actor} ends {lent.label or lent.name}",
+                    player_view={"ended": lent.name},
+                    viewer=actor,
+                )
+            ]
         found = self.d.affordance(action.kind)
         if found is None or not self._in_fight(found[0]):
             raise ValueError(f"uro-composable: {action.kind!r} is no action of this game's fights")

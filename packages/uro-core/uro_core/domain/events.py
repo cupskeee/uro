@@ -121,6 +121,8 @@ class BeatResolvedPayload(BaseModel):
     pc_actor_id: str = ""
     # The ruleset's cues this beat's narration showed happening to that character (D-122).
     cues: list[NoticedCue] = Field(default_factory=list)
+    # What the player might do next, as offered with this beat (D-128): kept so a reload has them.
+    suggestions: list[str] = Field(default_factory=list)
 
 
 # --- Constructors (the only sanctioned way to mint these events) ---
@@ -176,6 +178,7 @@ def beat_resolved(
     paced_thread: str = "",
     pc_actor_id: str = "",
     cues: list[NoticedCue] | None = None,
+    suggestions: list[str] | None = None,
 ) -> DomainEvent:
     return DomainEvent(
         event_type="BeatResolved",
@@ -190,6 +193,7 @@ def beat_resolved(
             paced_thread=paced_thread,
             pc_actor_id=pc_actor_id,
             cues=cues or [],
+            suggestions=suggestions or [],
         ).model_dump(),
     )
 

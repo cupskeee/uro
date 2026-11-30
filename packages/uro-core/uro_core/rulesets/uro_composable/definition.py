@@ -236,13 +236,17 @@ Effect = Adjust | AddTag | RemoveTag | Leave
 class Lend(BaseModel):
     """What using a thing gives for a while (D-123): modifiers its user has, and acts on their
     turns in a fight (D-124), until they lapse. `lasts` a `check` (the next check one of the
-    modifiers applies to), an `encounter` (to the end of a fight) or so many days of rest."""
+    modifiers applies to), an `encounter` (to the end of a fight), so many days of rest, or
+    `until_ended`: until its holder ends it (D-126)."""
 
     model_config = _STRICT
 
     lend: list[Modifier] = Field(default_factory=list, max_length=4)
     acts: int = Field(0, ge=0, le=3)
-    lasts: Literal["check", "encounter"] | Annotated[int, Field(ge=1, le=36500)] = "encounter"
+    # D-126: `until_ended` lasts until its holder ends it (`{do: "end"}`, or `end:<id>` in a fight)
+    lasts: Literal["check", "encounter", "until_ended"] | Annotated[int, Field(ge=1, le=36500)] = (
+        "encounter"
+    )
     label: Text = ""
 
     @model_validator(mode="after")
@@ -339,6 +343,7 @@ class Ware(BaseModel):
     modifiers: list[Modifier] = Field(default_factory=list, max_length=8)
     use: list[UseEffect] = Field(default_factory=list, max_length=4)
     charges: Charges | None = None  # D-123: used, not used up
+    kept: bool = False  # D-126: a use costs nothing: it is neither used up nor holds charges
     acts: int = Field(0, ge=0, le=3)  # D-124: more acts a turn while it is in use
     weight: int = Field(0, ge=0, le=1000)  # D-125: of one of them
 
@@ -749,6 +754,14 @@ class Definition(BaseModel):
                 use(f"ware {w.key}.use", w.use)
                 if w.charges is not None and not w.use:
                     problems.append(f"ware {w.key}: charges are for a thing with a use")
+                if w.kept and (not w.use or w.charges is not None):
+                    problems.append(f"ware {w.key}: kept is for a thing with a use and no charges")
+                held = any(isinstance(e, Lend) and e.lasts == "until_ended" for e in w.use)
+                if held and not w.kept and w.charges is None:
+                    problems.append(
+                        f"ware {w.key}: what lasts until ended is lent by a thing that stays "
+                        "(kept, or with charges)"
+                    )
             if self.pack.load is not None:
                 need("pack.load.over", "tag", self.pack.load.over, gset)
                 formula("pack.load.limit", self.pack.load.limit)

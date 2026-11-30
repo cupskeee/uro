@@ -1414,6 +1414,106 @@ def test_a_game_with_cues_and_no_foes_still_tells_the_extractor_its_cues() -> No
     assert "CUES" in told and "took: the character came to hold something" in told
 
 
+# --- lent until ended, and a use that costs nothing (D-126) ---
+
+_LIT = {"lend": [{"applies_to": ["strike"], "change": {"step": 2}}], "acts": 1,
+        "lasts": "until_ended", "label": "Lit"}  # fmt: skip
+
+
+def _switched(game: Any) -> tuple[dict[str, Any], str]:
+    sheet = _manage(
+        game, _sheet(game, _HERO), do="add", name="a brand", kind="weapon", use=[_LIT], kept=True
+    )
+    return sheet, _thing(sheet, "a brand")["id"]
+
+
+def test_a_thing_may_be_switched_on_and_off_at_no_cost() -> None:
+    game = _game(_THINGS)
+    sheet, brand = _switched(game)
+    bare = _strike_step(game, sheet)
+    sheet = _manage(game, sheet, do="use", thing=brand)
+    sheet = _manage(game, sheet, do="use", thing=brand)  # on again is still on, once
+    kept = _thing(sheet, "a brand")
+    assert (kept["count"], kept["charges"], len(sheet["lent"])) == (1, None, 1)
+    assert _strike_step(game, sheet) == bare + 2
+    (choice,) = pending_choices(game, sheet)
+    shown = next(o for o in choice.options if o.get("thing") == brand)
+    assert shown["kept"] is True and shown["lent"] == [sheet["lent"][0]["id"]]
+    # it outlasts a check, a fight's end and a rest: only its holder ends it
+    assert _check(game, sheet, "strike.str", 1).sheet is None
+    assert game.leave_encounter(_fight(game, sheet), "a:hero")["lent"]
+    rested = game.downtime(sheet, 30)
+    assert (rested or sheet)["lent"]
+    off = _manage(game, sheet, do="end", lent=sheet["lent"][0]["id"])
+    assert off["lent"] == [] and _strike_step(game, off) == bare
+    with pytest.raises(CharSpecError):
+        _manage(game, off, do="end", lent="l9")
+    # dropped while on, it takes back what it lent
+    assert _manage(game, sheet, do="drop", thing=brand)["lent"] == []
+
+
+def test_switching_and_ending_take_no_act_in_a_fight() -> None:
+    game = _game(_THINGS)  # two acts a turn
+    sheet, brand = _switched(game)
+    state = _fight(game, sheet)
+    while game.current_actor(state) != "a:hero":
+        state, _ = game.resolve_action(state, Action(kind="hold", actor_id="a:foe"), Rng(1))
+    on = Action(kind=f"use:{brand}", actor_id="a:hero")
+    state, effects = game.resolve_action(state, on, Rng(1))
+    assert effects[0].kind == "used" and game.current_actor(state) == "a:hero"
+    lent = game.sheets(state)["a:hero"]["lent"][0]["id"]
+    kinds = [a.kind for a in game.legal_actions(state, "a:hero")]
+    assert f"end:{lent}" in kinds and f"use:{brand}" in kinds
+    # lit, the turn has three acts (the game's two and the brand's one), all still to take
+    strike = Action(kind="strike.str", actor_id="a:hero", target_id="a:foe")
+    taken = 0
+    while game.current_actor(state) == "a:hero" and game.is_over(state) is None and taken < 9:
+        state, _ = game.resolve_action(state, strike, Rng(taken))
+        taken += 1
+    assert taken == 3 or game.is_over(state) is not None
+    fresh = _fight(game, sheet)
+    while game.current_actor(fresh) != "a:hero":
+        fresh, _ = game.resolve_action(fresh, Action(kind="hold", actor_id="a:foe"), Rng(1))
+    fresh, _ = game.resolve_action(fresh, on, Rng(1))
+    off = Action(kind=f"end:{lent}", actor_id="a:hero")
+    fresh, effects = game.resolve_action(fresh, off, Rng(1))
+    assert effects[0].kind == "ended" and effects[0].player_view == {"ended": "a brand"}
+    assert game.sheets(fresh)["a:hero"]["lent"] == [] and game.current_actor(fresh) == "a:hero"
+    with pytest.raises(ValueError, match="nothing a:hero holds"):
+        game.resolve_action(fresh, off, Rng(1))
+
+
+def test_a_use_may_cost_nothing_and_settings_for_it_must_hold_together() -> None:
+    game = _game(_THINGS)
+    sheet = _sheet(game, _HERO)
+    sheet["tracks"]["hp"]["value"] = 1
+    sheet = _manage(
+        game, sheet, do="add", name="a spring", use=[{"adjust": "hp", "by": 1}], kept=True
+    )
+    spring = _thing(sheet, "a spring")["id"]
+    sheet = _manage(game, sheet, do="use", thing=spring, count=3)
+    assert sheet["tracks"]["hp"]["value"] == 4 and _thing(sheet, "a spring")["count"] == 1
+    refused = [
+        {"do": "add", "name": "x", "kept": True},  # nothing to use
+        {"do": "add", "name": "x", "kept": True, "use": [_LIT], "charges": {"max": 1}},
+        {"do": "add", "name": "x", "kept": "yes", "use": [_LIT]},
+        {"do": "craft", "thing": spring, "charges": {"max": 2}},  # kept and charges
+        {"do": "end"},
+    ]
+    for bad in refused:
+        with pytest.raises(CharSpecError):
+            _manage(game, sheet, **bad)
+    closed = _game(_WARES)  # a game whose craft allows no use
+    with pytest.raises(CharSpecError):
+        _manage(closed, _sheet(closed, _HERO), do="add", name="x", kept=True)
+    lamp = {"key": "lamp", "name": "a lamp", "kept": True, "use": [_LIT]}
+    assert _carrying(_game(_with(_THINGS, pack={"wares": [lamp]})), "lamp")["pack"][-1]["kept"]
+    bare = {"key": "a", "name": "a", "kept": True}
+    for bad in (bare, {**bare, "use": [_LIT], "charges": {"max": 1}}):
+        with pytest.raises(ValueError):
+            _game(_with(_THINGS, pack={"wares": [bad]}))
+
+
 def test_settings_for_use_charges_acts_and_load_must_hold_together() -> None:
     bad_packs = [
         {"wares": [{"key": "a", "name": "a", "use": [{"lend": []}]}]},  # lends nothing
@@ -1512,3 +1612,187 @@ async def test_a_game_with_no_cues_is_asked_for_none_and_reports_none(
     _Noticing.asked = ""
     beat = await engine.run_beat(c, "p1", "I pick up the brass key", plan=BeatPlan())
     assert beat.cues == [] and "CUES" not in _Noticing.asked and '"cues"' not in _Noticing.asked
+
+
+# --- a foe the story showed, and suggestions written after the telling (D-127, D-128) ---
+
+
+async def test_an_attack_on_someone_the_story_showed_makes_that_foe_and_opens_the_fight(
+    store: PostgresEventStore,
+) -> None:
+    c = await _campaign(store, CLASSIC, spec=_HERO, encounters="turns")
+    game = await registry.resolve_for_campaign(store, c)
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Narrator()), ruleset=game)
+    # nobody named is on stage: the plan can only say who the story showed
+    strike = PlanMechanic(affordance="strike.str", foe="  the hooded  cultist ", foe_threat="weak")
+    attack = BeatPlan(triggers=["violence"], mechanics=[strike])
+    beat = await engine.run_beat(c, "p1", "I swing at the hooded cultist", plan=attack)
+    assert beat.mode == "encounter" and beat.encounter is not None
+    foe = await store.find_actor_by_name(c.branch_id, "the hooded cultist")
+    assert foe is not None and [(k.kind, k.name) for k in beat.created] == [
+        ("actor", "the hooded cultist")
+    ]
+    sheet = await store.get_sheet(c.branch_id, foe.actor_id)
+    assert sheet is not None and sheet["tracks"]["hp"]["max"] == 4  # the tier its threat picks
+    assert any(foe.actor_id in a.targets for a in beat.encounter.legal_actions)
+    # once that fight is over, the same words are someone else: a guard beaten yesterday is not
+    # the guard at today's gate (and is no free win)
+    for _ in range(60):
+        wait = (await engine.run_beat(c, "p1", "hold", action=TurnChoice(kind="hold"))).encounter
+        if wait is None:
+            break
+    else:
+        await engine.abandon_encounter(c) if hasattr(engine, "abandon_encounter") else None
+    if await store.open_encounters(c.branch_id) == []:
+        again = await engine.run_beat(c, "p1", "I strike another hooded cultist", plan=attack)
+        assert [k.name for k in again.created] == ["the hooded cultist"]
+        assert again.created[0].id != foe.actor_id
+
+
+async def test_a_made_foe_is_who_was_fought_and_nobody_else(store: PostgresEventStore) -> None:
+    c = await _campaign(store, CLASSIC, spec=_HERO)  # fights resolve in one beat
+    game = await registry.resolve_for_campaign(store, c)
+
+    class _Guards(_Narrator):
+        async def complete(self, req: CompletionRequest) -> str:
+            if req.stage_tag != "extractor":
+                return await super().complete(req)
+            return json.dumps(
+                {"actors": [{"name": "a guard", "role": "gate guard", "member_of": "House Veyr"}],
+                 "factions": [{"name": "House Veyr", "description": "a noble house"}],
+                 "claims": []}
+            )  # fmt: skip
+
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Guards()), ruleset=game)
+    attack = BeatPlan(
+        triggers=["violence"],
+        mechanics=[PlanMechanic(affordance="strike.str", foe="the guard", foe_threat="weak")],
+    )
+    beat = await engine.run_beat(c, "p1", "I cut the guard down", plan=attack)
+    (made,) = beat.created
+    # what the fight left behind names them by their words, never by a raw id
+    claims = [k.statement for k in await store.list_claims(c.branch_id)]
+    assert all(made.id not in text for text in claims)
+    # a guard the story mentions later is not this one: nothing of theirs lands on the foe
+    await engine.run_beat(c, "p1", "I walk on to the gate", plan=BeatPlan())
+    assert await store.edges_from(c.branch_id, made.id) == []
+    # words that name nobody make nobody
+    for nothing in ("none", "n/a", "...", "the"):
+        plan = BeatPlan(
+            triggers=["violence"], mechanics=[PlanMechanic(affordance="strike.str", foe=nothing)]
+        )
+        assert (await engine.run_beat(c, "p1", "I swing", plan=plan)).created == []
+    # someone the world already knows by those words is who is meant
+    await store.append_beat(c.branch_id, [actor_created(actor_id="a:ferry", name="the ferryman")])
+    known = BeatPlan(
+        triggers=["violence"], mechanics=[PlanMechanic(affordance="strike.str", foe="a ferryman")]
+    )
+    assert (await engine.run_beat(c, "p1", "I hit the ferryman", plan=known)).created == []
+
+
+def test_two_made_things_of_one_name_lend_apart_and_a_held_lend_needs_a_thing_that_stays() -> None:
+    game = _game(_THINGS)
+    sheet = _sheet(game, _HERO)
+    for _ in range(2):
+        sheet = _manage(game, sheet, do="add", name="a brand", kind="weapon", use=[_LIT], kept=True)
+    first, second = (c["id"] for c in sheet["pack"] if c["name"] == "a brand")
+    sheet = _manage(game, sheet, do="use", thing=first)
+    sheet = _manage(game, sheet, do="use", thing=second)
+    assert len(sheet["lent"]) == 2  # neither switched the other off
+    (choice,) = pending_choices(game, sheet)
+    lent = {o["thing"]: o["lent"] for o in choice.options if o.get("name") == "a brand"}
+    assert all(len(ids) == 1 for ids in lent.values()) and lent[first] != lent[second]
+    # stowed, a thing of its own keeps its id, so what it lent is still its own
+    sheet = _manage(game, sheet, do="ready", thing=first, slot="hand")
+    sheet = _manage(game, sheet, do="stow", thing=first)
+    assert first in {c["id"] for c in sheet["pack"]}
+    # dropping one takes back only what it lent
+    assert len(_manage(game, sheet, do="drop", thing=first)["lent"]) == 1
+    # a thing that is used up can't leave something on until ended
+    with pytest.raises(CharSpecError):
+        _manage(game, sheet, do="add", name="a flare", use=[_LIT])
+    with pytest.raises(ValueError):
+        _game(_with(_THINGS, pack={"wares": [{"key": "a", "name": "a", "use": [_LIT]}]}))
+
+
+async def test_no_foe_is_made_where_play_may_not_make_people_or_the_plan_names_nobody(
+    store: PostgresEventStore,
+) -> None:
+    from uro_core.domain.extraction_policy import ExtractionPolicy
+
+    c = await _campaign(store, CLASSIC, spec=_HERO, encounters="turns")
+    game = await registry.resolve_for_campaign(store, c)
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Narrator()), ruleset=game)
+    nobody = BeatPlan(triggers=["violence"], mechanics=[PlanMechanic(affordance="strike.str")])
+    assert (await engine.run_beat(c, "p1", "I swing at the air", plan=nobody)).encounter is None
+    before = await store.get_extraction_policy()
+    await store.set_extraction_policy(ExtractionPolicy(extract_actors=False))
+    try:
+        named = BeatPlan(
+            triggers=["violence"],
+            mechanics=[PlanMechanic(affordance="strike.str", foe="a watchman")],
+        )
+        beat = await engine.run_beat(c, "p1", "I attack the watchman", plan=named)
+        assert beat.encounter is None and beat.created == []
+    finally:
+        await store.set_extraction_policy(before)
+
+
+def test_the_planner_is_shown_what_was_just_told_and_how_to_name_a_foe() -> None:
+    from uro_core.domain.events import BeatResolvedPayload
+    from uro_core.pipeline.plan import build_planner_messages, parse_plan
+    from uro_core.pipeline.recall import RecallBundle
+
+    told = BeatResolvedPayload(
+        beat_id="b", participant_id="p1", intent_text="I wait",
+        narration="A hooded figure steps out of the fog and bars the way.",
+    )  # fmt: skip
+    recall = RecallBundle(recent_beats=[told], actors=[], claims=[], beliefs=[])
+    game = _game(CLASSIC)
+    asked = build_planner_messages(
+        game.affordances(), recall, "a:hero", "I hit him", threat_words=("weak", "strong")
+    )[1].content
+    assert "THE STORY JUST NOW:\nA hooded figure steps out of the fog" in asked
+    assert "`foe`" in asked and "one of: weak, strong" in asked
+    # a model's null or list for a foe is nothing, not a lost plan
+    plan = parse_plan(
+        '{"mechanics": [{"affordance": "strike.str", "foe": null, "foe_threat": ["weak"]}]}'
+    )
+    assert plan is not None and (plan.mechanics[0].foe, plan.mechanics[0].foe_threat) == ("", "")
+
+
+class _Suggesting(_Narrator):
+    """An extractor that says what might be done next, with a repeat, a blank and a long one."""
+
+    async def complete(self, req: CompletionRequest) -> str:
+        if req.stage_tag != "extractor":
+            return await super().complete(req)
+        return json.dumps(
+            {
+                "actors": [],
+                "claims": [],
+                "suggestions": [
+                    "Ask the ferryman his price", "ask the ferryman his  price", "", 7,
+                    "x" * 200, "Wade across", "Turn back", "Wait for dusk", "Search the bank",
+                ],
+            }
+        )  # fmt: skip
+
+
+async def test_what_to_do_next_is_offered_after_the_telling_and_kept_with_the_turn(
+    store: PostgresEventStore,
+) -> None:
+    c = await _campaign(store, CLASSIC, spec=_HERO)
+    game = await registry.resolve_for_campaign(store, c)
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Suggesting()), ruleset=game)
+    guessed = BeatPlan(suggestions=["Make camp and wait for the tide"])
+    beat = await engine.run_beat(c, "p1", "I walk down to the river", plan=guessed)
+    offered = ["Ask the ferryman his price", "Wade across", "Turn back", "Wait for dusk"]
+    assert beat.suggestions == offered  # the reader of the narration, not the planner's guess
+    (saved,) = [b for b in await store.recent_beats(c.branch_id, 5) if b.beat_id == beat.beat_id]
+    assert saved.suggestions == offered
+    # an extractor that offers none leaves the planner's
+    quiet = Engine(store, ProviderRouter(bindings={}, default=_Narrator()), ruleset=game)
+    assert (await quiet.run_beat(c, "p1", "I look around", plan=guessed)).suggestions == [
+        "Make camp and wait for the tide"
+    ]
