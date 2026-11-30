@@ -382,8 +382,10 @@ def _usable(thing: Carried) -> bool:
 
 
 def _source(thing: Carried) -> str:
-    """How what a thing lends is keyed to it: its ware, else its name."""
-    return thing.ware or thing.name.casefold()
+    """How what a thing lends is keyed to it: its ware (any of them lends the same), else the
+    thing itself, by its id. Two things a player made are never one source, whatever they are
+    called."""
+    return thing.ware or f"@{thing.id}"
 
 
 def _switch(effects: list[D.UseEffect]) -> bool:
@@ -394,9 +396,14 @@ def _switch(effects: list[D.UseEffect]) -> bool:
     )
 
 
+def _holds(use: list[dict[str, Any]]) -> bool:
+    """Whether a use, as a thing keeps it, lends anything until ended."""
+    return any(e.get("lasts") == "until_ended" for e in use)
+
+
 def _unlend(sheet: Sheet, thing: Carried) -> None:
-    """A thing that has left the pack takes back what it lent until ended, unless another like it
-    is still carried."""
+    """A thing that has left the pack takes back what it lent until ended, unless another of
+    its ware is still carried."""
     key = _source(thing)
     if any(_source(c) == key for c in sheet.pack):
         return
@@ -1074,6 +1081,8 @@ class UroComposable:
                 raise refuse("charges are for a thing with a use", "charges")
             if made["kept"] and (not made["use"] or made["charges"] is not None):
                 raise refuse("kept is for a thing with a use and no charges", "kept")
+            if _holds(made["use"]) and not made["kept"] and made["charges"] is None:
+                raise refuse("what lasts until ended is lent by a thing that stays: kept", "use")
             text, does = words()
             count = number("count", 1)
             charged = made["charges"] is not None or (ware is not None and ware.charges is not None)
@@ -1173,6 +1182,8 @@ class UroComposable:
                 raise refuse("charges are for a thing with a use", "charges")
             if thing.kept and (not thing.use or thing.charges is not None):
                 raise refuse("kept is for a thing with a use and no charges", "kept")
+            if _holds(thing.use) and not thing.kept and thing.charges is None:
+                raise refuse("what lasts until ended is lent by a thing that stays: kept", "use")
             heavy = weight()
             if heavy is not None:
                 thing.weight = heavy
@@ -1188,6 +1199,9 @@ class UroComposable:
         elif do == "stow":
             if set(answer) - {"do", "thing"}:
                 raise refuse("answer with {do: stow, thing}")
+            if thing.modifiers or thing.use or thing.acts or thing.kept or thing.charges:
+                thing.slot = ""  # one of a kind: it joins nothing, and stays itself (its id too)
+                return
             s.pack.remove(thing)
             _carry(  # back among any like it
                 self.d, s, thing.name, thing.tags, count=thing.count, text=thing.text,

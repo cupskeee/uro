@@ -15,7 +15,7 @@ No migration.
 
 - **An attack on someone the story showed makes that foe (D-127).** The planner is shown the
   last narration and may name a `foe` (and `foe_threat`) on a mechanic when the one attacked is
-  not on stage; the engine then makes that actor (`provenance: emergent`) and opens the fight,
+  not on stage; the engine then makes that actor (`provenance: foe`) and opens the fight,
   unless the extraction policy bars play from making people. Before, such an attack fell back
   to narration.
 - **Suggestions are written after the narration and kept with the turn (D-128).** The extractor

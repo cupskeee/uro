@@ -756,6 +756,12 @@ class Definition(BaseModel):
                     problems.append(f"ware {w.key}: charges are for a thing with a use")
                 if w.kept and (not w.use or w.charges is not None):
                     problems.append(f"ware {w.key}: kept is for a thing with a use and no charges")
+                held = any(isinstance(e, Lend) and e.lasts == "until_ended" for e in w.use)
+                if held and not w.kept and w.charges is None:
+                    problems.append(
+                        f"ware {w.key}: what lasts until ended is lent by a thing that stays "
+                        "(kept, or with charges)"
+                    )
             if self.pack.load is not None:
                 need("pack.load.over", "tag", self.pack.load.over, gset)
                 formula("pack.load.limit", self.pack.load.limit)

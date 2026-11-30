@@ -287,6 +287,16 @@ _PLACEHOLDERS = frozenset(
 )
 
 
+# What a foe a fight made carries as its provenance (D-127). Such an actor is who was fought and
+# nobody else: the gauntlet never links a later person of the same words to it (D-51).
+FOE_PROVENANCE = "foe"
+
+
+def is_placeholder(text: str) -> bool:
+    """Whether a model's text names nothing ("unknown", "n/a", no letter or digit at all)."""
+    return _is_placeholder(text)
+
+
 def _is_placeholder(text: str) -> bool:
     key = canonical_name(text)
     return key in _PLACEHOLDERS or not any(ch.isalnum() for ch in key)
@@ -697,7 +707,12 @@ async def run_gauntlet(
     # actors who may still take a danger word: known, not a player character, and with none yet
     actor_rows = (await store.query_across([branch_id], ["actors"]))[branch_id]["actors"]
     untagged = {r["actor_id"] for r in actor_rows if not r["threat"] and r["role"] != "pc"}
+    foes = {r["actor_id"] for r in actor_rows if r.get("provenance") == FOE_PROVENANCE}
     for a in await store.list_actors(branch_id):
+        if a.actor_id in foes:
+            # A foe a fight made is named by a role ("the guard"). Indexed, every later guard the
+            # prose mentions would be linked to it and hand it their faction and place (D-51).
+            continue
         # Index by name AND aliases — a pack-authored "Mera" [alias "the barkeep"] must resolve when
         # later mentioned only by the alias, or she'd split into a duplicate (review HIGH; the
         # relational rewrite dropped find_actor_by_name, which matched aliases).

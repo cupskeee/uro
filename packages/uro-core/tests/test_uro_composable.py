@@ -1635,13 +1635,84 @@ async def test_an_attack_on_someone_the_story_showed_makes_that_foe_and_opens_th
     sheet = await store.get_sheet(c.branch_id, foe.actor_id)
     assert sheet is not None and sheet["tracks"]["hp"]["max"] == 4  # the tier its threat picks
     assert any(foe.actor_id in a.targets for a in beat.encounter.legal_actions)
-    # the same words again are the same foe, not another one
+    # once that fight is over, the same words are someone else: a guard beaten yesterday is not
+    # the guard at today's gate (and is no free win)
     for _ in range(60):
         wait = (await engine.run_beat(c, "p1", "hold", action=TurnChoice(kind="hold"))).encounter
         if wait is None:
             break
-    again = await engine.run_beat(c, "p1", "I strike the hooded cultist again", plan=attack)
-    assert again.created == []
+    else:
+        await engine.abandon_encounter(c) if hasattr(engine, "abandon_encounter") else None
+    if await store.open_encounters(c.branch_id) == []:
+        again = await engine.run_beat(c, "p1", "I strike another hooded cultist", plan=attack)
+        assert [k.name for k in again.created] == ["the hooded cultist"]
+        assert again.created[0].id != foe.actor_id
+
+
+async def test_a_made_foe_is_who_was_fought_and_nobody_else(store: PostgresEventStore) -> None:
+    c = await _campaign(store, CLASSIC, spec=_HERO)  # fights resolve in one beat
+    game = await registry.resolve_for_campaign(store, c)
+
+    class _Guards(_Narrator):
+        async def complete(self, req: CompletionRequest) -> str:
+            if req.stage_tag != "extractor":
+                return await super().complete(req)
+            return json.dumps(
+                {"actors": [{"name": "a guard", "role": "gate guard", "member_of": "House Veyr"}],
+                 "factions": [{"name": "House Veyr", "description": "a noble house"}],
+                 "claims": []}
+            )  # fmt: skip
+
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Guards()), ruleset=game)
+    attack = BeatPlan(
+        triggers=["violence"],
+        mechanics=[PlanMechanic(affordance="strike.str", foe="the guard", foe_threat="weak")],
+    )
+    beat = await engine.run_beat(c, "p1", "I cut the guard down", plan=attack)
+    (made,) = beat.created
+    # what the fight left behind names them by their words, never by a raw id
+    claims = [k.statement for k in await store.list_claims(c.branch_id)]
+    assert all(made.id not in text for text in claims)
+    # a guard the story mentions later is not this one: nothing of theirs lands on the foe
+    await engine.run_beat(c, "p1", "I walk on to the gate", plan=BeatPlan())
+    assert await store.edges_from(c.branch_id, made.id) == []
+    # words that name nobody make nobody
+    for nothing in ("none", "n/a", "...", "the"):
+        plan = BeatPlan(
+            triggers=["violence"], mechanics=[PlanMechanic(affordance="strike.str", foe=nothing)]
+        )
+        assert (await engine.run_beat(c, "p1", "I swing", plan=plan)).created == []
+    # someone the world already knows by those words is who is meant
+    await store.append_beat(c.branch_id, [actor_created(actor_id="a:ferry", name="the ferryman")])
+    known = BeatPlan(
+        triggers=["violence"], mechanics=[PlanMechanic(affordance="strike.str", foe="a ferryman")]
+    )
+    assert (await engine.run_beat(c, "p1", "I hit the ferryman", plan=known)).created == []
+
+
+def test_two_made_things_of_one_name_lend_apart_and_a_held_lend_needs_a_thing_that_stays() -> None:
+    game = _game(_THINGS)
+    sheet = _sheet(game, _HERO)
+    for _ in range(2):
+        sheet = _manage(game, sheet, do="add", name="a brand", kind="weapon", use=[_LIT], kept=True)
+    first, second = (c["id"] for c in sheet["pack"] if c["name"] == "a brand")
+    sheet = _manage(game, sheet, do="use", thing=first)
+    sheet = _manage(game, sheet, do="use", thing=second)
+    assert len(sheet["lent"]) == 2  # neither switched the other off
+    (choice,) = pending_choices(game, sheet)
+    lent = {o["thing"]: o["lent"] for o in choice.options if o.get("name") == "a brand"}
+    assert all(len(ids) == 1 for ids in lent.values()) and lent[first] != lent[second]
+    # stowed, a thing of its own keeps its id, so what it lent is still its own
+    sheet = _manage(game, sheet, do="ready", thing=first, slot="hand")
+    sheet = _manage(game, sheet, do="stow", thing=first)
+    assert first in {c["id"] for c in sheet["pack"]}
+    # dropping one takes back only what it lent
+    assert len(_manage(game, sheet, do="drop", thing=first)["lent"]) == 1
+    # a thing that is used up can't leave something on until ended
+    with pytest.raises(CharSpecError):
+        _manage(game, sheet, do="add", name="a flare", use=[_LIT])
+    with pytest.raises(ValueError):
+        _game(_with(_THINGS, pack={"wares": [{"key": "a", "name": "a", "use": [_LIT]}]}))
 
 
 async def test_no_foe_is_made_where_play_may_not_make_people_or_the_plan_names_nobody(

@@ -327,7 +327,9 @@ The settings are `{definition, resolver}`:
     `craft.acts` acts across its whole use.
     **Until ended, and at no cost (D-126).** A `lend` may last `until_ended`: no check, fight
     or rest takes it back; its holder ends it with `{do: "end", lent}` (any lent thing may be
-    ended so), and it goes when the thing that lent it leaves the pack. `kept: true` on a ware
+    ended so), and it goes when the thing that lent it leaves the pack. Only a thing that stays
+    may lend so (`kept`, or with charges). A ware's lend is keyed to the ware; a thing a player
+    made is its own source, so two of one name switch on and off apart. `kept: true` on a ware
     (or on a thing a player makes, where `craft.use` allows a use) makes a use cost nothing:
     the thing is neither used up nor holds charges. In a fight each thing lent until ended is
     the legal action `end:<lent id>` (the effect's kind is `ended`), and it and a use that only

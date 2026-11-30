@@ -55,8 +55,11 @@ from uro_core.pipeline.encounter import (
     take_turn,
 )
 from uro_core.pipeline.extraction import (
+    FOE_PROVENANCE,
     Extraction,
     build_extractor_messages,
+    canonical_name,
+    is_placeholder,
     noticed_cues,
     offered_suggestions,
     parse_extraction,
@@ -1004,7 +1007,11 @@ class Engine:
         events = list(step.events)
         if step.outcome is not None:
             events += await self._combat_consequences(
-                campaign.branch_id, step.outcome, combatants, frozenset(step.released)
+                campaign.branch_id,
+                step.outcome,
+                combatants,
+                frozenset(step.released),
+                made_names=ctx.made_names,
             )
             ctx.fight_ends, ctx.waiting = True, None
         else:
@@ -1763,7 +1770,7 @@ class Engine:
                 sheet = build_character(self._ruleset, CharSpec(threat=made[2]), Rng(0))
                 setup += [
                     actor_created(
-                        actor_id=actor_id, name=made[1], provenance="emergent", threat=made[2]
+                        actor_id=actor_id, name=made[1], provenance=FOE_PROVENANCE, threat=made[2]
                     ),
                     sheet_updated(actor_id=actor_id, sheet=sheet, ruleset_id=self._ruleset.id),
                 ]
@@ -1786,7 +1793,9 @@ class Engine:
         enc_events, outcome = run_encounter(
             self._ruleset, combatants, rng, encounter_id=encounter_id
         )
-        consequences = await self._combat_consequences(branch, outcome, combatants)
+        consequences = await self._combat_consequences(
+            branch, outcome, combatants, made_names=ctx.made_names
+        )
 
         names = {a.actor_id: a.name for a in await self._store.list_actors(branch)}
         names |= ctx.made_names
@@ -1799,16 +1808,37 @@ class Engine:
         self, branch: str, trigger: PlanMechanic
     ) -> tuple[str, tuple[str, str, str] | None]:
         """Who an attack with no resolvable target is on (D-127): the planner's few words for
-        someone the story showed. A living actor already known by those words is that foe;
-        otherwise one is made (`emergent`, like a person the extractor makes), unless the
-        instance bars play from making people. ("", None) when the plan names nobody."""
+        someone the story showed. A living person the world knows by those words is who is meant,
+        and so is a foe an open fight made by them; otherwise one is made (provenance `foe`),
+        unless the instance bars play from making people. ("", None) when the plan names nobody."""
         assert self._ruleset is not None
         name = " ".join(trigger.foe.split())[:_FOE_CHARS].strip()
-        if not name:
+        # words a model writes when it has nobody to name ("none", "n/a", "..."), or an article
+        # alone, name nobody
+        key = canonical_name(name)
+        if not key or key in ("the", "a", "an") or is_placeholder(name):
             return "", None
-        known = await self._store.find_actor_by_name(branch, name)
-        if known is not None and known.status != "dead":
-            return known.actor_id, None
+        rows = (await self._store.query_across([branch], ["actors"]))[branch]["actors"]
+        same = [
+            r
+            for r in rows
+            if r["status"] != "dead"
+            and key in {canonical_name(r["name"]), *(canonical_name(a) for a in r["aliases"])}
+        ]
+        # A person the world already knows by those words is who is meant. A foe an earlier fight
+        # made is that foe only while its fight is still open (the attack then joins it): a guard
+        # beaten yesterday is not the guard at today's gate.
+        person = next((r for r in same if r["provenance"] != FOE_PROVENANCE), None)
+        if person is not None:
+            return str(person["actor_id"]), None
+        fighting = {
+            c.actor_id
+            for started, log in await self._store.open_encounters(branch)
+            for c in fighters_of(started, log)
+        }
+        still = next((r for r in same if r["actor_id"] in fighting), None)
+        if still is not None:
+            return str(still["actor_id"]), None
         if not (await self._store.get_extraction_policy()).extract_actors:
             return "", None
         scale = threat_scale(self._ruleset)
@@ -1900,6 +1930,7 @@ class Engine:
         outcome: EncounterOutcome,
         combatants: list[Combatant],
         released: frozenset[str] = frozenset(),
+        made_names: dict[str, str] | None = None,
     ) -> list[DomainEvent]:
         """Persistent fallout of a decided fight: each combatant on the losing team is wounded
         (a truth=true claim) and the victor loots their items (ItemTransferred). Emitted by P.
@@ -1932,7 +1963,8 @@ class Engine:
             # Use the display name in the claim's prose (recall feeds it to the narrator); keep
             # the actor id only in subject_refs, never leak a raw a:… id into narration.
             actor = await self._store.get_actor(branch_id, loser)
-            name = actor.name if actor is not None else loser
+            # a foe this beat made (D-127) is not in the store until the beat commits
+            name = actor.name if actor is not None else (made_names or {}).get(loser, loser)
             events.append(
                 claim_recorded(
                     claim_id=f"c:{new_id()}",
