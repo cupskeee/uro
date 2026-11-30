@@ -16,6 +16,12 @@ capability map is [`docs/16-honesty-ledger.md`](docs/16-honesty-ledger.md).
   to name) and takes `?only=` (for example `only=names`); `uro world backfill` takes `--only`;
   `backfill_gaps` takes `only=`.
 
+- **A game may hand the acting character's checks its own modifiers (D-130).** `run_beat` and
+  `run_beat_stream` take `modifiers`, a small flat object the bound ruleset reads as
+  `CheckRequest.modifiers`; a check that was handed some records them on its `CheckResolved`. On
+  the play socket an `intent` may carry `modifiers` from an operator's connection only; anyone
+  else's, or a malformed one, gets `intent_rejected` with a `reason`.
+
 ### Changed
 - **Breaking:** importing a pack that still has a seed with an empty name is refused, naming the
   ids. Before, it imported and the thing was called "".

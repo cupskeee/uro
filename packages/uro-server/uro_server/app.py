@@ -445,7 +445,11 @@ def engine_deps(
         engine.router.recorder = getattr(store, "record_llm_call", None)
 
     async def run_beat(
-        campaign_id: str, participant: str, text: str, action: dict[str, Any] | None = None
+        campaign_id: str,
+        participant: str,
+        text: str,
+        action: dict[str, Any] | None = None,
+        modifiers: dict[str, Any] | None = None,
     ) -> AsyncIterator[str | BeatResult | BeatMechanics]:
         campaign = await store.get_campaign(campaign_id)
         if campaign is None:
@@ -467,6 +471,7 @@ def engine_deps(
             on_result=results.append,
             on_mechanics=mechanics.append,
             action=_turn_choice(action),
+            modifiers=modifiers,
         )
         async for chunk in stream:
             if mechanics:  # resolved before the first chunk: the rules' answer goes first
@@ -2975,6 +2980,34 @@ def create_app(
                 mtype = msg.get("type")
                 if mtype == "intent":
                     action = msg.get("action")  # D-112: a choice on a fight turn
+                    # D-130: what the game says bears on this turn's checks. It moves dice, so
+                    # only an operator's connection may send it (a game's own server, never a
+                    # player's token), and a bad one refuses the turn: nothing is run without it.
+                    modifiers = msg.get("modifiers")
+                    if modifiers is not None:
+                        from uro_core.pipeline.mechanics import check_modifiers
+
+                        operator = deps.is_admin(token) if deps.is_admin is not None else False
+                        try:
+                            if not operator:
+                                raise ValueError("modifiers are an operator's to send")
+                            modifiers = check_modifiers(modifiers) or None
+                        except ValueError as exc:
+                            await hub.publish(
+                                campaign_id,
+                                {
+                                    "type": "intent_rejected",
+                                    "participant_id": participant,
+                                    "text": str(msg.get("text", "")),
+                                    "reason": str(exc),
+                                    **(
+                                        {"intent_id": str(msg["id"])[:64]}
+                                        if isinstance(msg.get("id"), str) and msg["id"]
+                                        else {}
+                                    ),
+                                },
+                            )
+                            continue
                     await _run_and_broadcast(
                         deps,
                         arb,
@@ -2984,6 +3017,7 @@ def create_app(
                         str(msg.get("text", "") or _action_text(action)),
                         msg.get("id"),
                         action if isinstance(action, dict) else None,
+                        modifiers,
                     )
                 elif mtype == "choose":  # D-113: answer a choice left on your own character
                     await _answer_choice(deps, hub, campaign_id, participant, msg)
@@ -3256,6 +3290,7 @@ async def _run_and_broadcast(
     text: str,
     intent_id: object = None,
     action: dict[str, Any] | None = None,
+    modifiers: dict[str, Any] | None = None,
 ) -> None:
     """Admit the intent, run the beat, and broadcast its narration + commit to the whole session
     (docs/08 broadcast-shaped output) — so every connected client sees the SAME beat. A client's
@@ -3301,7 +3336,7 @@ async def _run_and_broadcast(
         return
     async with hub.beat_lock(campaign_id):
         await _play_beat(
-            deps, arbiter, hub, campaign_id, participant, text, action, echo, holds_turn
+            deps, arbiter, hub, campaign_id, participant, text, action, echo, holds_turn, modifiers
         )
 
 
@@ -3315,6 +3350,7 @@ async def _play_beat(
     action: dict[str, Any] | None,
     echo: dict[str, Any],
     holds_turn: bool,
+    modifiers: dict[str, Any] | None = None,
 ) -> None:
     """An admitted intent's beat: run it and broadcast its frames. `holds_turn` says the sender
     held the table's turn (a fight turn played out of the table's order did not), so only then
@@ -3328,11 +3364,13 @@ async def _play_beat(
     try:
         # an action rides only to a run_beat that takes one; a 3-argument run_beat (the declared
         # type, an embedder's) raises TypeError here, inside the try, as a failed beat (review)
-        beat = (
-            deps.run_beat(campaign_id, participant, text)
-            if action is None
-            else deps.run_beat(campaign_id, participant, text, action)  # type: ignore[call-arg]
-        )
+        # (the same for modifiers, D-130: they ride only to a run_beat that takes them)
+        if modifiers is not None:
+            beat = deps.run_beat(campaign_id, participant, text, action, modifiers)  # type: ignore[call-arg]
+        elif action is None:
+            beat = deps.run_beat(campaign_id, participant, text)
+        else:
+            beat = deps.run_beat(campaign_id, participant, text, action)  # type: ignore[call-arg]
         async for chunk in beat:
             if isinstance(chunk, BeatResult):  # the committed beat (D-98), after the narration
                 result = chunk

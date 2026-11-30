@@ -27,6 +27,33 @@ class ResolvedCheck(BaseModel):
     actor_id: str
     affordance: str
     result: CheckResult
+    # what the game handed this check (D-130); empty when it handed nothing
+    modifiers: dict[str, Any] = Field(default_factory=dict)
+
+
+_MOD_KEYS, _MOD_KEY_LEN, _MOD_TEXT_LEN = 16, 40, 80
+
+
+def check_modifiers(raw: Any) -> dict[str, Any]:
+    """A game's modifiers for the acting character's checks (D-130), fenced: a flat object of at
+    most 16 short string keys whose values are a boolean, a number or a short string. The engine
+    reads none of it; the bound ruleset does (`CheckRequest.modifiers`). Raises ValueError with
+    the reason, so a caller refuses the turn instead of running it without them."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("modifiers must be an object")
+    if len(raw) > _MOD_KEYS:
+        raise ValueError(f"modifiers: at most {_MOD_KEYS} keys")
+    for key, value in raw.items():
+        if not isinstance(key, str) or not key or len(key) > _MOD_KEY_LEN:
+            raise ValueError(f"modifiers: a key is 1 to {_MOD_KEY_LEN} characters of text")
+        if isinstance(value, str):
+            if len(value) > _MOD_TEXT_LEN:
+                raise ValueError(f"modifiers.{key}: at most {_MOD_TEXT_LEN} characters")
+        elif not isinstance(value, bool | int | float):
+            raise ValueError(f"modifiers.{key}: a boolean, a number or a short string")
+    return dict(raw)
 
 
 class MechanicsResult(BaseModel):
@@ -55,13 +82,16 @@ def resolve_mechanics(
     pc_actor_id: str,
     rng: Rng,
     holdings: dict[str, list[Holding]] | None = None,
+    modifiers: dict[str, Any] | None = None,
 ) -> MechanicsResult:
     """Resolve the plan's NON-encounter affordance checks. `sheets` maps actor_id → opaque sheet
     dict (not modified); a mechanic on an unsheeted actor is skipped (nothing to roll). A check
     that changed its actor's sheet is threaded into that actor's NEXT check — a second push sees
     the first one's strain. Deterministic: every draw is from `rng`, so the same seed + plan
     reproduces the same results. `holdings` is what each actor holds (D-112), handed to the
-    ruleset on its check; a ruleset may ignore it."""
+    ruleset on its check; a ruleset may ignore it. `modifiers` is what the game says bears on the
+    ACTING character's checks this beat (D-130): handed to the ruleset on those checks only, never
+    on another actor's, and read by the engine not at all."""
     aff_by_id = {a.id: a for a in ruleset.affordances()}
     current = dict(sheets)
     out = MechanicsResult()
@@ -73,14 +103,18 @@ def resolve_mechanics(
         sheet = current.get(actor_id)
         if sheet is None:
             continue  # unsheeted actor — no check to make
+        mods = dict(modifiers or {}) if actor_id == pc_actor_id else {}
         req = CheckRequest(
             sheet=sheet,
             stat=aff.stat,
             difficulty=aff.difficulty,
+            modifiers=mods,
             holdings=(holdings or {}).get(actor_id, []),
         )
         result = ruleset.resolve_check(req, rng)
-        out.resolved.append(ResolvedCheck(actor_id=actor_id, affordance=aff.id, result=result))
+        out.resolved.append(
+            ResolvedCheck(actor_id=actor_id, affordance=aff.id, result=result, modifiers=mods)
+        )
         if result.sheet is not None and result.sheet != sheet:
             current[actor_id] = out.sheets[actor_id] = result.sheet
     return out

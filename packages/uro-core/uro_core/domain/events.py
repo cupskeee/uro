@@ -745,6 +745,9 @@ class CheckResolvedPayload(BaseModel):
     # D-112: the part of the check the ruleset says a player may see (the acting character's own
     # dice and band); None when it declares none. Sent to players only for their own PC's checks.
     player_view: dict[str, Any] | None = None
+    # D-130: what the game handed the ruleset for this check (a need, a mood: the game's own
+    # words). Present only when it handed something, so an older log's checks read unchanged.
+    modifiers: dict[str, Any] | None = None
 
 
 def gear_item(entry: str | dict[str, Any]) -> tuple[str, dict[str, Any], str]:
@@ -763,18 +766,23 @@ def check_resolved(
     trace: str = "",
     player_view: dict[str, Any] | None = None,
     caused_by: CausedBy | None = None,
+    modifiers: dict[str, Any] | None = None,
 ) -> DomainEvent:
+    payload = CheckResolvedPayload(
+        actor_id=actor_id,
+        affordance=affordance,
+        outcome=outcome,
+        trace=trace,
+        player_view=player_view,
+        modifiers=modifiers or None,
+    ).model_dump()
+    if payload["modifiers"] is None:  # the key exists only on a check that was handed some
+        del payload["modifiers"]
     return DomainEvent(
         event_type="CheckResolved",
         entity_refs=[actor_id],
         caused_by=_default_cause(caused_by),
-        payload=CheckResolvedPayload(
-            actor_id=actor_id,
-            affordance=affordance,
-            outcome=outcome,
-            trace=trace,
-            player_view=player_view,
-        ).model_dump(),
+        payload=payload,
     )
 
 

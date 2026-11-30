@@ -69,6 +69,7 @@ from uro_core.pipeline.extraction import (
 from uro_core.pipeline.mechanics import (
     MechanicsResult,
     ResolvedCheck,
+    check_modifiers,
     encounter_trigger,
     resolve_mechanics,
 )
@@ -583,11 +584,14 @@ class Engine:
         *,
         plan: BeatPlan | None = None,
         action: TurnChoice | None = None,
+        modifiers: dict[str, Any] | None = None,
     ) -> BeatResult:
         """Resolve one beat and commit it (narration + extracted state, or a resolved fight). Pass
         `plan` to drive the mechanics gate deterministically without the LLM planner (B9). In a
-        fight played turn by turn, the acting character's beat is its `action` (D-112)."""
-        ctx = await self._context(campaign, participant_id, intent_text, plan, action)
+        fight played turn by turn, the acting character's beat is its `action` (D-112).
+        `modifiers` is what the game says bears on the acting character's free-roam checks this
+        beat (D-130): the ruleset reads it, the engine does not. A trusted input, like `plan`."""
+        ctx = await self._context(campaign, participant_id, intent_text, plan, action, modifiers)
         messages, encounter_events = await self._prepare_narration(campaign, ctx, intent_text)
         role = self._narration_role(ctx, encounter_events)
         stream = self._router.stream(
@@ -610,6 +614,7 @@ class Engine:
         on_result: Callable[[BeatResult], None] | None = None,
         on_mechanics: Callable[[BeatMechanics], None] | None = None,
         action: TurnChoice | None = None,
+        modifiers: dict[str, Any] | None = None,
     ) -> AsyncIterator[str]:
         """Stream narration to the caller, then extract + commit once the stream ends.
 
@@ -629,7 +634,7 @@ class Engine:
         before the narration (D-100) — only when there is something: a check or a fight.
         `action` is the acting character's choice in a fight played turn by turn (D-112).
         """
-        ctx = await self._context(campaign, participant_id, intent_text, plan, action)
+        ctx = await self._context(campaign, participant_id, intent_text, plan, action, modifiers)
         messages, encounter_events = await self._prepare_narration(campaign, ctx, intent_text)
         if on_mechanics is not None and (ctx.checks or encounter_events is not None):
             on_mechanics(
@@ -756,6 +761,7 @@ class Engine:
         intent_text: str,
         plan: BeatPlan | None = None,
         action: TurnChoice | None = None,
+        modifiers: dict[str, Any] | None = None,
     ) -> _Context:
         """Context assembly [1] + (when a ruleset is bound) plan [2] + mechanics gate [3].
         The plan/gate run before any prose streams, so a re-ask replan is still free (docs/13).
@@ -813,7 +819,9 @@ class Engine:
             errors = validate_plan(plan, affordances, known)
             if errors:
                 raise PlannerError(f"supplied plan invalid: {'; '.join(errors)}")
-        gate = await self._mechanics(campaign, plan, recall, pc_actor_id)
+        gate = await self._mechanics(
+            campaign, plan, recall, pc_actor_id, check_modifiers(modifiers)
+        )
         return _Context(
             recall=recall,
             plan=plan,
@@ -1631,6 +1639,7 @@ class Engine:
                 trace=c.result.trace,
                 player_view=c.result.player_view,
                 caused_by=ruleset_cause,
+                modifiers=c.modifiers,
             )
             for c in ctx.checks
         ] + [
@@ -2037,7 +2046,12 @@ class Engine:
         raise PlannerError(f"planner failed after re-asks: {reason}")
 
     async def _mechanics(
-        self, campaign: Campaign, plan: BeatPlan, recall: RecallBundle, pc_actor_id: str
+        self,
+        campaign: Campaign,
+        plan: BeatPlan,
+        recall: RecallBundle,
+        pc_actor_id: str,
+        modifiers: dict[str, Any] | None = None,
     ) -> MechanicsResult:
         """Mechanics gate [3]: resolve the plan's free-roam checks via the ruleset. No LLM."""
         assert self._ruleset is not None
@@ -2068,7 +2082,9 @@ class Engine:
             logger.warning("ruleset-bound beat: PC %r has no sheet; checks skipped", pc_actor_id)
         held = {aid: await self._holdings(campaign.branch_id, aid) for aid in sheets}
         rng = await self._beat_rng(campaign)
-        gate = resolve_mechanics(self._ruleset, plan, sheets, pc_actor_id, rng, holdings=held)
+        gate = resolve_mechanics(
+            self._ruleset, plan, sheets, pc_actor_id, rng, holdings=held, modifiers=modifiers
+        )
         # Only the ACTING PC's sheet takes a check's consequences (strain, XP). An NPC's check rolls
         # and is reported (CheckResolved), but costs and advancement are a player character's, as
         # in a fight (D-63).
