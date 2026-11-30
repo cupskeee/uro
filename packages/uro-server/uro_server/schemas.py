@@ -310,6 +310,8 @@ class Backfill(Out):
     after_grade: str
     added: list[str]
     filled: list[str]
+    # the author's own places, groups and people the machine named: id to name (D-129)
+    names: dict[str, str] = Field(default_factory=dict)
     seeds: list[ThreadSeed]  # conflict seeds
     places: list[PlaceSeed]
     factions: list[FactionSeed]

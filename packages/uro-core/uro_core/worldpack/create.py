@@ -15,7 +15,7 @@ from uro_core.rulesets import registry
 from uro_core.rulesets.base import CharSpec, CharSpecError, build_character, threat_problem
 from uro_core.rulesets.rng import Rng
 from uro_core.timeline.models import World
-from uro_core.worldpack.backfill import backfill_gaps
+from uro_core.worldpack.backfill import backfill_gaps, unnamed
 from uro_core.worldpack.importer import pack_to_events
 from uro_core.worldpack.models import WorldManifest, WorldPack
 from uro_core.worldpack.sufficiency import check_sufficiency
@@ -80,11 +80,21 @@ async def import_pack(
     # Backfill can fill every dimension, places and people included (D-108), so an insufficient
     # pack gets the attempt too; it's refused below if the gaps remain.
     # A pack that suggests no characters gets them too (D-113), even when it is runnable.
-    if backfill_router is not None and (report.grade != "runnable" or not pack.characters):
+    # Seeds with an empty name are named by it as well (D-129).
+    if backfill_router is not None and (
+        report.grade != "runnable" or not pack.characters or unnamed(pack)
+    ):
         pack, added = await backfill_gaps(
             pack, backfill_router, report=report, play_creates_actors=makes_people
         )
         report = check_sufficiency(pack, play_creates_actors=makes_people)
+    nameless = unnamed(pack)
+    if nameless:  # a place or person called "" can be neither told of nor recalled (D-129)
+        shown = ", ".join(nameless[:8]) + (f" and {len(nameless) - 8} more" if nameless[8:] else "")
+        raise PackError(
+            f"{len(nameless)} seeded thing(s) have no name ({shown}): name them, or import with "
+            "backfill to have them named"
+        )
     if report.grade == "insufficient":
         raise PackError(f"pack is INSUFFICIENT to run: {'; '.join(report.gaps)}")
     world = await store.create_world(

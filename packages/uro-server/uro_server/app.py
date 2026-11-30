@@ -572,12 +572,16 @@ def engine_deps(
     probe: Callable[[WorldManifest, int], Awaitable[ProbeReport]] | None = None
     if router is not None:
 
-        async def backfill(pack: WorldPack) -> tuple[WorldPack, list[str]]:
+        async def backfill(
+            pack: WorldPack, only: frozenset[str] | None = None
+        ) -> tuple[WorldPack, list[str]]:
             from uro_core.worldpack.backfill import backfill_gaps
 
             # graded as /worlds/validate grades it (generate_population, D-81)
             makes_people = (await store.get_extraction_policy()).extract_actors
-            return await backfill_gaps(pack, engine.router, play_creates_actors=makes_people)
+            return await backfill_gaps(
+                pack, engine.router, play_creates_actors=makes_people, only=only
+            )
 
         async def probe(manifest: WorldManifest, tries: int) -> ProbeReport:
             from uro_core.engines.probe import run_probes
@@ -1742,10 +1746,21 @@ def create_app(
         `/worlds/validate` this is pack-UPLOAD-shaped, not `/worlds/{w}/`: backfill needs the pack's
         manifest/lore (sufficiency gaps), which a stored world doesn't persist. Committing the
         seeds is `POST /worlds/create?backfill=true` (or `uro world create --backfill`). Every gap
-        has a filler (D-108): one live call per gap."""
+        has a filler (D-108): one live call per gap. Seeds with an empty name are named first and
+        come back in `names` (id to name, D-129). `?only=names` (or any comma-separated steps of
+        names, geography, power, population, conflict, tone, history, characters) runs just
+        those."""
         _require_operator(request)
         if deps.backfill is None:
             raise HTTPException(status_code=501, detail="backfill not enabled (no provider wired)")
+        from uro_core.worldpack.backfill import STEPS
+
+        asked = request.query_params.get("only")
+        only: frozenset[str] | None = None
+        if asked is not None:
+            only = frozenset(part.strip() for part in asked.split(",") if part.strip())
+            if not only or not only <= set(STEPS):
+                raise HTTPException(status_code=400, detail=f"only: any of {', '.join(STEPS)}")
         from uro_core.errors import PackError, ProviderError
         from uro_core.worldpack.parse import parse_pack
         from uro_core.worldpack.sufficiency import check_sufficiency
@@ -1763,10 +1778,24 @@ def create_app(
             )
             before = check_sufficiency(parsed, play_creates_actors=makes_people)
             try:
-                augmented, added = await deps.backfill(parsed)
+                # the filter rides only to a backfill that takes one (an embedder's may not)
+                augmented, added = await (
+                    deps.backfill(parsed) if only is None else deps.backfill(parsed, only)  # type: ignore[call-arg]
+                )
+            except TypeError as exc:
+                raise HTTPException(
+                    status_code=501, detail="this backfill takes no `only`"
+                ) from exc
             except ProviderError as exc:  # a live-model failure is upstream, not bad input → 502
                 raise HTTPException(status_code=502, detail=f"provider error: {exc}") from exc
             after = check_sufficiency(augmented, play_creates_actors=makes_people)
+
+            def _names(of: WorldPack) -> list[tuple[str, str]]:
+                seeds = [(s.id, s.name) for s in of.places]
+                seeds += [(s.id, s.name) for s in of.factions]
+                return [*seeds, *((s.id, s.name) for s in of.actors)]
+
+            nameless = {ref for ref, name in _names(parsed) if not name.strip()}
 
             def made(items: list[Any]) -> list[dict[str, Any]]:
                 return [i.model_dump() for i in items if i.provenance == "ai_backfill"]
@@ -1777,6 +1806,10 @@ def create_app(
                 "after_grade": after.grade,
                 "added": added,
                 "filled": augmented.manifest.backfilled,  # the dimensions filled (D-108)
+                # what the machine named of the author's own things: id to name (D-129)
+                "names": {
+                    ref: name for ref, name in _names(augmented) if ref in nameless and name.strip()
+                },
                 "seeds": made(augmented.threads),  # conflict seeds (the pre-D-108 field)
                 "places": made(augmented.places),
                 "factions": made(augmented.factions),

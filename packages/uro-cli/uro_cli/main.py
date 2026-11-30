@@ -520,16 +520,24 @@ def world_backfill(
     path: str,
     provider: str = typer.Option("openai", help="stub | local | openai | anthropic"),
     model: str = typer.Option(None, help="model id for the worldsmith role"),
+    only: str = typer.Option(
+        None, "--only", help="comma-separated steps to run, e.g. `names` (default: every gap)"
+    ),
 ) -> None:
-    """Offer to fill a thin pack's gaps with AI-generated, provenance-tagged seeds (docs/09).
+    """Offer to fill a thin pack's gaps with AI-generated, provenance-tagged seeds (docs/09), and
+    to name any place, group or person seeded with an empty name (D-129).
     Opt-in; prints what WOULD be added (does not rewrite the pack)."""
 
     async def _run() -> None:
         from uro_core.errors import PackError
-        from uro_core.worldpack.backfill import backfill_gaps
+        from uro_core.worldpack.backfill import STEPS, backfill_gaps, unnamed
         from uro_core.worldpack.parse import parse_pack
         from uro_core.worldpack.sufficiency import check_sufficiency
 
+        steps = None if only is None else frozenset(p.strip() for p in only.split(",") if p.strip())
+        if steps is not None and (not steps or not steps <= set(STEPS)):
+            typer.echo(f"error: --only takes any of {', '.join(STEPS)}", err=True)
+            raise typer.Exit(1)
         try:
             pack = parse_pack(path)
         except PackError as exc:
@@ -539,12 +547,12 @@ def world_backfill(
         # policy, when the database answers (D-108 review)
         makes_people = await _play_creates_actors()
         before = check_sufficiency(pack, play_creates_actors=makes_people)
-        if before.grade == "runnable" and pack.characters:
+        if before.grade == "runnable" and pack.characters and not unnamed(pack):
             typer.echo("pack is already runnable — nothing to backfill")
             return
         async with _metered(build_router(provider, model)) as router:
             augmented, added = await backfill_gaps(
-                pack, router, report=before, play_creates_actors=makes_people
+                pack, router, report=before, play_creates_actors=makes_people, only=steps
             )
         after = check_sufficiency(augmented, play_creates_actors=makes_people)
         typer.echo(f"backfill: {before.grade} → {after.grade}")

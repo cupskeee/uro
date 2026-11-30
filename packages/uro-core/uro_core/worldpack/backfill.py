@@ -19,6 +19,12 @@ a reply that can't be used fills nothing and the gap stays reported. What it mak
 - history: facts about the past, as claims that reach play (`ClaimSeed`, origin ai_backfill),
   and their overview in lore (`lore/ai_backfill/history.md`, which the grade reads).
 
+Before any of that, **names** (D-129): a place, group or person seeded with an EMPTY name is
+named, in one call for all of them, so a world whose shape was made by code (ids and facts, no
+names) gets names that sound as if they belong together. Nothing else about such a seed changes
+and it keeps its provenance: the thing is its author's, only the name is the machine's, and
+`manifest.backfilled` says `names`.
+
 `manifest.backfilled` lists every dimension filled, so the record survives where nothing else
 carries a tag (tone). Names are invented only where the gap is the absence of named things (places,
 people, a faction); elsewhere the model grounds its output in what exists. English (D-101).
@@ -97,6 +103,14 @@ _PROMPTS = {
         "(name existing places, groups and people); invent no other proper nouns. "
         'JSON: {"past": ["…", "…", "…", "…"]}'
     ),
+    "names": (
+        "Some places, groups and people in this world have NO NAME yet. Give each one a name. "
+        "Names of things that belong together (places in one land, the people and places of one "
+        "group or one people) should sound as if they come from the same language; things that "
+        "do not belong together should sound different. A name is a proper name of one to four "
+        "words, with no description in it. Use every id below exactly once and no other id. "
+        'JSON: {"names": [{"id": "…", "name": "…"}]}\n\nUNNAMED:\n{unnamed}'
+    ),
     "characters": (
         "The world suggests no characters for a player to begin as. Invent THREE, different from "
         "one another and from the people who exist, who fit this world and could start a story "
@@ -108,6 +122,18 @@ _PROMPTS = {
 }
 
 _ORDER = ("geography", "power", "population", "conflict", "tone", "history")
+NAMES = "names"  # not a rubric dimension: seeds given an empty name are named first (D-129)
+CHARACTERS = "characters"
+STEPS = (NAMES, *_ORDER, CHARACTERS)  # everything backfill can be asked for, in the order it runs
+_NAME_MAX = 60
+
+
+def unnamed(pack: WorldPack) -> list[str]:
+    """The ids of the places, groups and people seeded with no name (D-129)."""
+    named = [(s.id, s.name) for s in pack.places]
+    named += [(s.id, s.name) for s in pack.factions]
+    named += [(s.id, s.name) for s in pack.actors]
+    return [ref for ref, name in named if not name.strip()]
 
 
 async def backfill_gaps(
@@ -116,15 +142,28 @@ async def backfill_gaps(
     *,
     report: SufficiencyReport | None = None,
     play_creates_actors: bool = True,
+    only: frozenset[str] | None = None,
 ) -> tuple[WorldPack, list[str]]:
     """Fill a pack's sufficiency gaps with tagged, AI-generated seeds (D-108). Returns the
     augmented pack + a human-readable line per thing added. The gaps are the report's (or the
-    pack's own grade); a dimension the pack already covers is never touched."""
+    pack's own grade); a dimension the pack already covers is never touched. Seeds with an empty
+    name are named first (D-129). `only` limits the pass to those steps of `STEPS` (a caller that
+    wants names and nothing else pays for one call)."""
+    wanted = frozenset(STEPS) if only is None else only
+    added: list[str] = []
+    if NAMES in wanted and unnamed(pack):
+        pack, lines = await _name_the_unnamed(pack, router)
+        if lines:
+            added.extend(lines)
+            manifest = pack.manifest.model_copy(
+                update={"backfilled": [*pack.manifest.backfilled, NAMES]}
+            )
+            pack = pack.model_copy(update={"manifest": manifest})
+        report = None  # graded again below: names change nothing the rubric reads, but be exact
     report = report or check_sufficiency(pack, play_creates_actors=play_creates_actors)
     gaps = {d.name for d in report.dimensions if not d.ok}
-    added: list[str] = []
     for dim in _ORDER:
-        if dim not in gaps:
+        if dim not in gaps or dim not in wanted:
             continue
         pack, lines = await _FILLERS[dim](pack, router)
         if lines:
@@ -133,7 +172,7 @@ async def backfill_gaps(
                 update={"backfilled": [*pack.manifest.backfilled, dim]}
             )
             pack = pack.model_copy(update={"manifest": manifest})
-    if not pack.characters:  # not a sufficiency gap, but a world may suggest some (D-113)
+    if not pack.characters and CHARACTERS in wanted:  # not a gap, but a world may suggest some
         pack, lines = await _characters(pack, router)
         if lines:
             added.extend(lines)
@@ -142,6 +181,64 @@ async def backfill_gaps(
             )
             pack = pack.model_copy(update={"manifest": manifest})
     return pack, added
+
+
+async def _name_the_unnamed(pack: WorldPack, router: ProviderRouter) -> tuple[WorldPack, list[str]]:
+    """Name every place, group and person seeded with an empty name, in one call (D-129). Drop-
+    only: a name is kept when it is for an id that was asked about, is one to `_NAME_MAX`
+    characters of text, and is not already borne by another thing of the same sort. An id the
+    reply leaves out, or names badly, stays unnamed and is reported by `unnamed`."""
+    place_name = {p.id: p.name for p in pack.places}
+    group_name = {f.id: f.name for f in pack.factions}
+
+    def of(ref: str | None, names: dict[str, str]) -> str:
+        return (names.get(ref or "") or ref or "") if ref else ""
+
+    asked: dict[str, str] = {}  # id -> its sort, for the lines and the per-sort uniqueness
+    lines: list[str] = []
+    for p in pack.places:
+        if not p.name.strip():
+            asked[p.id] = "place"
+            inside = f", inside {of(p.parent, place_name)}" if p.parent else ""
+            lines.append(f"- {p.id}: a place ({p.kind}{inside}). {p.description}".rstrip())
+    for f in pack.factions:
+        if not f.name.strip():
+            asked[f.id] = "group"
+            foes = ", ".join(of(x, group_name) for x in f.at_war_with)
+            war = f", at war with {foes}" if foes else ""
+            lines.append(f"- {f.id}: a group ({f.kind}{war}). {f.description}".rstrip())
+    for a in pack.actors:
+        if not a.name.strip():
+            asked[a.id] = "person"
+            where = f", found at {of(a.location, place_name)}" if a.location else ""
+            whose = f", of {of(a.faction, group_name)}" if a.faction else ""
+            lines.append(f"- {a.id}: a person ({a.role or 'no role'}{where}{whose}).")
+    data = await _ask(router, NAMES, pack, unnamed="\n".join(lines))
+    taken: dict[str, set[str]] = {
+        "place": {p.name.strip().lower() for p in pack.places if p.name.strip()},
+        "group": {f.name.strip().lower() for f in pack.factions if f.name.strip()},
+        "person": {a.name.strip().lower() for a in pack.actors if a.name.strip()},
+    }
+    given: dict[str, str] = {}
+    for row in _list(data, "names"):
+        ref, name = _text(row, "id"), " ".join(_text(row, "name").split())
+        sort = asked.get(ref)
+        if sort is None or ref in given or not name or len(name) > _NAME_MAX:
+            continue
+        if name.lower() in taken[sort]:
+            continue
+        taken[sort].add(name.lower())
+        given[ref] = name
+    if not given:
+        return pack, []
+    update = {
+        "places": [p.model_copy(update={"name": given.get(p.id, p.name)}) for p in pack.places],
+        "factions": [f.model_copy(update={"name": given.get(f.id, f.name)}) for f in pack.factions],
+        "actors": [a.model_copy(update={"name": given.get(a.id, a.name)}) for a in pack.actors],
+    }
+    return pack.model_copy(update=update), [
+        f"name ({asked[ref]} {ref}): {name}" for ref, name in given.items()
+    ]
 
 
 async def _characters(pack: WorldPack, router: ProviderRouter) -> tuple[WorldPack, list[str]]:
@@ -359,11 +456,15 @@ def _world_brief(pack: WorldPack) -> str:
         f"WORLD: {m.name}",
         f"TONE: {', '.join(m.tone) or '(none yet)'}",
         f"DESCRIPTION: {m.description or '(none)'}",
-        "PLACES: " + ("; ".join(f"{p.name} ({p.kind})" for p in pack.places) or "(none yet)"),
+        "PLACES: "
+        + ("; ".join(f"{p.name or p.id} ({p.kind})" for p in pack.places) or "(none yet)"),
         "GROUPS: "
-        + ("; ".join(f"{f.name}: {f.description}" for f in pack.factions) or "(none yet)"),
+        + ("; ".join(f"{f.name or f.id}: {f.description}" for f in pack.factions) or "(none yet)"),
         "PEOPLE: "
-        + ("; ".join(f"{a.name} ({a.role or 'no role'})" for a in pack.actors) or "(none yet)"),
+        + (
+            "; ".join(f"{a.name or a.id} ({a.role or 'no role'})" for a in pack.actors)
+            or "(none yet)"
+        ),
         "CONFLICTS: " + ("; ".join(t.stakes for t in pack.threads) or "(none yet)"),
     ]
     if lore:

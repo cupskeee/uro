@@ -9,6 +9,17 @@ capability map is [`docs/16-honesty-ledger.md`](docs/16-honesty-ledger.md).
 
 ## [Unreleased]
 
+### Added
+- **A seed with no name is named by the model (D-129).** A place, faction or actor seeded with
+  an empty `name` is named by backfill, in one call for all of them, before any gap is filled;
+  the seed keeps everything else and its provenance. `POST /worlds/backfill` returns `names` (id
+  to name) and takes `?only=` (for example `only=names`); `uro world backfill` takes `--only`;
+  `backfill_gaps` takes `only=`.
+
+### Changed
+- **Breaking:** importing a pack that still has a seed with an empty name is refused, naming the
+  ids. Before, it imported and the thing was called "".
+
 ## [0.25.0] - 2026-11-30
 
 No migration.
