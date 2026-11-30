@@ -25,6 +25,9 @@ from uro_core.pipeline.recall import RecallBundle
 from uro_core.providers.base import Message
 from uro_core.rulesets.base import Affordance
 
+_SCENE_CHARS = 1500  # of the last narration the planner is shown (D-127)
+_FOE_CHARS = 80  # of the words naming a foe the story showed
+
 IntentClass = Literal["dialogue", "action", "movement", "examine", "meta"]
 Mode = Literal["freeroam", "encounter", "downtime"]
 
@@ -34,6 +37,10 @@ class PlanMechanic(BaseModel):
     actor: str = ""  # actor id performing the check; "" → the player character
     target: str = ""
     context: str = ""
+    # D-127: who an attack is on when the story shows them and nobody ON STAGE is them (a guard
+    # the narrator never named): a few words as the story has it, and how dangerous they look.
+    foe: str = ""
+    foe_threat: str = ""
 
 
 class ModeTransition(BaseModel):
@@ -63,6 +70,7 @@ def build_planner_messages(
     intent_text: str,
     *,
     env: PromptEnv | None = None,
+    threat_words: tuple[str, ...] | list[str] | None = None,
 ) -> list[Message]:
     aff_lines = "\n".join(
         f"- {a.id} (stat {a.stat}, triggers {a.trigger_categories}"
@@ -73,19 +81,29 @@ def build_planner_messages(
         "\n".join(f"- {a.name} [{a.actor_id}] ({a.role})" for a in recall.actors)
         or "(no named NPCs on stage)"
     )
+    # D-127: what was last told, so the planner knows who is in the scene beyond the named: the
+    # story's unnamed people (a watchman, a hooded figure) are there to be spoken to or struck.
+    last = recall.recent_beats[-1].narration.strip() if recall.recent_beats else ""
+    scene = f"THE STORY JUST NOW:\n{last[-_SCENE_CHARS:]}\n\n" if last else ""
+    scale = ", ".join(threat_words or ())
     user = (
         f"YOU (the player character) ARE actor {pc_actor_id or '(unknown)'}.\n\n"
         f"AFFORDANCES:\n{aff_lines}\n\nON STAGE:\n{present}\n\n"
+        f"{scene}"
         f"PLAYER INTENT: {intent_text}\n\n"
         # Two rules the live run showed a small planner needs spelled out: pick the encounter
         # affordance when the intent is violent, and use the bracketed ids for actor/target.
         "RULES: If the intent attacks, fights, or takes something by force from someone ON STAGE, "
         "you MUST include a mechanic whose affordance is the one marked STARTS AN ENCOUNTER, with "
         "`target` set to that actor. For `actor`/`target`, use the exact bracketed id from "
-        "ON STAGE (e.g. a:cass) — never a bare name.\n\n"
+        "ON STAGE (e.g. a:cass) — never a bare name. If the one attacked is in the story but is "
+        "NOT listed ON STAGE (someone unnamed: a guard, a hooded figure), leave `target` empty and "
+        'set `foe` to a few words naming them as the story does ("the hooded cultist")'
+        + (f", and `foe_threat` to how dangerous they look, one of: {scale}" if scale else "")
+        + ". Someone the story shows is there to be fought: never plan as if they were absent.\n\n"
         'Return JSON: {"intent_class": "dialogue|action|movement|examine|meta", '
         '"targets": [ids], "triggers": [categories], '
-        '"mechanics": [{"affordance","actor","target","context"}], '
+        '"mechanics": [{"affordance","actor","target","context","foe","foe_threat"}], '
         '"mode_transition": null or {"to":"encounter","cause":""}, '
         '"narration_directives": "one line of pacing", "suggestions": ["..."]}'
     )
@@ -113,7 +131,8 @@ def _coerce_plan(data: dict[str, Any]) -> dict[str, Any]:
         d["mode_transition"] = None
     mech = d.get("mechanics")
     d["mechanics"] = [
-        m
+        # a foe is a few plain words or nothing (a null or a list is nothing)
+        {**m, **{k: m[k] if isinstance(m.get(k), str) else "" for k in ("foe", "foe_threat")}}
         for m in (mech if isinstance(mech, list) else [])
         if isinstance(m, dict) and isinstance(m.get("affordance"), str) and m["affordance"]
     ]

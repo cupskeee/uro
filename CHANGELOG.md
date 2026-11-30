@@ -13,6 +13,14 @@ No migration.
 
 ### Added
 
+- **An attack on someone the story showed makes that foe (D-127).** The planner is shown the
+  last narration and may name a `foe` (and `foe_threat`) on a mechanic when the one attacked is
+  not on stage; the engine then makes that actor (`provenance: emergent`) and opens the fight,
+  unless the extraction policy bars play from making people. Before, such an attack fell back
+  to narration.
+- **Suggestions are written after the narration and kept with the turn (D-128).** The extractor
+  offers them in its existing call; they replace the planner's when there are any.
+  `BeatResolved.suggestions` (and so each chronicle beat's) carries what was offered.
 - **Lent until ended, and a use that costs nothing (D-126).** In `uro-composable`, a `lend` may
   last `until_ended`: its holder ends it with `{do: "end", lent}` or, in a fight, the legal
   action `end:<lent id>`. `kept: true` on a ware or on a thing a player makes means a use spends

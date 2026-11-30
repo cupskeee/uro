@@ -174,6 +174,30 @@ class Extraction(BaseModel):
     develops: list[str] = Field(default_factory=list)
     # the bound ruleset's cues the narration showed happening to the acting character (D-122)
     cues: list[ProposedCue] = Field(default_factory=list)
+    # what the player character might do next, given what was just told (D-128)
+    suggestions: list[str] = Field(default_factory=list)
+
+
+_MAX_SUGGESTIONS = 4
+_SUGGESTION_TEXT = 120
+
+
+def offered_suggestions(extraction: Extraction) -> list[str]:
+    """The next moves a beat offers (D-128), from what the extractor proposed after reading the
+    narration: short lines, each once, no more than a few. Drop-only."""
+    out: list[str] = []
+    for raw in extraction.suggestions:
+        text = " ".join(raw.split()) if isinstance(raw, str) else ""
+        if (
+            not text
+            or len(text) > _SUGGESTION_TEXT
+            or text.casefold() in {s.casefold() for s in out}
+        ):
+            continue
+        out.append(text)
+        if len(out) == _MAX_SUGGESTIONS:
+            break
+    return out
 
 
 _MAX_CUES = 8  # a beat is a few sentences: more than this is a model listing, not noticing
@@ -508,7 +532,10 @@ def build_extractor_messages(
             if cues
             else ""
         )
-        + "}\n\n"
+        + ', "suggestions": [two to four short things the PLAYER CHARACTER might do next, each a '
+        "few words starting with a verb, that fit where this narration LEAVES them: nothing "
+        "already done, nothing the narration just made impossible, nothing they no longer have]"
+        "}\n\n"
         "LAST CHECK before you answer: delete every claim that only describes THIS moment — what "
         "someone does, sees, hears or feels right now (a gesture, a sound, light, weather, a "
         "smell, a mood, a comparison). Keep a claim if it would still be true and worth knowing a "
@@ -561,6 +588,9 @@ def parse_extraction(raw: str) -> Extraction | None:
                 resolves=_salvage_ids(data, "resolves"),
                 develops=_salvage_ids(data, "develops"),
                 cues=_salvage(data, "cues", ProposedCue),
+                suggestions=[s for s in (data.get("suggestions") or []) if isinstance(s, str)][:8]
+                if isinstance(data.get("suggestions"), list)
+                else [],
             )
     return None
 

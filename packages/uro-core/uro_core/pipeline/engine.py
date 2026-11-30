@@ -23,6 +23,7 @@ from uro_core.domain.events import (
     NoticedCue,
     ThreadState,
     WorldTime,
+    actor_created,
     beat_resolved,
     check_resolved,
     claim_recorded,
@@ -57,6 +58,7 @@ from uro_core.pipeline.extraction import (
     Extraction,
     build_extractor_messages,
     noticed_cues,
+    offered_suggestions,
     parse_extraction,
     run_gauntlet,
     touched_threads,
@@ -121,6 +123,7 @@ logger = logging.getLogger(__name__)
 # (Anthropic structured outputs). `parse_plan`/`parse_extraction` still validate every reply.
 _PLAN_SCHEMA = BeatPlan.model_json_schema()
 _EXTRACTION_SCHEMA = Extraction.model_json_schema()
+_FOE_CHARS = 80  # of the words naming a foe the story showed (D-127)
 _EXCERPT = 500  # chars of an unusable LLM response kept in the warning log, for diagnosis
 _MAX_CASCADE_HOPS = 3  # C6 (D-54): extra reaction hops a counter change may set off, per pass
 
@@ -315,6 +318,8 @@ class _Context(BaseModel):
 
     recall: RecallBundle
     plan: BeatPlan | None = None
+    # actor_id → name of a foe this beat made (D-127): not in the store until the beat commits
+    made_names: dict[str, str] = Field(default_factory=dict)
     mechanics_traces: list[str] = Field(default_factory=list)
     # actor_id → sheet after this beat's free-roam checks, for each actor a check changed (D-61):
     # committed with the beat, and the starting sheet of any encounter in the same beat
@@ -1011,6 +1016,7 @@ class Engine:
                 participant_id=await self._player_of(campaign, step.waiting_on),
             )
         names = {a.actor_id: a.name for a in await self._store.list_actors(campaign.branch_id)}
+        names |= ctx.made_names  # a foe this beat made isn't in the store until it commits
         traces = fight_lines(step.events, names)
         ctx.fight_outcomes = _fight_outcomes(step.events, ctx.pc_actor_id)
         if step.outcome is not None:
@@ -1658,14 +1664,15 @@ class Engine:
                     intent_text=intent_text,
                     narration=narration,
                     pc_actor_id=ctx.pc_actor_id,
+                    suggestions=ctx.suggestions,
                 ),
             ]
             extracted_n = 0
         else:
             # Free-roam: canonicalize prose through the extractor gauntlet. Bare mode records
             # only the transcript.
-            extracted, touched, cues = (
-                ([], [], [])
+            extracted, touched, cues, offered = (
+                ([], [], [], [])
                 if self._bare
                 else await self._extract(
                     campaign.branch_id,
@@ -1673,12 +1680,16 @@ class Engine:
                     narration,
                 )
             )
+            # D-128: what to do next is offered by the one who read the narration, when it offered
+            # any; the planner's guesses, made before the turn was told, are only the fallback.
+            ctx.suggestions = offered or ctx.suggestions
             events = [
                 beat_resolved(
                     beat_id=beat_id,
                     participant_id=participant_id,
                     intent_text=intent_text,
                     narration=narration,
+                    suggestions=ctx.suggestions,
                     threads=touched,
                     paced_thread=ctx.paced_thread.thread_id if ctx.paced_thread else "",
                     pc_actor_id=ctx.pc_actor_id,
@@ -1709,6 +1720,12 @@ class Engine:
         # extractor/Chronicler resolver) so "seize by force from Cass" actually forms the encounter.
         aggressor = await self._resolve_ref(branch, trigger.actor or pc_id)
         defender = await self._resolve_ref(branch, trigger.target)
+        # D-127: an attack on someone the story showed but nobody tracks (a guard the narrator
+        # never named) is still an attack on someone. The planner names them in a few words; one
+        # by that name who is alive is that foe, else the fight makes them.
+        made: tuple[str, str, str] | None = None  # (actor id, name, threat) of a foe made now
+        if not defender and aggressor:
+            defender, made = await self._foe(branch, trigger)
         # A real encounter needs two DISTINCT, KNOWN actors on OPPOSING sides. PC identity only
         # attributes consequences; it does not decide the split (so NPC-vs-NPC works too). An
         # unresolvable ref came back "" here → no fight forms (falls back to free-roam).
@@ -1741,6 +1758,18 @@ class Engine:
         setup: list[DomainEvent] = []
         combatants: list[Combatant] = []
         for actor_id, team in ((aggressor, "aggressor"), (defender, "defender")):
+            if made is not None and actor_id == made[0]:
+                # not in the store until this beat commits: created and sheeted in its setup
+                sheet = build_character(self._ruleset, CharSpec(threat=made[2]), Rng(0))
+                setup += [
+                    actor_created(
+                        actor_id=actor_id, name=made[1], provenance="emergent", threat=made[2]
+                    ),
+                    sheet_updated(actor_id=actor_id, sheet=sheet, ruleset_id=self._ruleset.id),
+                ]
+                ctx.made_names[actor_id] = made[1]
+                combatants.append(Combatant(actor_id=actor_id, team=team, sheet=sheet))
+                continue
             combatant = await self._combatant(branch, ctx, actor_id, team, setup)
             if combatant is None:
                 return None  # a ref that is not a known actor → not a real fight
@@ -1760,10 +1789,33 @@ class Engine:
         consequences = await self._combat_consequences(branch, outcome, combatants)
 
         names = {a.actor_id: a.name for a in await self._store.list_actors(branch)}
+        names |= ctx.made_names
         traces = fight_lines(enc_events, names)
         # no winner: a mutual knockout (uro_pool's simultaneous rounds)
         traces.append(outcome_line(outcome.winner_team, combatants, names))
         return [*setup, *enc_events, *consequences], traces
+
+    async def _foe(
+        self, branch: str, trigger: PlanMechanic
+    ) -> tuple[str, tuple[str, str, str] | None]:
+        """Who an attack with no resolvable target is on (D-127): the planner's few words for
+        someone the story showed. A living actor already known by those words is that foe;
+        otherwise one is made (`emergent`, like a person the extractor makes), unless the
+        instance bars play from making people. ("", None) when the plan names nobody."""
+        assert self._ruleset is not None
+        name = " ".join(trigger.foe.split())[:_FOE_CHARS].strip()
+        if not name:
+            return "", None
+        known = await self._store.find_actor_by_name(branch, name)
+        if known is not None and known.status != "dead":
+            return known.actor_id, None
+        if not (await self._store.get_extraction_policy()).extract_actors:
+            return "", None
+        scale = threat_scale(self._ruleset)
+        word = trigger.foe_threat.strip().lower()
+        threat = word if scale is not None and word in scale.words else ""
+        actor_id = f"a:{new_id()}"
+        return actor_id, (actor_id, name, threat)
 
     async def _combatant(
         self, branch: str, ctx: _Context, actor_id: str, team: str, setup: list[DomainEvent]
@@ -1914,7 +1966,15 @@ class Engine:
         affordances = self._ruleset.affordances()
         known_ids = {a.actor_id for a in recall.actors} | ({pc_actor_id} if pc_actor_id else set())
         _, env = await self._prompt_style(campaign.branch_id)
-        messages = build_planner_messages(affordances, recall, pc_actor_id, intent_text, env=env)
+        scale = threat_scale(self._ruleset)
+        messages = build_planner_messages(
+            affordances,
+            recall,
+            pc_actor_id,
+            intent_text,
+            env=env,
+            threat_words=scale.words if scale else (),
+        )
         reason = "no plan produced"
         for _ in range(3):  # 1 attempt + 2 re-asks (docs/13)
             raw = await self._router.complete(
@@ -2075,12 +2135,13 @@ class Engine:
 
     async def _extract(
         self, branch_id: str, recall: RecallBundle, narration: str
-    ) -> tuple[list[DomainEvent], list[str], list[NoticedCue]]:
+    ) -> tuple[list[DomainEvent], list[str], list[NoticedCue], list[str]]:
         """Extract state from prose through the gauntlet. Up to 2 re-asks on unparseable
         output (docs/13, mirroring the planner); exhausting them → narration-only beat (state
         integrity is never sacrificed to keep prose, and prose is never lost to keep state).
         Also returns the live threads the beat brought into play (D-95) and the bound ruleset's
-        cues the narration showed (D-122), both for its BeatResolved."""
+        cues the narration showed (D-122), both for its BeatResolved, and what the player might
+        do next given what was just told (D-128)."""
         _, env = await self._prompt_style(branch_id)
         # the bound ruleset's own threat scale (D-116); without a ruleset, the one this engine
         # was given (a campaign played without mechanics), else none
@@ -2106,7 +2167,7 @@ class Engine:
             except ProviderError as exc:
                 # A call failure is the adapter's to retry, not ours — bail to narration-only.
                 logger.warning("extractor call failed; committing narration-only beat: %s", exc)
-                return [], [], []
+                return [], [], [], []
             extraction = parse_extraction(raw)
             if extraction is not None:
                 policy = await self._store.get_extraction_policy()
@@ -2119,7 +2180,12 @@ class Engine:
                     threat_words=scale.words if scale else (),
                 )
                 touched = touched_threads(extraction, recall.active_threads, events)
-                return events, touched, noticed_cues(extraction, declared)
+                return (
+                    events,
+                    touched,
+                    noticed_cues(extraction, declared),
+                    offered_suggestions(extraction),
+                )
             messages = [
                 *messages,
                 Message(
@@ -2136,4 +2202,4 @@ class Engine:
             _EXCERPT,
             raw[:_EXCERPT],
         )
-        return [], [], []
+        return [], [], [], []

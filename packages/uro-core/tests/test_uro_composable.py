@@ -1612,3 +1612,116 @@ async def test_a_game_with_no_cues_is_asked_for_none_and_reports_none(
     _Noticing.asked = ""
     beat = await engine.run_beat(c, "p1", "I pick up the brass key", plan=BeatPlan())
     assert beat.cues == [] and "CUES" not in _Noticing.asked and '"cues"' not in _Noticing.asked
+
+
+# --- a foe the story showed, and suggestions written after the telling (D-127, D-128) ---
+
+
+async def test_an_attack_on_someone_the_story_showed_makes_that_foe_and_opens_the_fight(
+    store: PostgresEventStore,
+) -> None:
+    c = await _campaign(store, CLASSIC, spec=_HERO, encounters="turns")
+    game = await registry.resolve_for_campaign(store, c)
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Narrator()), ruleset=game)
+    # nobody named is on stage: the plan can only say who the story showed
+    strike = PlanMechanic(affordance="strike.str", foe="  the hooded  cultist ", foe_threat="weak")
+    attack = BeatPlan(triggers=["violence"], mechanics=[strike])
+    beat = await engine.run_beat(c, "p1", "I swing at the hooded cultist", plan=attack)
+    assert beat.mode == "encounter" and beat.encounter is not None
+    foe = await store.find_actor_by_name(c.branch_id, "the hooded cultist")
+    assert foe is not None and [(k.kind, k.name) for k in beat.created] == [
+        ("actor", "the hooded cultist")
+    ]
+    sheet = await store.get_sheet(c.branch_id, foe.actor_id)
+    assert sheet is not None and sheet["tracks"]["hp"]["max"] == 4  # the tier its threat picks
+    assert any(foe.actor_id in a.targets for a in beat.encounter.legal_actions)
+    # the same words again are the same foe, not another one
+    for _ in range(60):
+        wait = (await engine.run_beat(c, "p1", "hold", action=TurnChoice(kind="hold"))).encounter
+        if wait is None:
+            break
+    again = await engine.run_beat(c, "p1", "I strike the hooded cultist again", plan=attack)
+    assert again.created == []
+
+
+async def test_no_foe_is_made_where_play_may_not_make_people_or_the_plan_names_nobody(
+    store: PostgresEventStore,
+) -> None:
+    from uro_core.domain.extraction_policy import ExtractionPolicy
+
+    c = await _campaign(store, CLASSIC, spec=_HERO, encounters="turns")
+    game = await registry.resolve_for_campaign(store, c)
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Narrator()), ruleset=game)
+    nobody = BeatPlan(triggers=["violence"], mechanics=[PlanMechanic(affordance="strike.str")])
+    assert (await engine.run_beat(c, "p1", "I swing at the air", plan=nobody)).encounter is None
+    before = await store.get_extraction_policy()
+    await store.set_extraction_policy(ExtractionPolicy(extract_actors=False))
+    try:
+        named = BeatPlan(
+            triggers=["violence"],
+            mechanics=[PlanMechanic(affordance="strike.str", foe="a watchman")],
+        )
+        beat = await engine.run_beat(c, "p1", "I attack the watchman", plan=named)
+        assert beat.encounter is None and beat.created == []
+    finally:
+        await store.set_extraction_policy(before)
+
+
+def test_the_planner_is_shown_what_was_just_told_and_how_to_name_a_foe() -> None:
+    from uro_core.domain.events import BeatResolvedPayload
+    from uro_core.pipeline.plan import build_planner_messages, parse_plan
+    from uro_core.pipeline.recall import RecallBundle
+
+    told = BeatResolvedPayload(
+        beat_id="b", participant_id="p1", intent_text="I wait",
+        narration="A hooded figure steps out of the fog and bars the way.",
+    )  # fmt: skip
+    recall = RecallBundle(recent_beats=[told], actors=[], claims=[], beliefs=[])
+    game = _game(CLASSIC)
+    asked = build_planner_messages(
+        game.affordances(), recall, "a:hero", "I hit him", threat_words=("weak", "strong")
+    )[1].content
+    assert "THE STORY JUST NOW:\nA hooded figure steps out of the fog" in asked
+    assert "`foe`" in asked and "one of: weak, strong" in asked
+    # a model's null or list for a foe is nothing, not a lost plan
+    plan = parse_plan(
+        '{"mechanics": [{"affordance": "strike.str", "foe": null, "foe_threat": ["weak"]}]}'
+    )
+    assert plan is not None and (plan.mechanics[0].foe, plan.mechanics[0].foe_threat) == ("", "")
+
+
+class _Suggesting(_Narrator):
+    """An extractor that says what might be done next, with a repeat, a blank and a long one."""
+
+    async def complete(self, req: CompletionRequest) -> str:
+        if req.stage_tag != "extractor":
+            return await super().complete(req)
+        return json.dumps(
+            {
+                "actors": [],
+                "claims": [],
+                "suggestions": [
+                    "Ask the ferryman his price", "ask the ferryman his  price", "", 7,
+                    "x" * 200, "Wade across", "Turn back", "Wait for dusk", "Search the bank",
+                ],
+            }
+        )  # fmt: skip
+
+
+async def test_what_to_do_next_is_offered_after_the_telling_and_kept_with_the_turn(
+    store: PostgresEventStore,
+) -> None:
+    c = await _campaign(store, CLASSIC, spec=_HERO)
+    game = await registry.resolve_for_campaign(store, c)
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Suggesting()), ruleset=game)
+    guessed = BeatPlan(suggestions=["Make camp and wait for the tide"])
+    beat = await engine.run_beat(c, "p1", "I walk down to the river", plan=guessed)
+    offered = ["Ask the ferryman his price", "Wade across", "Turn back", "Wait for dusk"]
+    assert beat.suggestions == offered  # the reader of the narration, not the planner's guess
+    (saved,) = [b for b in await store.recent_beats(c.branch_id, 5) if b.beat_id == beat.beat_id]
+    assert saved.suggestions == offered
+    # an extractor that offers none leaves the planner's
+    quiet = Engine(store, ProviderRouter(bindings={}, default=_Narrator()), ruleset=game)
+    assert (await quiet.run_beat(c, "p1", "I look around", plan=guessed)).suggestions == [
+        "Make camp and wait for the tide"
+    ]
