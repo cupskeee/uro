@@ -2874,6 +2874,9 @@ def codex_add(
             if campaign is None:
                 typer.echo(f"no such campaign: {campaign_id}", err=True)
                 raise typer.Exit(1)
+            if key and "/" in key:
+                typer.echo("a key can't contain '/'", err=True)
+                raise typer.Exit(1)
             used = await store.participant_remember(
                 participant, campaign.world_id, text, key=key, pinned=pinned, entity_refs=ref or []
             )
@@ -2882,6 +2885,33 @@ def codex_add(
         typer.echo(
             f"codex: noted for {participant!r} (key {used!r}){' [pinned]' if pinned else ''}"
         )
+
+    _run_async(_run)
+
+
+@codex_app.command("remove")
+def codex_remove(
+    campaign_id: str,
+    key: str,
+    participant: str = typer.Option(PARTICIPANT, "--participant", help="whose codex"),
+) -> None:
+    """Remove one out-of-world note by its key (`uro codex list` shows the keys; D-134)."""
+
+    async def _run() -> None:
+        store = build_store()
+        await connect_store(store)
+        try:
+            campaign = await store.get_campaign(campaign_id)
+            if campaign is None:
+                typer.echo(f"no such campaign: {campaign_id}", err=True)
+                raise typer.Exit(1)
+            gone = await store.participant_forget(participant, campaign.world_id, key)
+        finally:
+            await store.close()
+        if not gone:
+            typer.echo(f"no note with key {key!r} for {participant!r}", err=True)
+            raise typer.Exit(1)
+        typer.echo(f"codex: removed {key!r} for {participant!r}")
 
     _run_async(_run)
 
@@ -2913,7 +2943,7 @@ def codex_list(
                 if n.pinned
                 else (f"  (on: {', '.join(n.entity_refs)})" if n.entity_refs else "")
             )
-            typer.echo(f"- {n.text}{tag}")
+            typer.echo(f"- [{n.key}] {n.text}{tag}")
 
     _run_async(_run)
 

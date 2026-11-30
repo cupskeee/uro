@@ -21,6 +21,7 @@ itself; `config_schema()` publishes what it accepts. The port never reads them.
 
 from __future__ import annotations
 
+import inspect
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -276,17 +277,23 @@ def creation_guidance(ruleset: Any, spec: CharSpec) -> dict[str, Any] | None:
     return dict(guidance) if guidance is not None else None
 
 
-def sheet_reads(ruleset: Any, sheet: Sheet | None) -> dict[str, Any] | None:
+def sheet_reads(
+    ruleset: Any, sheet: Sheet | None, holdings: list[Holding] | None = None
+) -> dict[str, Any] | None:
     """How a character's sheet reads to its own player (D-119), through the ruleset's optional
-    `sheet_reads(sheet)`: for the values a ruleset keeps one way and says another (a rating kept
-    as a step and read as "+3" or "3d6"), so no client works the reading out. The shape follows
+    `sheet_reads(sheet[, holdings])`: for the values a ruleset keeps one way and says another (a
+    rating kept as a step and read as "+3" or "3d6"), so no client works the reading out (given
+    the holdings, it may also say a value as it stands with what is in use, D-132). The shape
+    follows
     the sheet: `{<group>: {<member>: {"reads": str, ...}}}`. None for a ruleset without the hook,
     a character with no sheet, or a sheet it can't read."""
     fn = getattr(ruleset, "sheet_reads", None)
     if sheet is None or not callable(fn):
         return None
     try:
-        reads = fn(sheet)
+        # D-132: a ruleset that also reads what the character holds takes the holdings too
+        takes = len(inspect.signature(fn).parameters) > 1
+        reads = fn(sheet, holdings or []) if takes else fn(sheet)
     except (ValidationError, ValueError, TypeError, KeyError):
         return None
     return dict(reads) if reads else None

@@ -9,6 +9,10 @@ capability map is [`docs/16-honesty-ledger.md`](docs/16-honesty-ledger.md).
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-01
+
+No migration.
+
 ### Added
 - **A seed with no name is named by the model (D-129).** A place, faction or actor seeded with
   an empty `name` is named by backfill, in one call for all of them, before any gap is filled;
@@ -21,6 +25,24 @@ capability map is [`docs/16-honesty-ledger.md`](docs/16-honesty-ledger.md).
   `CheckRequest.modifiers`; a check that was handed some records them on its `CheckResolved`. On
   the play socket an `intent` may carry `modifiers` from an operator's connection only; anyone
   else's, or a malformed one, gets `intent_rejected` with a `reason`.
+
+- **A roll says where its step comes from (D-131).** In `uro-composable`, a check's
+  `player_view` carries `parts` when more than the rating made its step: the rating, then each
+  modifier that counted with its source (`rule`, `gear`, `worn`, `lent`, or `foe`) and `step`
+  (a place on the scale; the rating's part also says how the dice read it, `reads`). A roll in
+  a fight is now its own fighter's to see (`viewer`), so a round where all commit never shows
+  a player a foe's roll.
+- **A rating reads as it stands with what is in use (D-132).** `reads.ratings.<key>.with` on
+  `GET /campaigns/{c}/character` gives the rating's `step`, `word` and `reads` with standing
+  modifiers counted, and the `parts` that make the difference. `sheet_reads` may take the
+  character's holdings as a second argument.
+- **The beat that ends a fight offers suggestions (D-133).** It runs the extractor for them
+  alone; nothing else the extractor reads there is kept. One more extractor run on that beat
+  (with its usual re-asks when the answer does not parse). A character who leaves a fight that
+  goes on gets none: only the beat that decides the fight does.
+- **Removing a note (D-134).** `DELETE /campaigns/{c}/codex/{key}` and `uro codex remove`
+  (`uro codex list` now shows each note's key);
+  `participant_forget` on the participant-memory port.
 
 ### Changed
 - **Breaking:** importing a pack that still has a seed with an empty name is refused, naming the
@@ -1511,7 +1533,8 @@ milestones** below (P1–P10) are the pre-1.0 history folded into this release.
 - Initial design: re-scoped from a consumer *platform* to a headless *engine* (the engine/platform
   boundary). Decisions D-1…D-15 (see [`docs/decisions.md`](docs/decisions.md)).
 
-[Unreleased]: https://github.com/cupskeee/uro/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/cupskeee/uro/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/cupskeee/uro/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/cupskeee/uro/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/cupskeee/uro/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/cupskeee/uro/compare/v0.22.1...v0.23.0

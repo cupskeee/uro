@@ -494,6 +494,7 @@ async def own_character(
     reason = await store.character_frozen(campaign.branch_id, actor_id)
     ruleset = campaign.ruleset_id or (await store.world_ruleset(campaign.branch_id)).id
     bound = await resolve_for_campaign(store, campaign)
+    holdings = await store.holdings(campaign.branch_id, actor_id)
     return CharacterView(
         campaign_id=campaign.campaign_id,
         participant_id=participant_id,
@@ -501,11 +502,11 @@ async def own_character(
         name=actor.name if actor is not None else "",
         ruleset=ruleset or DEFAULT_RULESET_ID,
         sheet=sheet,
-        holdings=await store.holdings(campaign.branch_id, actor_id),
+        holdings=holdings,
         build_open=reason is None,
         frozen_reason=reason or "",
         choices=pending_choices(bound, sheet),
-        reads=sheet_reads(bound, sheet),
+        reads=sheet_reads(bound, sheet, [Holding(**h) for h in holdings]),
     )
 
 

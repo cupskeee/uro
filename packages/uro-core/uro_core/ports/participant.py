@@ -35,6 +35,11 @@ class ParticipantMemory(Protocol):
         branch-scoped and never copied by a fork."""
         ...
 
+    async def participant_forget(self, participant_id: str, world_ref: str, key: str) -> bool:
+        """Remove one of a participant's notes for a world by its key (D-134). True when there was
+        one. A note is the player's own and no event, so removing it rewrites no history."""
+        ...
+
     async def participant_notes(self, participant_id: str, world_ref: str) -> list[ParticipantNote]:
         """All of a participant's notes for a world (ordered by key), for recall filtering + the
         codex UI. Small by design (author-flagged, opt-in)."""

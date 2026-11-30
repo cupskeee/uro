@@ -1187,6 +1187,10 @@ class _FakeCodexStore:
         self.remembered = (participant_id, world_ref, text, key, pinned, entity_refs)
         return key or "hash:abc"
 
+    async def participant_forget(self, participant_id: str, world_ref: str, key: str) -> bool:
+        self.forgotten = (participant_id, world_ref, key)
+        return key == "k1"
+
 
 def test_end_campaign_operator_marks_and_returns_the_marker() -> None:
     resp = TestClient(create_app(_operator_deps(_FakeCodexStore()))).post(
@@ -1241,6 +1245,31 @@ def test_codex_add_and_list_own_notes() -> None:
     assert (
         got["notes"][0]["text"] == "the vault code is 4-7-1" and got["notes"][0]["pinned"] is True
     )
+
+
+def test_codex_remove_is_your_own_note_by_its_key() -> None:
+    store = _FakeCodexStore()
+    client = TestClient(create_app(_operator_deps(store)))
+    gone = client.delete("/campaigns/camp-1/codex/k1?token=tok-b")  # player-2's own
+    assert gone.status_code == 200 and gone.json() == {"participant": "player-2", "key": "k1"}
+    assert store.forgotten == ("player-2", "w:1", "k1")
+    assert client.delete("/campaigns/camp-1/codex/nope?token=tok-b").status_code == 404
+    # another's note is the operator's to remove, never another player's
+    assert (
+        client.delete("/campaigns/camp-1/codex/k1?participant=player-1&token=tok-b").status_code
+        == 403
+    )
+    theirs = client.delete("/campaigns/camp-1/codex/k1?participant=player-2&token=tok-a")
+    assert (
+        theirs.status_code == 200 and theirs.json()["participant"] == "player-2"
+    )  # tok-a: player-1
+    assert store.forgotten == ("player-2", "w:1", "k1")
+    # a key is a path segment here, so a note can't be added under one with a slash in it
+    slashed = client.post("/campaigns/camp-1/codex?token=tok-b", json={"text": "x", "key": "a/b"})
+    assert slashed.status_code == 400
+    assert client.delete("/campaigns/camp-1/codex/k1?token=nope").status_code == 401
+    missing = TestClient(create_app(_operator_deps(_FakeCodexStore(campaign_exists=False))))
+    assert missing.delete("/campaigns/nope/codex/k1?token=tok-a").status_code == 404
 
 
 def test_codex_403_reading_another_participants_notes_as_non_operator() -> None:
@@ -2794,7 +2823,7 @@ def test_openapi_describes_every_response() -> None:
                 untyped.append(f"{method.upper()} {path}")
     assert not untyped, untyped
     assert (
-        len([op for ops in spec["paths"].values() for op in ops]) == 75
+        len([op for ops in spec["paths"].values() for op in ops]) == 76
     )  # D-114: +2 (abandon, describe)
 
     # ...and every top-level response object is strict, so a hand-built one can't carry an

@@ -61,9 +61,13 @@ carry what the actor holds (`Holding`: item id, name, opaque data from a pack's 
 starting gear); a ruleset may ignore them. `Effect.player_view` does the same for an action in a fight (D-118):
 set on the effect of the action being resolved, it reaches the acting character's own player
 among the beat's checks; a ruleset that resolves a round at once names whose roll each is in
-`Effect.viewer` (D-119). `sheet_reads(sheet)` (optional, D-119) says how a sheet reads to its
+`Effect.viewer` (D-119). `sheet_reads(sheet[, holdings])` (optional, D-119) says how a sheet reads to its
 player where the ruleset keeps a value one way and says it another (a step read as "+3"); it
-reaches the player's own character read as `reads`. `CheckResult.player_view` is the part of a check a
+reaches the player's own character read as `reads`. A ruleset whose hook takes the holdings is
+given them (D-132): `uro-composable` then adds `with` to a rating a standing modifier changes
+(its `step`, `word` and `reads` as it stands, and the `parts` that make the difference), and
+its checks' `player_view` carries the same `parts` when more than the rating made the step
+(D-131: `{from: rating|rule|gear|worn|lent|foe, name?|tag?, step, band?}`; a `step` is a place on the scale, not what the dice add, and the rating's part also carries `reads`; a rule with no tag or key to name it has neither `name` nor `tag`). A fight's roll is its own fighter's to see (`Effect.viewer`). `CheckResult.player_view` is the part of a check a
 player may see, the ruleset's choice (the built-ins: the actor's own dice, modifier, total, the
 difficulty faced and the band); the engine sends it only for the acting player's own character.
 

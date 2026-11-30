@@ -68,7 +68,7 @@ GET  /campaigns/{c}                                                one campaign
 POST /campaigns/{c}/join         {participant, new_pc_name|adopt_actor_id|character, spec?, holdings?}   bind an additional PC, built from `spec` under the campaign's game (D-112)
 POST /campaigns/{c}/character/preview {spec?}                      the sheet a spec would make under the campaign's game, or `{ok: false, problems}` (D-112)
 POST /campaigns/{c}/character/proposal {description}               a build proposed from free text under the campaign's game (OPERATOR-only, D-112)
-GET  /campaigns/{c}/character    [?participant=]                   your own character: sheet, holdings, whether its build is open; an operator may name another (D-112); `reads`: how the sheet reads to its player, when the ruleset says (D-119)
+GET  /campaigns/{c}/character    [?participant=]                   your own character: sheet, holdings, whether its build is open; an operator may name another (D-112); `reads`: how the sheet reads to its player, when the ruleset says (D-119); for `uro-composable`, a rating that what is in use changes also has `with` (`step`, `word`, `reads`, `parts`; D-132)
 PATCH /campaigns/{c}/character   {spec?, name?, participant?}      rebuild and/or rename until the first beat after it was bound; then 409 with why (D-112)
 GET  /campaigns/{c}/encounter    [?participant=]                   the fight waiting on the caller's character (whose turn and whose player, legal actions), or `{encounter: null}` (D-112, D-114)
 POST /campaigns/{c}/encounter/abandon {participant?}               close a fight undecided: sheets as they stand, nobody wounded or looted; `{encounter_id}` or null (OPERATOR-only, D-114)
@@ -84,7 +84,8 @@ POST /campaigns/{c}/dry-run      {intent}                          preview a bea
 GET  /campaigns/{c}/consistency                                    narrator contradiction-survival proxy T2 (BE-5)
 POST /campaigns/{c}/end          {marker, outcome?}                end campaign, release PCs (OPERATOR-only, D-44) (BE-9)
 GET  /campaigns/{c}/codex         [?participant=]                  a participant's fork-surviving notes (self/admin, D-39) (BE-9)
-POST /campaigns/{c}/codex        {text, participant?, key?, pinned?, refs?}   add a note (self/admin, D-39) (BE-9)
+POST /campaigns/{c}/codex        {text, participant?, key?, pinned?, refs?}   add a note (self/admin, D-39) (BE-9); a `key` can't contain `/` (D-134)
+DELETE /campaigns/{c}/codex/{key} [?participant=]                  remove one note by its key (self/admin, D-39; 404 when there is none) (D-134)
 GET  /campaigns/{c}/tokens                                         runtime tokens, metadata only (self/admin, D-39)
 POST /campaigns/{c}/tokens/revoke {token} | {participant}           revoke one token, or all of a participant's (self/admin, D-39)
 GET  /usage                      [?stage=&world=&campaign=]       LLM-call telemetry by stage (OPERATOR-only, D-44) (BE-10, D-66)
@@ -266,7 +267,7 @@ In a fight, `legal_actions` may also list `use:<thing id>` and `end:<lent id>` f
 
 **Deliberately NOT emitted yet (a future GROW, not drift).** Since D-98 the beat's mode, check results and suggestions ride `beat_committed` (above). Since D-100 the check outcomes also arrive before the narration (`beat_checks`). Still not sent: a `scene_update` (the engine keeps no scene: `SceneEntered` is reserved, D-87), and a `beat_committed` `beat_id` (for deep-linking a committed beat). A fight turn's choice rides `intent` as its `action` (D-112), not a separate `encounter_action` frame; `pin_actor` waits on PC-anchored recall. Each is a deliberate transport extension, tracked for when its engine state exists.
 
-Beat results may carry `suggestions[]` — 2–4 next-action hints at no extra LLM call. Since D-128 they are written by the extractor after the narration when it offers any (so they fit where the telling leaves the character; not promised to map to an affordance), else the planner's (D-23); each chronicle beat carries the ones offered with it, so a reload has them. **Free-text intent is canonical**; suggestions are hints clients may ignore entirely (the CLI renders them dimmed), never a constrained choice list. Since D-98 they ride `beat_committed`, which every seat receives; they belong to the acting `participant_id` (`uro connect` offers them only under the player's own beats, `uro play` under every beat).
+Beat results may carry `suggestions[]` — 2–4 next-action hints at no extra LLM call, except on the beat that ends a fight, which runs the extractor for them alone (D-133: one more extractor run, with its usual re-asks; the turns inside a fight carry none, nor does the turn of a character who leaves a fight that goes on). Since D-128 they are written by the extractor after the narration when it offers any (so they fit where the telling leaves the character; not promised to map to an affordance), else the planner's (D-23); each chronicle beat carries the ones offered with it, so a reload has them. **Free-text intent is canonical**; suggestions are hints clients may ignore entirely (the CLI renders them dimmed), never a constrained choice list. Since D-98 they ride `beat_committed`, which every seat receives; they belong to the acting `participant_id` (`uro connect` offers them only under the player's own beats, `uro play` under every beat).
 
 ## Session model — multiplayer (round-robin, D-31)
 
