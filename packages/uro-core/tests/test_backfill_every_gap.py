@@ -186,3 +186,115 @@ async def test_backfilled_seeds_are_committed_with_their_tags(
     world = (await import_pack(store, authored)).world
     rows = (await store.query_across([world.main_branch_id], ["places"]))[world.main_branch_id]
     assert {r["provenance"] for r in rows["places"]} == {"author"}
+
+
+# --- D-129: a seed with an empty name is named, and nothing else about it changes ---
+
+_NAMELESS = {
+    "places.yaml": (
+        '- {id: r1, name: "", kind: region, description: "Mountain country held by p1."}\n'
+        '- {id: s1, name: "", kind: settlement, parent: r1, description: "A capital."}\n'
+        '- {id: s2, name: "Oldgate", kind: settlement, parent: r1}\n'
+    ),
+    "factions.yaml": '- {id: p1, name: "", kind: realm, description: "A power of the dwarves."}\n',
+    "actors.yaml": '- {id: a1, name: "", role: "warden", location: s1, faction: p1}\n',
+}
+
+
+def _nameless_pack(tmp_path: Path) -> Path:
+    pack = _bare_pack(tmp_path, "Unnamed")
+    (pack / "entities").mkdir()
+    for name, text in _NAMELESS.items():
+        (pack / "entities" / name).write_text(text)
+    return pack
+
+
+async def test_seeds_with_no_name_are_named_in_one_call_and_keep_everything_else(
+    tmp_path: Path,
+) -> None:
+    from uro_core.worldpack.backfill import unnamed
+
+    pack = parse_pack(_nameless_pack(tmp_path))
+    assert unnamed(pack) == ["r1", "s1", "p1", "a1"]
+    smith = _Worldsmith(
+        {
+            "NO NAME yet": {
+                "names": [
+                    {"id": "r1", "name": "  The Karhold   Peaks "},
+                    {"id": "s1", "name": "Oldgate"},  # borne by another place: dropped
+                    {"id": "p1", "name": "The Hold of Durgrim"},
+                    {"id": "a1", "name": "Bardin"},
+                    {"id": "a1", "name": "Second Try"},  # an id twice: the first stands
+                    {"id": "zz", "name": "Nobody Asked"},  # not asked about: dropped
+                    {"id": "s2", "name": "Renamed"},  # already named: not ours to rename
+                ]
+            }
+        }
+    )
+    named, added = await backfill_gaps(
+        pack, ProviderRouter(bindings={}, default=smith), only=frozenset({"names"})
+    )
+    assert smith.asked == ["NO NAME yet"]  # one call, and `only` kept every other filler out
+    assert [p.name for p in named.places] == ["The Karhold Peaks", "", "Oldgate"]
+    assert named.factions[0].name == "The Hold of Durgrim" and named.actors[0].name == "Bardin"
+    assert unnamed(named) == ["s1"]
+    assert named.manifest.backfilled == ["names"]
+    assert added == [
+        "name (place r1): The Karhold Peaks",
+        "name (group p1): The Hold of Durgrim",
+        "name (person a1): Bardin",
+    ]
+    # the thing is still its author's: only the name is the machine's
+    assert {p.provenance for p in named.places} == {"author"}
+    assert (named.places[1].parent, named.actors[0].location) == ("r1", "s1")
+
+
+async def test_the_model_is_shown_what_each_unnamed_thing_is(tmp_path: Path) -> None:
+    seen: list[str] = []
+
+    class _Looking(_Worldsmith):
+        async def complete(self, req: CompletionRequest) -> str:
+            seen.append(req.messages[0].content)
+            return await super().complete(req)
+
+    pack = parse_pack(_nameless_pack(tmp_path))
+    await backfill_gaps(
+        pack,
+        ProviderRouter(bindings={}, default=_Looking({"NO NAME yet": {"names": []}})),
+        only=frozenset({"names"}),
+    )
+    assert "- r1: a place (region). Mountain country held by p1." in seen[0]
+    assert "- s1: a place (settlement, inside r1). A capital." in seen[0]
+    assert "- a1: a person (warden, found at s1, of p1)." in seen[0]
+
+
+async def test_a_world_with_nameless_things_is_refused_unless_backfill_names_them(
+    store: PostgresEventStore, tmp_path: Path
+) -> None:
+    import pytest
+    from uro_core.errors import PackError
+
+    pack = parse_pack(_nameless_pack(tmp_path))
+    pack = pack.model_copy(
+        update={
+            "manifest": pack.manifest.model_copy(
+                update={"name": f"Unnamed {new_id()[:6]}", "tone": ["plain"]}
+            )
+        }
+    )
+    with pytest.raises(PackError, match="have no name"):
+        await import_pack(store, pack)
+    replies = dict(_REPLIES)
+    replies["NO NAME yet"] = {
+        "names": [
+            {"id": "r1", "name": "The Karhold Peaks"},
+            {"id": "s1", "name": "Durgrim"},
+            {"id": "p1", "name": "The Hold of Durgrim"},
+            {"id": "a1", "name": "Bardin"},
+        ]
+    }
+    router = ProviderRouter(bindings={}, default=_Worldsmith(replies))
+    result = await import_pack(store, pack, backfill_router=router)
+    places = await store.list_places(result.world.main_branch_id)
+    assert {p.name for p in places} >= {"The Karhold Peaks", "Durgrim", "Oldgate"}
+    assert "name (place s1): Durgrim" in result.backfilled

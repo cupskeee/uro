@@ -782,3 +782,13 @@ calls), no call error and no re-ask.
 | A character proposed from a description (D-112) | **live-validated once** | all three built-ins: a build that fits the words and passes the ruleset (a quick sharp smuggler: DEX 16, CHA 16, STR 8; a huge dockhand: might 4, wits 1). Found: nulls for the fields left out, now stripped. A name is suggested only when the description gives one. |
 | Backfill's suggested characters (D-113) | **live-validated once** | three Ashfall characters, each with a line grounded in the pack's own conflict and a valid build. One pack, one model. |
 | The extractor's danger word (D-112) | **found and fixed; the fix is test-proven, not re-seen live** | the model wrote `threat: "strong"` for "the hulking veteran in battered plate", but one beat after it had named him bare, and a word for a known person was dropped. Now `ActorThreatNoted` records the first word shown for a known, untagged, non-player actor. The re-run's narration introduced no such person. |
+
+## Post-PoC — names for a world made by code (2026-11-30, D-129)
+
+Backfill names a seed whose `name` is empty: one call for all of them, fenced drop-only, the seed
+otherwise untouched. Scripted tests cover the fence, the `only` filter, the preview's `names` and
+the import's refusal. **Live-validated once**, by a consumer game through the CLI connection kind
+(Sonnet): a world of about fifty generated regions, powers and settlements was named in one call
+of about ten seconds, and each people's names sounded alike. Not measured: how often a model
+leaves an id out (the import is refused when it does), or names on a small model.
+

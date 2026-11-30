@@ -124,6 +124,11 @@ a campaign begins as one (`character: <id>`). Kept on the world's WorldGenesis (
 carry them), listed by `GET /worlds/{w}/characters`. A pack with none gets three from AI backfill,
 tagged `ai_backfill`; a suggested build the ruleset refuses is kept as no build.
 
+**A seed with no name (D-129).** A place, faction or actor may be seeded with an empty `name`
+when its author (often a program) knows what it is but not what it is called. AI backfill names
+every such seed first, in one call, and changes nothing else about it; `uro world backfill --only
+names` previews just that. An import with a seed still unnamed is refused.
+
 `entities/actors.yaml` items carry an optional `aliases: [...]`. **Give every named NPC the short
 names players (and the narrator) will actually use** — an authored `name: "Cass Holloway"` should
 list `aliases: ["Cass"]`. Recall matches on-stage actors by name *or* alias, and entity resolution

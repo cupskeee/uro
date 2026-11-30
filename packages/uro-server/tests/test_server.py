@@ -1647,6 +1647,37 @@ def test_backfill_operator_previews_ai_seeds() -> None:
     assert [s["provenance"] for s in body["seeds"]] == ["ai_backfill"]
 
 
+def test_backfill_names_the_unnamed_and_runs_only_what_is_asked(tmp_path: Path) -> None:
+    # D-129: a seed with an empty name comes back named (id to name), and `?only=` is passed on.
+    pack = tmp_path / "pack"
+    (pack / "entities").mkdir(parents=True)
+    (pack / "world.toml").write_text('[world]\nname = "Unnamed"\n')
+    (pack / "entities" / "places.yaml").write_text(
+        '- {id: r1, name: "", kind: region}\n- {id: s1, name: "Oldgate", kind: settlement}\n'
+    )
+    seen: list[Any] = []
+
+    async def naming(parsed: Any, only: Any = None) -> Any:
+        seen.append(only)
+        name = "The Karhold Peaks"
+        places = [p.model_copy(update={"name": p.name or name}) for p in parsed.places]
+        return parsed.model_copy(update={"places": places}), [f"name (place r1): {name}"]
+
+    deps = _authoring_deps()
+    deps.backfill = naming  # type: ignore[assignment]
+    client = TestClient(create_app(deps))
+    files = {"pack": ("pack.zip", _zip_dir(pack), "application/zip")}
+    resp = client.post("/worlds/backfill?token=tok-a&only=names", files=files)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["names"] == {"r1": "The Karhold Peaks"}  # the one that had no name
+    assert seen == [frozenset({"names"})]
+    assert client.post("/worlds/backfill?token=tok-a&only=sorcery", files=files).status_code == 400
+    # a backfill that takes no filter (an embedder's) says so instead of ignoring it
+    deps.backfill = _fake_backfill  # type: ignore[assignment]
+    assert client.post("/worlds/backfill?token=tok-a&only=names", files=files).status_code == 501
+    assert client.post("/worlds/backfill?token=tok-a", files=files).json()["names"] == {}
+
+
 def test_backfill_403_for_a_plain_player_token() -> None:
     # D-44: a live, uncapped LLM call → operator-only (cost).
     assert _post_authoring(_authoring_deps(), "/worlds/backfill", token="tok-b").status_code == 403

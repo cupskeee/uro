@@ -331,6 +331,13 @@ QUERY: dict[tuple[str, str], list[Query]] = {
     ("POST", "/worlds/create"): [
         Query("backfill", "Fill the pack's gaps first (D-108).", "boolean", default=False)
     ],
+    ("POST", "/worlds/backfill"): [
+        Query(
+            "only",
+            "Comma-separated steps to run (names, geography, power, population, conflict, tone, "
+            "history, characters). Absent: every gap, after naming what has no name (D-129).",
+        )
+    ],
     ("POST", "/worlds/{world_id}/seed"): [
         Query("seed", "The history seed.", "integer", default=42)
     ],
