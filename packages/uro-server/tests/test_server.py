@@ -1843,6 +1843,39 @@ def test_ws_intent_rejected_frame_shape() -> None:
     assert rejected["participant_id"] == "player-1" and rejected["text"]
 
 
+def test_ws_modifiers_ride_an_operators_intent_and_no_one_elses() -> None:
+    # D-130: modifiers move dice, so only an operator's connection may send them; a player's, or a
+    # malformed one, refuses the turn with the reason, and nothing is run without them.
+    got: list[Any] = []
+
+    async def run_beat(  # type: ignore[no-untyped-def]
+        campaign_id: str, participant: str, text: str, action=None, modifiers=None
+    ):
+        got.append(modifiers)
+        yield "Done."
+
+    deps = _fake_deps()
+    deps.run_beat = run_beat  # type: ignore[assignment]
+    deps.is_admin = lambda t: t == "tok-a"
+    client = TestClient(create_app(deps))
+    with client.websocket_connect("/campaigns/camp-1/play?token=tok-a") as ws:
+        _recv_until(ws, "participant_joined")
+        ws.send_json({"type": "intent", "text": "I climb", "modifiers": {"tired": True}})
+        _recv_until(ws, "beat_committed")
+        ws.send_json({"type": "intent", "text": "I climb", "id": "x1", "modifiers": ["tired"]})
+        bad = _recv_until(ws, "intent_rejected")[-1]
+        ws.send_json({"type": "intent", "text": "I rest"})
+        _recv_until(ws, "beat_committed")
+    assert bad["reason"] == "modifiers must be an object" and bad["intent_id"] == "x1"
+    assert got == [{"tired": True}, None]  # the refused turn ran nothing
+    with client.websocket_connect("/campaigns/camp-1/play?token=tok-b") as ws:
+        _recv_until(ws, "participant_joined")
+        ws.send_json({"type": "intent", "text": "I win", "modifiers": {"advantage": True}})
+        refused = _recv_until(ws, "intent_rejected")[-1]
+    assert refused["reason"] == "modifiers are an operator's to send"
+    assert got == [{"tired": True}, None]
+
+
 def test_ws_outcome_recorded_broadcast_shape() -> None:
     # The Chronicler outcome endpoint broadcasts an `outcome_recorded` frame to the play channel —
     # a real server→client frame docs/08 previously omitted (BE-11). Assert it reaches a listener.

@@ -4,6 +4,7 @@ failed check +1 heat; heat >= 3 → lockdown", which no event could express befo
 """
 
 from collections.abc import AsyncIterator
+from typing import ClassVar
 
 from uro_core.adapters.postgres.store import PostgresEventStore
 from uro_core.domain.ids import new_id
@@ -138,3 +139,67 @@ async def test_ashfall_talks_about_a_failed_check(store: PostgresEventStore) -> 
         store, campaign.branch_id, "I go back to the Brinehouse and listen", 8
     )
     assert rumors[0].claim_id in {c.claim_id for c in recall.claims}  # the narrator is shown it
+
+
+# --- D-130: a game hands the acting character's checks its own modifiers ---
+
+
+class _Reads(UroBasic):
+    """Reports what each check was handed, so a test can see it arrive."""
+
+    seen: ClassVar[list[dict]] = []  # type: ignore[type-arg]
+
+    def resolve_check(self, req, rng):  # type: ignore[no-untyped-def]
+        type(self).seen.append(dict(req.modifiers))
+        tired = req.modifiers.get("tired")
+        return CheckResult(outcome="failure" if tired else "success", trace=f"tired={tired}")
+
+
+async def test_a_games_modifiers_reach_the_acting_characters_checks_and_are_recorded(
+    store: PostgresEventStore,
+) -> None:
+    campaign = await _campaign(store, "uro-basic")
+    _Reads.seen = []
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Stub()), ruleset=_Reads())
+    plan = BeatPlan(mechanics=[PlanMechanic(affordance="persuade")])
+    plain = await engine.run_beat(campaign, "p1", "I ask nicely", plan=plan)
+    worn = await engine.run_beat(
+        campaign, "p1", "I ask nicely", plan=plan, modifiers={"tired": True, "hunger": 2}
+    )
+    assert _Reads.seen == [{}, {"tired": True, "hunger": 2}]
+    assert (plain.check_traces, worn.check_traces) == (["tired=None"], ["tired=True"])
+    async with store.pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT commit_id, payload FROM events WHERE commit_id = ANY($1::text[]) "
+            "AND event_type = 'CheckResolved'",
+            [plain.commit_id, worn.commit_id],
+        )
+    by = {r["commit_id"]: r["payload"] for r in rows}
+    assert "modifiers" not in by[plain.commit_id]  # an unhanded check reads as it always did
+    assert by[worn.commit_id]["modifiers"] == {"tired": True, "hunger": 2}
+
+
+async def test_modifiers_are_fenced_and_never_reach_another_actors_check() -> None:
+    import pytest
+    from uro_core.pipeline.mechanics import check_modifiers, resolve_mechanics
+
+    assert check_modifiers(None) == {} and check_modifiers({"a": 1, "b": "x", "c": False}) != {}
+    for bad in (["tired"], {"deep": {"er": 1}}, {"": 1}, {"k" * 41: 1}, {"k": "v" * 81}):
+        with pytest.raises(ValueError):
+            check_modifiers(bad)
+    with pytest.raises(ValueError):
+        check_modifiers({f"k{i}": i for i in range(17)})
+
+    _Reads.seen = []
+    ruleset = _Reads()
+    sheet = ruleset.new_character(CharSpec(), Rng(0))
+    plan = BeatPlan(
+        mechanics=[
+            PlanMechanic(affordance="persuade"),
+            PlanMechanic(affordance="persuade", actor="a:npc"),
+        ]
+    )
+    resolve_mechanics(
+        ruleset, plan, {"a:pc": sheet, "a:npc": sheet}, "a:pc", Rng(1), modifiers={"tired": True}
+    )
+    assert _Reads.seen == [{"tired": True}, {}]  # the acting character's, and nobody else's
