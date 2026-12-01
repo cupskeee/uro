@@ -9,6 +9,12 @@ capability map is [`docs/16-honesty-ledger.md`](docs/16-honesty-ledger.md).
 
 ## [Unreleased]
 
+### Added
+- **A fight that waits says how many acts the turn has (D-135).** `acts: {left, of}` on the
+  waiting fight (`beat_committed.encounter`, `GET /campaigns/{c}/encounter`), from the ruleset's
+  optional `turn_acts(state, actor_id)`; `uro-composable` answers it. Absent for a ruleset
+  that says nothing.
+
 ## [0.26.0] - 2026-12-01
 
 No migration.

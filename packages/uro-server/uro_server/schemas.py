@@ -599,6 +599,7 @@ class EncounterWaitOut(Out):
     actor_id: str
     legal_actions: list[ActionSpecOut]
     participant_id: str | None = None  # D-114: who plays that character
+    acts: dict[str, int] | None = None  # D-135: {left, of} in this turn, when the ruleset says
 
 
 class FightAbandoned(Out):

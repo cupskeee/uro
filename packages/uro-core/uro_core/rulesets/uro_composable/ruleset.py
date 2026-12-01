@@ -1784,6 +1784,17 @@ class UroComposable:
     def standing(self, state: EncounterState) -> list[str]:
         return sorted(a for a, f in _as_enc(state).fighters.items() if self._active(f))
 
+    def turn_acts(self, state: EncounterState, actor_id: str) -> dict[str, int]:
+        """The acts a fighter has in its turn and how many are left (D-135): the game's, with
+        what the fighter has in use and was lent (D-124), less those taken this turn. In a
+        round where all commit at once a fighter has the one."""
+        st = _as_enc(state)
+        if self._mode == "simultaneous":
+            return {"left": 1, "of": 1}
+        of = max(1, _acts(self.d, st.fighters[actor_id].sheet))
+        taken = st.acted if st.order[st.turn_index] == actor_id else 0
+        return {"left": max(1, of - taken), "of": of}
+
     def current_actor(self, state: EncounterState) -> str | None:
         st = _as_enc(state)
         if self.is_over(st) is not None:

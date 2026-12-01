@@ -47,6 +47,7 @@ from uro_core.rulesets.base import (
     join_encounter,
     leaving_sheet,
     standing,
+    turn_acts,
 )
 from uro_core.rulesets.rng import Rng
 
@@ -217,6 +218,8 @@ class FightStep(BaseModel):
     released: list[str] = Field(default_factory=list)
     waiting_on: str | None = None
     legal_actions: list[ActionSpec] = Field(default_factory=list)
+    # D-135: the acts the one waited on has in this turn, when the ruleset says ({left, of})
+    acts: dict[str, int] | None = None
 
 
 class ChoiceRefused(ValueError):
@@ -284,6 +287,7 @@ def _step(
             events=events,
             waiting_on=waiting,
             legal_actions=ruleset.legal_actions(state, waiting),
+            acts=turn_acts(ruleset, state, waiting),
         )
     released = frozenset() if before is None else players - before
     ending, outcome = _conclude(
