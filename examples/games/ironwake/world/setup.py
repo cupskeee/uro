@@ -173,7 +173,7 @@ async def seed_world(store: PostgresEventStore, *, season_seed: int) -> Marches:
     campaign = await store.start_campaign(
         world.world_id,
         branch,
-        participant_id="player-1",  # matches `uro serve`'s first-token participant (uro.py)
+        participant_id="player-1",  # who the server's token plays as (uro.py)
         new_pc_name="the Quartermaster",
     )
     frictionlog.gap(

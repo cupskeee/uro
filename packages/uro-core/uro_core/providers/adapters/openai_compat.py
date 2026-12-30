@@ -15,7 +15,7 @@ import httpx
 
 from uro_core.errors import ProviderError
 from uro_core.providers.base import CompletionRequest, report_usage
-from uro_core.providers.http_errors import http_failure_detail
+from uro_core.providers.http_errors import http_failure_detail, retry_advice
 
 # OpenAI o-series reasoning models (o1 / o3 / o3-mini / o4-mini / …) speak a slightly different
 # Chat Completions dialect: they REJECT `max_tokens` (require `max_completion_tokens` instead) and
@@ -142,7 +142,9 @@ class OpenAICompatProvider:
         detail = http_failure_detail(exc, secrets=(self._api_key,))
         # Only the exception type and the safe detail — never `exc`'s own text (D-110).
         msg = f"{what} failed ({type(exc).__name__})"
-        return ProviderError(f"{msg}: {detail}" if detail else msg, detail=detail)
+        return ProviderError(
+            f"{msg}: {detail}" if detail else msg, detail=detail, **retry_advice(exc)
+        )
 
     async def complete(self, req: CompletionRequest) -> str:
         headers = {"Content-Type": "application/json"}
@@ -192,7 +194,12 @@ class OpenAICompatProvider:
                 resp.raise_for_status()
                 data = resp.json()
         except httpx.HTTPError as exc:
-            raise self._failed("embedding request", exc) from exc
+            failed = self._failed("embedding request", exc)
+            # a compatible server without the endpoint, or without this model
+            failed.unsupported = isinstance(
+                exc, httpx.HTTPStatusError
+            ) and exc.response.status_code in (404, 405, 501)
+            raise failed from exc
         _report_openai_usage(data.get("usage"))
         rows = data.get("data") or []
         return [row["embedding"] for row in rows]

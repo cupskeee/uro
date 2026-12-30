@@ -62,6 +62,8 @@ class MechanicsResult(BaseModel):
     sheets: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # actor_id → a first sheet the engine built for an NPC so its check could roll (D-114)
     built: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # actor_id → the sheet the store had when the engine read it for these checks (D-139)
+    read: dict[str, dict[str, Any] | None] = Field(default_factory=dict)
 
     @property
     def checks(self) -> list[CheckResult]:

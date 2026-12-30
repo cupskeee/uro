@@ -12,6 +12,7 @@ from uro_core.adapters.postgres.store import PostgresEventStore
 from uro_core.domain.ids import new_id
 from uro_core.errors import ProviderError
 from uro_core.pipeline.engine import Engine
+from uro_core.pipeline.recall import RecallBundle
 from uro_core.providers.adapters.stub import hashing_embedding
 from uro_core.providers.base import CompletionRequest
 from uro_core.providers.router import ProviderRouter
@@ -53,6 +54,13 @@ async def _branch(store: PostgresEventStore) -> str:
 
 def _cosine(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b, strict=True))  # both are L2-normalized
+
+
+async def _recalled(engine: Engine, branch_id: str, intent: str) -> RecallBundle:
+    """What a beat is told from: what the engine knows, and the older beats it searched for."""
+    recall = await engine._recall(branch_id, intent)
+    await engine._add_memories(branch_id, intent, recall)
+    return recall
 
 
 def test_hashing_embedding_is_deterministic_and_semantic() -> None:
@@ -162,7 +170,7 @@ async def test_recall_resurfaces_an_old_memory_out_of_window(store: PostgresEven
             bindings={}, default=ScriptedProvider(completions=['{"actors":[],"claims":[]}'])
         ),
     )
-    recall = await engine._recall(branch, "remind me about the oracle's flood prophecy")
+    recall = await _recalled(engine, branch, "remind me about the oracle's flood prophecy")
     assert old in recall.memories
 
 
@@ -185,7 +193,7 @@ async def test_recall_skips_zero_norm_query(store: PostgresEventStore) -> None:
         entity_refs=[],
     )
     engine = _engine(store, ScriptedProvider(completions=['{"actors":[],"claims":[]}']))
-    recall = await engine._recall(branch, "???")  # no [a-z0-9] tokens → zero vector
+    recall = await _recalled(engine, branch, "???")  # no [a-z0-9] tokens → zero vector
     assert recall.memories == []
 
 
@@ -231,7 +239,7 @@ async def test_recall_deduplicates_identical_memories(store: PostgresEventStore)
             entity_refs=[],
         )
     engine = _engine(store, ScriptedProvider(completions=['{"actors":[],"claims":[]}']))
-    recall = await engine._recall(branch, "tell me about the red comet omen")
+    recall = await _recalled(engine, branch, "tell me about the red comet omen")
     assert recall.memories.count(m) == 1  # two membership rows, one recall line
 
 
@@ -260,7 +268,7 @@ async def test_a_word_only_the_intent_said_recalls_the_beat(store: PostgresEvent
     await engine.run_beat(campaign, "player-1", "I admit I am afraid of deep water")
     for i in range(12):
         await engine.run_beat(campaign, "player-1", f"I keep walking, stall {i}")
-    recall = await engine._recall(campaign.branch_id, "deep water still frightens me")
+    recall = await _recalled(engine, campaign.branch_id, "deep water still frightens me")
     assert fear in recall.memories  # found through the intent's words
     assert not any(m.startswith("Player:") for m in recall.memories)  # shown as narration only
 
@@ -330,7 +338,7 @@ async def test_recent_beats_never_starve_the_memory_slots(store: PostgresEventSt
             entity_refs=[],
         )
     engine = _engine(store, ScriptedProvider())
-    recall = await engine._recall(branch, "the harbor lantern")
+    recall = await _recalled(engine, branch, "the harbor lantern")
     assert len(recall.memories) == 4 and all(m.startswith("An old tale") for m in recall.memories)
 
 
@@ -436,4 +444,4 @@ async def test_semantic_k_zero_turns_semantic_recall_off(store: PostgresEventSto
             ],
         )
     engine = Engine(store, ProviderRouter(bindings={}, default=ScriptedProvider()), semantic_k=0)
-    assert (await engine._recall(branch, "the oracle's flood")).memories == []
+    assert (await _recalled(engine, branch, "the oracle's flood")).memories == []

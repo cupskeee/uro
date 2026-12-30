@@ -1540,7 +1540,8 @@ async def _compute(store: PostgresEventStore, branch: str, *actions: dict):  # t
         for i, a in enumerate(actions)
     ]
     result = await run_rules_gauntlet(store, branch, fired, trigger_commit="c1")
-    await store.append_beat(branch, result.events)
+    if result.events:
+        await store.append_beat(branch, result.events)
     return result
 
 

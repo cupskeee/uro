@@ -17,7 +17,7 @@ import re
 
 from pydantic import BaseModel, Field
 
-from uro_core.domain.events import BeatResolvedPayload
+from uro_core.domain.events import BeatResolvedPayload, SceneTold
 from uro_core.pipeline.pacing import pacing_line
 from uro_core.pipeline.prompts import DEFAULT_ENV, PromptEnv
 from uro_core.ports.projections import EngineStore
@@ -35,9 +35,18 @@ from uro_core.timeline.models import (
 logger = logging.getLogger(__name__)
 
 
+class CharacterCard(BaseModel):
+    """The acting player's character as the narrator is told of it (D-144)."""
+
+    name: str
+    role: str = ""
+    lines: list[str] = Field(default_factory=list)  # the ruleset's own words for the sheet
+    holds: list[str] = Field(default_factory=list)  # what the world says they hold, by name
+
+
 class RecallBundle(BaseModel):
     recent_beats: list[BeatResolvedPayload]
-    actors: list[ActorView]  # on-stage figures
+    actors: list[ActorView]  # whoever the last turns or the intent name, there or not
     claims: list[ClaimView]  # relevant claims, truth-annotated
     beliefs: list[BeliefView]  # beliefs held by on-stage figures
     # claims an on-stage figure BELIEVES but that aren't otherwise on-stage (e.g. a tavern
@@ -59,6 +68,15 @@ class RecallBundle(BaseModel):
     # In-fiction days the clock moved outside play since the turns in `recent_beats` (D-84): a
     # skip, a game's pass_time, a time-skip fork. Set by the engine for the narrator only.
     days_since_last_scene: int = 0
+    # Who the player's character is, and how they stand (D-144). Set by the engine.
+    character: CharacterCard | None = None
+    # Where the last turn that recorded it left this character's scene (D-145); None: nobody has
+    # said, or it is over (days went by, a fight broke out).
+    scene: SceneTold | None = None
+    # The story before `recent_beats`, a sentence a turn, oldest first (D-146).
+    story: list[str] = Field(default_factory=list)
+    # the search for older memories failed (D-143): what's here stands without them
+    search_failed: bool = False
     # The acting player's out-of-world notes (B8) — knowledge that survives a fork (time-loop/NG+),
     # rendered as the player's private recollection ONLY; never canon, never an NPC belief.
     participant_notes: list[ParticipantNote] = Field(default_factory=list)
@@ -68,6 +86,11 @@ class RecallBundle(BaseModel):
     # recorded three times); the narrator doesn't render them.
     recent_claims: list[ClaimView] = Field(default_factory=list)
 
+
+# How much of the story before the window the narrator is told (D-146): how it opened, which says
+# who the character is and why they came, and the turns that led here.
+STORY_OPENING = 3
+STORY_LATEST = 40
 
 # how many of the latest claims the extractor sees as known (live run, 2026-10-31)
 RECENT_CLAIMS = 15
@@ -93,6 +116,22 @@ def _mentions(haystack: str, term: str) -> bool:
     return re.search(rf"\b{re.escape(term)}\b", haystack) is not None
 
 
+def scene_of(recent: list[BeatResolvedPayload], pc_actor_id: str) -> SceneTold | None:
+    """The latest recorded scene `pc_actor_id` is in (D-145). A scene leaves out who acted, so
+    another player's counts only when it lists this character, and then they are there too. None
+    for a character none of these turns had in it: someone new on a What if, or away from it."""
+    for beat in reversed(recent):
+        if beat.scene is None:
+            continue
+        if beat.pc_actor_id == pc_actor_id:
+            return beat.scene
+        if pc_actor_id and pc_actor_id in beat.scene.present:
+            others = [i for i in beat.scene.present if i != pc_actor_id]
+            with_them = [*others, beat.pc_actor_id] if beat.pc_actor_id else others
+            return beat.scene.model_copy(update={"present": with_them})
+    return None
+
+
 async def assemble_recall(
     store: EngineStore,
     branch_id: str,
@@ -101,6 +140,7 @@ async def assemble_recall(
     *,
     participant_id: str = "",
     world_ref: str = "",
+    pc_actor_id: str = "",
 ) -> RecallBundle:
     recent = await store.recent_beats(branch_id, recency)
     # Scan the intent plus the recent window's intent AND narration, so an actor active
@@ -110,11 +150,18 @@ async def assemble_recall(
     ).lower()
 
     actors_all = await store.list_actors(branch_id)
+    # who the scene has there is on stage even if nobody's words name them since (D-145)
+    scene = scene_of(recent, pc_actor_id)
+    there = set(scene.present) if scene is not None else set()
     on_stage = [
         a
         for a in actors_all
         if a.status != "dead"  # a dead actor is not a live present character (docs/02)
-        and (_mentions(haystack, a.name) or any(_mentions(haystack, al) for al in a.aliases))
+        and (
+            a.actor_id in there
+            or _mentions(haystack, a.name)
+            or any(_mentions(haystack, al) for al in a.aliases)
+        )
     ]
     on_stage_ids = {a.actor_id for a in on_stage}
 
@@ -194,6 +241,7 @@ async def assemble_recall(
 
     return RecallBundle(
         recent_beats=recent,
+        scene=scene,
         actors=on_stage,
         claims=claims,
         beliefs=beliefs,
@@ -239,6 +287,58 @@ def time_passed_line(days: int) -> str:
     )
 
 
+def _person(a: ActorView) -> str:
+    return f"{a.name} ({a.role})" if a.role and a.role != "pc" else a.name
+
+
+def _character_lines(card: CharacterCard) -> str:
+    """The player's character for the narrator (D-144)."""
+    who = f"{card.name} ({card.role})" if card.role and card.role != "pc" else card.name
+    lines = [f"- {line}" for line in card.lines]
+    if card.holds:
+        lines.append("- Carries: " + ", ".join(card.holds))
+    return "\n".join(
+        [
+            f'THE PLAYER\'S CHARACTER ("you"): {who}. For you to tell by, never to list: let it '
+            "show in what comes easily, what is hard and what they have to hand. Never give its "
+            "numbers.",
+            *lines,
+        ]
+    )
+
+
+def _bare(name: str) -> str:
+    return re.sub(r"^(the|a|an)\s+", "", " ".join(name.lower().split()))
+
+
+def scene_split(
+    scene: SceneTold, people: list[ActorView]
+) -> tuple[list[ActorView], list[ActorView]]:
+    """`people` as (there with the character, only spoken of), by the recorded scene (D-145).
+    Someone known only by words the scene has for a person there ("the guard") may be them or may
+    not: in neither list."""
+    here = [a for a in people if a.actor_id in scene.present]
+    unnamed = {_bare(o) for o in scene.others}
+    return here, [
+        a for a in people if a.actor_id not in scene.present and _bare(a.name) not in unnamed
+    ]
+
+
+def _scene_lines(scene: SceneTold, people: list[ActorView]) -> str:
+    here, elsewhere = scene_split(scene, people)
+    there = ", ".join([*(_person(a) for a in here), *scene.others]) or "nobody else"
+    lines = ["THE SCENE AS THIS TURN BEGINS (the player's action may change it):"]
+    if scene.place:
+        lines.append(f"- Where: {scene.place}")
+    lines.append(f"- Here with the player's character: {there}")
+    if elsewhere:
+        lines.append(
+            "- Spoken of, NOT here (they can't speak or act unless the story brings them, or the "
+            "player goes to them): " + ", ".join(_person(a) for a in elsewhere)
+        )
+    return "\n".join(lines)
+
+
 def build_narrator_messages(
     recall: RecallBundle,
     intent_text: str,
@@ -268,9 +368,13 @@ def build_narrator_messages(
     ]
 
     context_lines = []
+    if recall.story:
+        context_lines.append("THE STORY SO FAR:\n" + "\n".join(f"- {s}" for s in recall.story))
+    if recall.character is not None:
+        context_lines.append(_character_lines(recall.character))
     # In a party (OQ-7), multiple PCs are on stage — tell the narrator WHOSE action the intent is,
     # so it doesn't attribute the swing to the wrong PC (cross-phase review P7xP1). Solo: harmless.
-    acting_name = name_by_id.get(pc_actor_id)
+    acting_name = recall.character.name if recall.character else name_by_id.get(pc_actor_id)
     if acting_name:
         context_lines.append(
             f"ACTING CHARACTER: the player's intent below is {acting_name}'s action — "
@@ -302,9 +406,14 @@ def build_narrator_messages(
         context_lines.append(
             "PRESENT CHARACTERS' BELIEFS (may be false):\n" + "\n".join(belief_lines)
         )
-    if recall.actors:
-        present = ", ".join(f"{a.name} ({a.role})" if a.role else a.name for a in recall.actors)
-        context_lines.append(f"PRESENT: {present}")
+    people = [a for a in recall.actors if a.actor_id != pc_actor_id or recall.character is None]
+    if recall.scene is not None:
+        context_lines.append(_scene_lines(recall.scene, people))
+    elif people:  # nobody has said who is there: a name in the last turns is all there is to go on
+        context_lines.append(
+            "NAMED LATELY (the turns above say who is there and who is only spoken of): "
+            + ", ".join(_person(a) for a in people)
+        )
     # Ongoing plots (docs/17): the live stakes the narrator should keep in motion — this is how a
     # Reaction-Layer thread-state change (a dormant plot the engine just woke) reaches the story.
     if recall.active_threads:

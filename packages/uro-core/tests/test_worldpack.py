@@ -7,6 +7,7 @@ flagged for a missing conflict seed) and unit-tests the sufficiency rubric + sch
 from pathlib import Path
 
 import pytest
+from uro_core.domain.ids import new_id
 from uro_core.errors import PackError
 from uro_core.worldpack.models import WorldManifest, WorldPack
 from uro_core.worldpack.parse import parse_pack
@@ -90,3 +91,32 @@ def test_generate_population_counts_only_while_play_makes_people() -> None:
     )
     assert on.ok and "made in play" in on.detail
     assert not off.ok and "keeps play from creating actors" in off.detail
+
+
+def test_a_misspelt_field_or_a_reference_to_nobody_is_refused(tmp_path: Path) -> None:
+    # D-142: each of these used to import, and mean nothing
+    def pack(world: str = "", **entities: str) -> Path:
+        root = tmp_path / new_id()
+        (root / "entities").mkdir(parents=True)
+        (root / "world.toml").write_text(f'[world]\nname = "W"\n{world}')
+        for name, text in entities.items():
+            (root / "entities" / f"{name}.yaml").write_text(text)
+        return root
+
+    place = "- {id: 'p:a', name: A}\n"
+    assert parse_pack(pack(places=place)).places[0].name == "A"
+    for root, says in (
+        (pack(places="- {id: 'p:a', name: A, descripton: x}"), "descripton"),
+        (pack(world='desciption = "x"\n'), "desciption"),
+        (pack(world="[pacng]\nquiet_after = 3\n"), "pacng"),
+        (pack(world='[history]\nseedera = "x"\n'), "seedera"),
+        (pack(actors="- {id: 'a:a', name: A, location: 'p:b'}", places=place), "'p:b' is no place"),
+        (pack(actors="- {id: 'a:a', name: A, faction: 'f:b'}"), "'f:b' is no faction"),
+        (pack(places="- {id: 'p:a', name: A, parent: 'p:z'}"), "'p:z' is no place"),
+        (pack(factions="- {id: 'f:a', name: A, at_war_with: ['f:z']}"), "'f:z' is no faction"),
+        (pack(claims="- {id: 'c:a', statement: S, subject_refs: ['a:z']}"), "'a:z' is no entity"),
+    ):
+        with pytest.raises(PackError, match=says):
+            parse_pack(root)
+    named = "- {id: 'c:a', statement: S, subject_refs: ['name:the old king']}"
+    assert parse_pack(pack(claims=named)).claims

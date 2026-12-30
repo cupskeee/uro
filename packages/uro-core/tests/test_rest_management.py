@@ -1161,7 +1161,7 @@ async def test_an_http_export_carries_its_format_version(store: PostgresEventSto
         ]
         bundle = (await client.get(_q(f"/worlds/{world_id}/export"))).json()
     cli = (await store.export_world(world_id)).model_dump(mode="json")
-    assert bundle["v"] == 1 and set(bundle) == set(cli)
+    assert bundle["v"] == 2 and set(bundle) == set(cli)
 
 
 async def test_removal_over_the_api(store: PostgresEventStore) -> None:

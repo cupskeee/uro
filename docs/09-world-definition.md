@@ -17,7 +17,7 @@ ashfall/
 │   └── characters.yaml     #   player characters the author suggests (D-113): offers, not actors
 ├── prompts/                # prompt template pack (optional, overrides defaults BY FILENAME —
 │   ├── narrator.system.j2  #   the file's name must match the engine's default template name
-│   ├── planner.system.j2   #   exactly (uro_core/prompts/*.j2), else it is not applied)
+│   ├── planner.system.j2   #   exactly (uro_core/prompts/*.j2), else the pack is refused)
 │   ├── extractor.system.j2
 │   └── pacing.j2           #   the pacing director's line (D-96), rendered with `stakes`
 └── assets/                 # opaque blobs for platforms (maps, portraits) — engine
@@ -143,7 +143,7 @@ first-name/partial matching is deliberately NOT done (false-merge risk, OQ-3).
 Owner decision: prompt templates live **at the world level**, distributable with the pack, customizable by any engine user. Mechanism:
 
 - The engine ships **default templates** for every pipeline stage (`uro_core/prompts/narrator.system.j2`, `planner.system.j2`, `extractor.system.j2`), and for the pacing director's line (`pacing.j2`, D-96: injected `stakes`, a thread's stakes without its final period; a world that opts in can reword or translate it).
-- A pack's `prompts/` overrides any subset **by matching that exact filename**; everything else falls through to defaults (`PromptEnv`, `pipeline/prompts.py`). A file whose name doesn't match a default template name is simply never rendered.
+- A pack's `prompts/` overrides any subset **by matching that exact filename**; everything else falls through to defaults (`PromptEnv`, `pipeline/prompts.py`). A file whose name matches no default template, or that isn't a valid template, is refused (D-137). Templates render in Jinja's sandbox: they see the values they are given and nothing of Python.
 - A pack can instead **add to** a template (D-106): `prompts/<template>.append.j2` (`narrator.system.append.j2`) renders after the template, whether the engine's default or the pack's own override, with the same context, separated by a blank line. A world that only adds a premise or a style note this way stays on the engine's current default as it changes, instead of freezing a copy. An addendum to a template the engine doesn't ship is refused at parse (it would never render). A narrator addendum counts toward the Tone dimension like a narrator override.
 - Templates are Jinja2 (`StrictUndefined` — an override that references a variable the stage doesn't inject fails loudly) with a documented context contract per stage (e.g. the narrator injects `style` = the world's tone; the extractor injects `threat_words`, `threat_measures` and `threat_examples`, the bound ruleset's threat scale, D-116: an empty list when there is none. An extractor override that writes its own words in asks for words the gauntlet drops unless they are the ruleset's). A `TEMPLATE_API_VERSION` constant exists as the intended version-pin anchor, but the manifest carries no version field yet and nothing checks it — **the pin is reserved, not yet enforced.**
 - This is deliberately the *only* creator scripting surface for now — no module/plugin scripting in world packs (deferred, D-6); world-pack authors customize behavior through prompts and seeds, not code.

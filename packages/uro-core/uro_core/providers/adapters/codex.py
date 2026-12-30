@@ -25,6 +25,7 @@ import httpx
 from uro_core.errors import ProviderError
 from uro_core.providers.base import CompletionRequest, report_usage
 from uro_core.providers.codex_auth import CODEX_BASE_URL, CodexAuthError, codex_inference_headers
+from uro_core.providers.http_errors import retry_advice
 
 # force_refresh -> a valid access token (refreshed+persisted by the caller if it wired that in).
 TokenProvider = Callable[[bool], Awaitable[str]]
@@ -119,7 +120,8 @@ class CodexResponsesProvider:
                                 "codex request failed: 401 Unauthorized after refresh — reconnect"
                             ) from status
                         raise ProviderError(
-                            f"codex request failed: HTTP {resp.status_code} — {detail}"
+                            f"codex request failed: HTTP {resp.status_code} — {detail}",
+                            **retry_advice(status),
                         ) from status
                     async for piece in self._parse_sse(resp):
                         yield piece
@@ -128,7 +130,9 @@ class CodexResponsesProvider:
                 # Report only the exception TYPE, never the raw text: a malformed-header error
                 # (httpx.LocalProtocolError ⊂ HTTPError) can embed the `Authorization: Bearer <tok>`
                 # value → a token leak (review; mirrors the D-47 refresh/test hardening).
-                raise ProviderError(f"codex request failed: {type(exc).__name__}") from exc
+                raise ProviderError(
+                    f"codex request failed: {type(exc).__name__}", **retry_advice(exc)
+                ) from exc
 
     async def complete(self, req: CompletionRequest) -> str:
         # The Responses path always streams; the extractor/planner just want the whole text.
@@ -137,7 +141,8 @@ class CodexResponsesProvider:
     async def embed(self, texts: list[str]) -> list[list[float]]:
         raise ProviderError(
             "the codex (ChatGPT-subscription) provider has no embedding endpoint; bind the "
-            "embedder role to an API-key provider (openai/local)"
+            "embedder role to an API-key provider (openai/local)",
+            unsupported=True,
         )
 
     async def _parse_sse(self, resp: httpx.Response) -> AsyncIterator[str]:

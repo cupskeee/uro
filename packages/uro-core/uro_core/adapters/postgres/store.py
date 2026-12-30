@@ -10,7 +10,7 @@ import hashlib
 import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import asyncpg
 
@@ -41,10 +41,10 @@ from uro_core.domain.events import (
     world_genesis,
 )
 from uro_core.domain.extraction_policy import ExtractionPolicy
-from uro_core.domain.hashing import compute_commit_hash
+from uro_core.domain.hashing import HASH_VERSION, compute_commit_hash
 from uro_core.domain.ids import new_id
 from uro_core.domain.provenance import check_provenance, provenance_problem
-from uro_core.errors import ExportError
+from uro_core.errors import ExportError, StaleStateError
 from uro_core.export import (
     BundleBranch,
     BundleCommit,
@@ -55,9 +55,11 @@ from uro_core.export import (
     WorldBundle,
     chain_hashes,
     stamp_chain,
+    to_domain_event,
     verify_bundle,
 )
 from uro_core.metering import LLMCall
+from uro_core.pipeline.prompts import template_problem
 from uro_core.ports.model_registry import ModelConnection, ProviderCredential, RoleBinding
 from uro_core.ports.outbox import OutboxMessage
 from uro_core.ports.tokens import TokenInfo
@@ -74,6 +76,7 @@ from uro_core.timeline.models import (
     EdgeView,
     FactionView,
     LineageEntry,
+    LogCheck,
     Marker,
     MemoryHit,
     ParticipantNote,
@@ -256,7 +259,9 @@ async def _character_frozen(
             WHERE b.branch_id = $1
             UNION ALL
             SELECT c.commit_id, c.parent_id, c.depth
-            FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+            FROM chain JOIN LATERAL (
+                SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+            ) c ON true
         )
         SELECT e.event_type, e.payload->>'actor_id' AS actor, ch.depth, e.seq
         FROM events e JOIN chain ch ON e.commit_id = ch.commit_id
@@ -327,7 +332,9 @@ async def _open_encounters(
             WHERE b.branch_id = $1
             UNION ALL
             SELECT c.commit_id, c.parent_id, c.depth
-            FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+            FROM chain JOIN LATERAL (
+                SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+            ) c ON true
         )
         SELECT e.event_type, e.payload FROM events e JOIN chain ch ON e.commit_id = ch.commit_id
         WHERE e.event_type IN
@@ -349,6 +356,28 @@ async def _open_encounters(
         elif r["event_type"] == "EncounterEnded":
             del open_[eid]
     return list(open_.values())
+
+
+# Every walk back through a branch's history steps with
+# `chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true`.
+# Written as a plain join, Postgres reads the whole commits table at each step once a story is a few
+# hundred turns long (it guesses the walk is wide); this form can only look the parent up. A turn at
+# 1,500 commits went from about 550 ms of overhead to about 85 (2026-12-31, stub models).
+_INSERT_COMMIT = (
+    "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, hash_version, depth) "
+    "VALUES ($1, $2, $3, $4, $5, $6)"
+)
+
+
+async def _lock_branch(conn: asyncpg.Connection, branch_id: str) -> str | None:
+    """Hold a branch against other writers until the transaction ends; returns its head commit.
+    Whatever a commit depends on is read after this, never before."""
+    row = await conn.fetchrow(
+        "SELECT head_commit FROM branches WHERE branch_id = $1 FOR UPDATE", branch_id
+    )
+    if row is None:
+        raise KeyError(f"unknown branch {branch_id!r}")
+    return cast("str | None", row["head_commit"])
 
 
 class PostgresEventStore:
@@ -449,6 +478,10 @@ class PostgresEventStore:
             from uro_core.pipeline.pacing import settings_from
 
             settings_from(pacing)
+        for template, source in (prompt_overrides or {}).items():
+            bad = template_problem(template, source)
+            if bad is not None:
+                raise ValueError(bad)
         if ruleset_id or ruleset_config:
             # Same rule for the ruleset (D-62): an unknown id or a bad `[ruleset.config]` fails
             # here, not at the first campaign or beat.
@@ -487,11 +520,13 @@ class PostgresEventStore:
             commit_id = new_id()
             commit_hash = compute_commit_hash(None, genesis)
             await conn.execute(
-                "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, depth) "
-                "VALUES ($1, $2, NULL, $3, 0)",
+                _INSERT_COMMIT,
                 commit_id,
                 world_id,
+                None,
                 commit_hash,
+                HASH_VERSION,
+                0,
             )
             await self._insert_events(conn, commit_id, genesis)
             branch_id = new_id()
@@ -647,6 +682,35 @@ class PostgresEventStore:
         stamp_chain(bundle)  # self-consistent chain over the exported events
         return bundle
 
+    async def verify_world(self, world_id: str) -> LogCheck:
+        """Recompute every commit's hash from its stored events and its parent's stored hash
+        (D-138). Commits made before then can't be recomputed: counted, not judged."""
+        check = LogCheck()
+        async with self.pool.acquire() as conn, conn.transaction():
+            if await conn.fetchval("SELECT 1 FROM worlds WHERE world_id = $1", world_id) is None:
+                raise ValueError(f"no such world: {world_id}")
+            commits = await conn.fetch(
+                "SELECT c.commit_id, c.commit_hash, c.hash_version, p.commit_hash AS parent_hash "
+                "FROM commits c LEFT JOIN commits p ON p.commit_id = c.parent_id "
+                "WHERE c.world_id = $1 ORDER BY c.depth, c.commit_id",
+                world_id,
+            )
+            for c in commits:
+                if c["hash_version"] < HASH_VERSION:
+                    check.unverifiable += 1
+                    continue
+                rows = await conn.fetch(
+                    "SELECT event_id, seq, event_type, entity_refs, world_time, caused_by, payload "
+                    "FROM events WHERE commit_id = $1 ORDER BY seq ASC",
+                    c["commit_id"],
+                )
+                events = [to_domain_event(_bundle_event(e)) for e in rows]
+                if compute_commit_hash(c["parent_hash"], events) == c["commit_hash"]:
+                    check.verified += 1
+                else:
+                    check.altered.append(c["commit_id"])
+        return check
+
     async def import_world(self, bundle: WorldBundle) -> World:
         """Verify a bundle's hash chain, then instantiate it as a FRESH world (structural ids
         remapped so a same-store re-import is collision-safe). Projections are rebuilt by replay and
@@ -659,6 +723,10 @@ class PostgresEventStore:
                 if problem is not None:
                     raise ExportError(f"bundle refused: {problem}")
                 if e.event_type == "WorldGenesis":  # checked like create_world does (D-95 review)
+                    for name, source in (e.payload.get("prompt_overrides") or {}).items():
+                        bad = template_problem(name, source)
+                        if bad is not None:
+                            raise ExportError(f"bundle refused: {bad}")
                     from uro_core.pipeline.pacing import settings_from
 
                     try:
@@ -696,12 +764,12 @@ class PostgresEventStore:
             )
             for c in sorted(remapped, key=lambda c: c.depth):
                 await conn.execute(
-                    "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, depth) "
-                    "VALUES ($1, $2, $3, $4, $5)",
+                    _INSERT_COMMIT,
                     c.commit_id,
                     world_id,
                     c.parent_id,
                     hashes[c.commit_id],
+                    HASH_VERSION,
                     c.depth,
                 )
                 for e in c.events:
@@ -880,8 +948,8 @@ class PostgresEventStore:
                 )
             )
         async with self.pool.acquire() as conn, conn.transaction():
-            branch = await conn.fetchrow(
-                "SELECT world_id FROM branches WHERE branch_id = $1", branch_id
+            branch = await conn.fetchrow(  # locked before the checks below, or two could pass them
+                "SELECT world_id FROM branches WHERE branch_id = $1 FOR UPDATE", branch_id
             )
             if branch is None or branch["world_id"] != world_id:
                 raise KeyError(f"unknown branch {branch_id!r} in world {world_id!r}")
@@ -948,6 +1016,7 @@ class PostgresEventStore:
             if camp is None:
                 raise KeyError(f"unknown campaign {campaign_id!r}")
             world_id, branch_id = camp["world_id"], camp["branch_id"]
+            await _lock_branch(conn, branch_id)
             pcs = await conn.fetch(
                 "SELECT actor_id, participant_id FROM proj_pcs "
                 "WHERE branch_id = $1 AND campaign_id = $2 AND active ORDER BY actor_id",
@@ -1111,6 +1180,44 @@ class PostgresEventStore:
             )
         return [str(r["actor_id"]) for r in rows]
 
+    async def has_seat(self, campaign_id: str, participant_id: str) -> bool:
+        async with self.pool.acquire() as conn:
+            if await conn.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM proj_pcs p JOIN campaigns c "
+                "ON c.campaign_id = p.campaign_id AND c.branch_id = p.branch_id "
+                "WHERE p.campaign_id = $1 AND p.participant_id = $2)",
+                campaign_id,
+                participant_id,
+            ):
+                return True
+            # A released character someone else took up is bound to them now, and the projection
+            # keeps one participant a character: the log still says who played it before.
+            return bool(
+                await conn.fetchval(
+                    """
+                    WITH RECURSIVE chain AS (
+                        SELECT c.commit_id, c.parent_id
+                        FROM campaigns k JOIN branches b ON b.branch_id = k.branch_id
+                        JOIN commits c ON c.commit_id = b.head_commit
+                        WHERE k.campaign_id = $1
+                        UNION ALL
+                        SELECT c.commit_id, c.parent_id
+                        FROM chain JOIN LATERAL (
+                            SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+                        ) c ON true
+                    )
+                    SELECT EXISTS (
+                        SELECT 1 FROM chain JOIN events e ON e.commit_id = chain.commit_id
+                        WHERE e.event_type = 'PCBound'
+                          AND e.payload->>'campaign_id' = $1
+                          AND e.payload->>'participant_id' = $2
+                    )
+                    """,
+                    campaign_id,
+                    participant_id,
+                )
+            )
+
     async def pc_seats(self, campaign_id: str) -> list[str]:
         """Participant ids seated as active PCs, in DURABLE BIND ORDER (docs/18 B10, D-39) — the
         arbiter ring order, recovered from the PCBound/PCReleased log so it is stable across
@@ -1135,7 +1242,9 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, c.depth
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (
+                        SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+                    ) c ON true
                 )
                 SELECT e.event_type, e.payload->>'participant_id' AS participant_id
                 FROM chain JOIN events e ON e.commit_id = chain.commit_id
@@ -1213,6 +1322,16 @@ class PostgresEventStore:
                 )
             )
         async with self.pool.acquire() as conn, conn.transaction():
+            await _lock_branch(conn, branch_id)  # before the checks, or two joins could both pass
+            seated = await conn.fetchval(
+                "SELECT actor_id FROM proj_pcs WHERE branch_id = $1 AND campaign_id = $2 "
+                "AND participant_id = $3 AND active",
+                branch_id,
+                campaign_id,
+                participant_id,
+            )
+            if seated is not None:  # the same participant joined twice at once
+                return str(seated)
             if adopt_actor_id is not None:
                 known = await conn.fetchval(
                     "SELECT 1 FROM proj_actors WHERE branch_id = $1 AND actor_id = $2",
@@ -1257,7 +1376,9 @@ class PostgresEventStore:
                     WHERE b.branch_id = ANY($1::text[])
                     UNION ALL
                     SELECT chain.origin, c.commit_id, c.parent_id
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (
+                        SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+                    ) c ON true
                 )
                 SELECT origin, max((e.world_time->>'day')::int) AS day
                 FROM chain JOIN events e ON e.commit_id = chain.commit_id
@@ -1277,7 +1398,9 @@ class PostgresEventStore:
                 WHERE b.branch_id = $1
                 UNION ALL
                 SELECT c.commit_id, c.parent_id
-                FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                FROM chain JOIN LATERAL (
+                    SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+                ) c ON true
             )
             SELECT max((e.world_time->>'day')::int)
             FROM chain JOIN events e ON e.commit_id = chain.commit_id
@@ -1288,8 +1411,27 @@ class PostgresEventStore:
 
     # --- the timeline ---
 
-    async def append_beat(self, branch_id: str, events: list[DomainEvent]) -> Commit:
+    async def append_beat(
+        self,
+        branch_id: str,
+        events: list[DomainEvent],
+        *,
+        expected_head: str | None = None,
+        sheets_read: dict[str, dict[str, Any] | None] | None = None,
+    ) -> Commit:
         async with self.pool.acquire() as conn, conn.transaction():
+            if expected_head is not None or sheets_read:
+                head = await _lock_branch(conn, branch_id)
+                if expected_head is not None and head != expected_head:
+                    raise StaleStateError("the story moved on meanwhile; read it again")
+                for actor_id, seen in (sheets_read or {}).items():
+                    now = await conn.fetchval(
+                        "SELECT sheet FROM proj_sheets WHERE branch_id = $1 AND actor_id = $2",
+                        branch_id,
+                        actor_id,
+                    )
+                    if now != seen:
+                        raise StaleStateError("the character changed meanwhile; read it again")
             return await self._append(conn, branch_id, events)
 
     async def _append(
@@ -1316,12 +1458,12 @@ class PostgresEventStore:
         commit_hash = compute_commit_hash(parent_hash, events)
         depth = parent_depth + 1
         await conn.execute(
-            "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, depth) "
-            "VALUES ($1, $2, $3, $4, $5)",
+            _INSERT_COMMIT,
             commit_id,
             branch["world_id"],
             parent_id,
             commit_hash,
+            HASH_VERSION,
             depth,
         )
         await self._insert_events(conn, commit_id, events)
@@ -1357,7 +1499,9 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, c.depth
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (
+                        SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+                    ) c ON true
                 ),
                 last_beat AS (
                     SELECT max(chain.depth) AS depth FROM chain
@@ -1386,7 +1530,9 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, chain.depth + 1
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (
+                        SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+                    ) c ON true
                 )
                 SELECT e.payload
                 FROM chain
@@ -1401,6 +1547,43 @@ class PostgresEventStore:
         # rows are newest-first; present oldest-first for chat reconstruction.
         return [BeatResolvedPayload(**r["payload"]) for r in reversed(rows)]
 
+    async def synopses(
+        self, branch_id: str, *, skip: int, first: int, last: int
+    ) -> list[BeatResolvedPayload]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                WITH RECURSIVE chain AS (
+                    SELECT c.commit_id, c.parent_id, c.depth
+                    FROM branches b JOIN commits c ON c.commit_id = b.head_commit
+                    WHERE b.branch_id = $1
+                    UNION ALL
+                    SELECT c.commit_id, c.parent_id, c.depth
+                    FROM chain JOIN LATERAL (
+                        SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+                    ) c ON true
+                ),
+                told AS (
+                    SELECT e.payload - 'narration' AS payload,
+                           row_number() OVER (ORDER BY chain.depth DESC, e.seq DESC) AS back
+                    FROM chain JOIN events e ON e.commit_id = chain.commit_id
+                    WHERE e.event_type = 'BeatResolved'
+                ),
+                kept AS (
+                    SELECT payload, back,
+                           row_number() OVER (ORDER BY back) AS newest,
+                           row_number() OVER (ORDER BY back DESC) AS oldest
+                    FROM told WHERE back > $2 AND payload->>'synopsis' <> ''
+                )
+                SELECT payload FROM kept WHERE newest <= $4 OR oldest <= $3 ORDER BY back DESC
+                """,
+                branch_id,
+                skip,
+                first,
+                last,
+            )
+        return [BeatResolvedPayload(**{**r["payload"], "narration": ""}) for r in rows]
+
     async def beat_records(self, branch_id: str, limit: int) -> list[BeatRecord]:
         """The last `limit` beats on the branch, oldest first, each with what its commit said
         (D-115): its checks, mode, what it created and the plots that moved until the next beat.
@@ -1414,7 +1597,9 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, chain.depth + 1
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (
+                        SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+                    ) c ON true
                 ),
                 beats AS (
                     SELECT chain.depth
@@ -1764,7 +1949,9 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, c.depth
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (
+                        SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+                    ) c ON true
                 )
                 SELECT commit_id, depth FROM chain ORDER BY depth DESC LIMIT $2
                 """,
@@ -1844,7 +2031,9 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, c.depth
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (
+                        SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+                    ) c ON true
                 )
                 SELECT e.event_id, e.seq, e.event_type, e.entity_refs, e.world_time,
                        e.caused_by, e.payload, ch.depth
@@ -2550,7 +2739,9 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, c.depth
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (
+                        SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+                    ) c ON true
                 )
                 SELECT e.payload FROM events e JOIN chain ch ON e.commit_id = ch.commit_id
                 WHERE e.event_type = 'CampaignStarted'
@@ -2727,7 +2918,9 @@ class PostgresEventStore:
                 SELECT commit_id, parent_id, depth FROM commits WHERE commit_id = $1
                 UNION ALL
                 SELECT c.commit_id, c.parent_id, c.depth
-                FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                FROM chain JOIN LATERAL (
+                    SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+                ) c ON true
             )
             SELECT commit_id, depth FROM chain ORDER BY depth ASC
             """,
@@ -2925,6 +3118,17 @@ class PostgresEventStore:
                 *args,
             )
             return [dict(r) for r in rows]
+
+    async def forget_llm_responses(self, older_than_days: int) -> int:
+        if older_than_days < 0:
+            raise ValueError("days must not be negative")
+        async with self.pool.acquire() as conn:
+            done = await conn.execute(
+                "UPDATE llm_calls SET response = NULL WHERE response IS NOT NULL "
+                "AND created_at < now() - make_interval(days => $1)",
+                older_than_days,
+            )
+        return int(done.split()[-1])
 
     async def recent_llm_calls(
         self,

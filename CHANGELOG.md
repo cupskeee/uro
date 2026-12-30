@@ -8,7 +8,54 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
 
 ## [Unreleased]
 
+What three independent reviews of the engine found. Run `uro db migrate` (032, one column).
+
+**Before you upgrade.** A player's token now reaches only campaigns it has a character in; an
+outcome report, and any web page on another origin than the server's, needs an `--admin-token` and
+a `--cors-origin`. A request body or a pack with a field nothing reads is refused. Nothing a
+running operator client sends should change.
+
+### Security
+- **A world pack can no longer run code.** Its prompt templates were rendered without a sandbox; a
+  pack or bundle from someone else could reach Python. They are sandboxed now, and a broken or
+  misnamed one is refused at import (D-137). If you imported packs you didn't write, upgrade.
+- **A campaign is for who plays in it (D-141).** Every campaign read, the dry-run, notes and the
+  play socket need a character there, a token minted for it, or an operator. Reporting an outcome is
+  operator-only. The socket refuses pages from other origins. A player whose character was released
+  can read the story, and no longer plays whoever joined after them.
+- **A dry-run no longer shows the roll to come (D-140).**
+- `uro serve` takes its tokens from `URO_TOKENS` and `URO_ADMIN_TOKENS` too, out of sight of `ps`.
+
+### Fixed
+- **A change to a character made while a turn was being told is no longer erased (D-139).** The turn
+  is refused instead, and says so. The world's counters, joins and endings are checked the same way.
+- **One rate limit no longer costs a turn what it established (D-143).** Passing failures are tried
+  again, and a turn that still lost something says so in `degraded`.
+- **Long stories are fast again.** Reading a branch back scanned every commit at each step: a turn at
+  1,500 commits spent about 550 ms in the database, now about 85.
+- A malformed or unknown frame on the play socket gets an `error` frame instead of a dropped
+  connection or silence, and an empty intent is `intent_rejected` with a `reason`. One frame with
+  half a surrogate pair no longer silences every socket on the campaign.
+- A time-skip or a marker that loses to a removal is a 404, not a 500.
+- Texts a player sends are at most 8,000 characters.
+- `/openapi.json` says the server's real version.
+
+### Added
+- **The narrator knows the player's character (D-144)**: their name, what they carry, how they stand,
+  through a ruleset's optional `sheet_lines(sheet)`.
+- **Who is really there (D-145)** and **the story so far, a sentence a turn (D-146)**: `scene` and
+  `synopsis` on each saved beat, written in the extractor's one call.
+- `uro world verify <world>` recomputes its commit hashes (D-138).
+- `uro db trim-calls --days N` drops what models answered in older calls and keeps their counts.
+- `error: {status, message, problems}` on every refused request, beside `detail` (D-142).
+
 ### Changed
+- The narrator's prompt is fuller, and the planner is asked for less, in the bound game's own words;
+  it no longer waits for the memory search (D-147). A world that replaces `narrator.system.j2` keeps
+  its own.
+- Exported bundles are `v: 2`; older ones still import.
+- A pack that names a place, faction or entity it doesn't have is refused.
+- DB tests fail instead of skipping in CI or when `URO_DATABASE_URL` is set; any test stops at 60 s.
 - `examples/hello_uro` uses `URO_DATABASE_URL` when it is set, instead of always the local `uro`.
 - Two of the four example games, the one-off scripts and the live-run notes left the repo.
 

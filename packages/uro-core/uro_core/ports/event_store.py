@@ -23,6 +23,7 @@ from uro_core.timeline.models import (
     Campaign,
     Commit,
     LineageEntry,
+    LogCheck,
     Marker,
     World,
 )
@@ -148,8 +149,18 @@ class EventStore(Protocol):
         events yet is ABSENT from the map (callers default it to 0). Empty input → {}."""
         ...
 
-    async def append_beat(self, branch_id: str, events: list[DomainEvent]) -> Commit:
-        """Append one beat commit to the branch head and advance it — one transaction."""
+    async def append_beat(
+        self,
+        branch_id: str,
+        events: list[DomainEvent],
+        *,
+        expected_head: str | None = None,
+        sheets_read: dict[str, dict[str, Any] | None] | None = None,
+    ) -> Commit:
+        """Append one beat commit to the branch head and advance it — one transaction. A sheet or a
+        counter is written whole, so a writer that worked it out from what it read says what that
+        was (D-139): `expected_head`, the head it read at, or `sheets_read`, the sheets themselves
+        (None: the actor had none). `StaleStateError`, and nothing saved, if either has changed."""
         ...
 
     async def amend_sheet(
@@ -175,6 +186,14 @@ class EventStore(Protocol):
         """In-fiction days the clock moved OUTSIDE play since the branch's newest beat (D-84): the
         days of every TimeAdvanced after it, except an intent's own (caused by `player_action`
         with reason `play`, which its beat already narrated). 0 when there's no beat yet."""
+        ...
+
+    async def synopses(
+        self, branch_id: str, *, skip: int, first: int, last: int
+    ) -> list[BeatResolvedPayload]:
+        """The beats behind the newest `skip`, oldest first, that have a synopsis (D-146): the
+        `first` ones the story opened with and the `last` ones before the window. Their narration
+        is left out."""
         ...
 
     async def beat_records(self, branch_id: str, limit: int) -> list[BeatRecord]:
@@ -207,6 +226,11 @@ class EventStore(Protocol):
         — it never bills/caps. Empty table → []."""
         ...
 
+    async def forget_llm_responses(self, older_than_days: int) -> int:
+        """Drop what models answered in calls older than this, keeping each call's counts, so
+        usage still adds up (D-143). Returns how many."""
+        ...
+
     async def recent_llm_calls(
         self,
         *,
@@ -229,6 +253,11 @@ class EventStore(Protocol):
 
     async def create_marker(self, world_id: str, name: str, branch_id: str) -> Marker:
         """Name a branch's current head (docs/03) and snapshot it as a fork root."""
+        ...
+
+    async def verify_world(self, world_id: str) -> LogCheck:
+        """Recompute the world's commit hashes from its stored events (D-138). ValueError for an
+        unknown world."""
         ...
 
     async def list_markers(self, world_id: str) -> list[Marker]: ...

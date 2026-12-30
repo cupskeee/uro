@@ -21,6 +21,7 @@ ruleset method is a pure function of its inputs and the Rng. A fork taken mid-fi
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -51,6 +52,8 @@ from uro_core.rulesets.base import (
     turn_acts,
 )
 from uro_core.rulesets.rng import Rng
+
+logger = logging.getLogger(__name__)
 
 _MAX_TURNS = 200
 
@@ -317,6 +320,27 @@ def fighters_of(started: dict[str, Any], log: list[dict[str, Any]]) -> list[Comb
         *(Combatant.model_validate(c) for c in started.get("combatants", [])),
         *(Combatant.model_validate(e["combatant"]) for e in log if "combatant" in e),
     ]
+
+
+def still_held(
+    ruleset: Ruleset | None, started: dict[str, Any], log: list[dict[str, Any]]
+) -> set[str]:
+    """Who an open fight still holds (D-114): everyone in it, less the player characters who left
+    while it went on. Everyone, when the fight is another ruleset's or doesn't replay."""
+    fighters = fighters_of(started, log)
+    everyone = {c.actor_id for c in fighters}
+    rid = started.get("ruleset_id")
+    if ruleset is None or (rid and rid != ruleset.id):
+        return everyone
+    try:
+        state, _, _ = replay_fight(ruleset, started, log)
+        now = standing(ruleset, state)
+    except Exception:  # a fight this ruleset (or these settings) can't rebuild: hold all
+        logger.warning("fight %s doesn't replay; holding all in it", started.get("encounter_id"))
+        return everyone
+    if now is None:
+        return everyone
+    return {c.actor_id for c in fighters if not c.is_pc or c.actor_id in now}
 
 
 def open_fight(

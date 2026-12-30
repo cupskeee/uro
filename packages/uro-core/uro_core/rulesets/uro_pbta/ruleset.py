@@ -38,6 +38,7 @@ from uro_core.rulesets.base import (
     EncounterState,
     SpecProblem,
     ThreatScale,
+    best_and_worst,
 )
 from uro_core.rulesets.base import Sheet as SheetDict
 from uro_core.rulesets.five_words import FIVE_WORDS
@@ -152,6 +153,12 @@ class UroPbtA:
     def threat_scale(self) -> ThreatScale:
         """The five fight words (D-116); `_THREAT` says what each means here."""
         return FIVE_WORDS
+
+    def sheet_lines(self, sheet: SheetDict) -> list[str]:
+        """The character for the narrator (D-144)."""
+        s = Sheet.model_validate(sheet)
+        lines = [f"Harm: {s.harm} of {_HARM_MAX}", *best_and_worst(s.stats)]
+        return [*lines, "Conditions: " + ", ".join(s.conditions)] if s.conditions else lines
 
     def sheet_schema(self) -> dict[str, Any]:
         return Sheet.model_json_schema()

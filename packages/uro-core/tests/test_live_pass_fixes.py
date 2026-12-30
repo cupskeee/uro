@@ -22,7 +22,8 @@ async def test_a_known_untagged_person_takes_the_first_danger_word_shown(
         events = await run_gauntlet(
             store, branch, Extraction(actors=[actor]), threat_words=FIVE_WORDS.words
         )
-        await store.append_beat(branch, events)
+        if events:
+            await store.append_beat(branch, events)
         return [e.event_type for e in events]
 
     assert await play(ProposedActor(name="Halvard Brenn")) == ["ActorCreated"]  # named, bare

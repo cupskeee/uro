@@ -30,6 +30,7 @@ from uro_core.domain.events import (
     sheet_updated,
 )
 from uro_core.domain.ids import new_id
+from uro_core.pipeline.encounter import still_held
 from uro_core.ports.projections import EngineStore
 from uro_core.providers.base import Message
 from uro_core.rulesets.base import (
@@ -533,6 +534,11 @@ async def answer_character_choice(
     if sheet is None:
         raise CharSpecError([SpecProblem(loc=["choice_id"], message="no such pending choice")])
     ruleset = await resolve_for_campaign(store, campaign)
+    # A fight plays from the sheets its fighters entered with and writes them back when it ends:
+    # an answer given meanwhile would be lost (D-139)
+    for started, log in await store.open_encounters(campaign.branch_id):
+        if actor_id in still_held(ruleset, started, log):
+            raise ChoiceError("your character is in a fight; answer this when it is over")
     new = answer_choice(ruleset, sheet, choice_id, answer)
     cause = CausedBy(kind="player_action", participant_id=participant_id)
     try:

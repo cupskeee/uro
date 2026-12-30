@@ -391,3 +391,21 @@ def test_a_failure_carries_the_adapter_s_safe_detail() -> None:
     assert describe_failure(exc) == (
         "ProviderError — HTTP 400 invalid_request_error: temperature is not supported"
     )
+
+
+async def test_old_answers_can_be_dropped_and_the_counts_kept(store: PostgresEventStore) -> None:
+    stage = f"s-{new_id()}"
+    for _ in range(2):
+        await store.record_llm_call(
+            LLMCall(stage_tag=stage, prompt_hash="h", latency_ms=1, tokens_in=5, response="{}")
+        )
+    async with store.pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE llm_calls SET created_at = now() - interval '40 days' WHERE call_id = "
+            "(SELECT min(call_id) FROM llm_calls WHERE stage_tag = $1)",
+            stage,
+        )
+    assert await store.forget_llm_responses(30) >= 1
+    rows = await store.recent_llm_calls(stage=stage)
+    assert [r["response"] for r in rows] == ["{}", None]
+    assert [r["tokens_in"] for r in rows] == [5, 5]

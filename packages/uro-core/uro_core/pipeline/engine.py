@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, cast, get_args
 
 from pydantic import BaseModel, Field
@@ -21,6 +21,7 @@ from uro_core.domain.events import (
     CausedBy,
     DomainEvent,
     NoticedCue,
+    SceneTold,
     ThreadState,
     WorldTime,
     actor_created,
@@ -36,12 +37,13 @@ from uro_core.domain.events import (
     time_advanced,
 )
 from uro_core.domain.ids import new_id
-from uro_core.engines.rules import evaluate_agendas, evaluate_rules
+from uro_core.engines.rules import FiredAction, evaluate_agendas, evaluate_rules
 from uro_core.engines.rules_gauntlet import GauntletResult, run_rules_gauntlet
 from uro_core.errors import (
     EmptyNarrationError,
     PlannerError,
     ProviderError,
+    StaleStateError,
     UnboundParticipantError,
 )
 from uro_core.pipeline.encounter import (
@@ -52,6 +54,7 @@ from uro_core.pipeline.encounter import (
     open_fight,
     replay_fight,
     run_encounter,
+    still_held,
     take_turn,
 )
 from uro_core.pipeline.extraction import (
@@ -64,6 +67,8 @@ from uro_core.pipeline.extraction import (
     offered_suggestions,
     parse_extraction,
     run_gauntlet,
+    scene_told,
+    synopsis_of,
     touched_threads,
 )
 from uro_core.pipeline.mechanics import (
@@ -81,6 +86,7 @@ from uro_core.pipeline.pacing import (
     world_settings,
 )
 from uro_core.pipeline.plan import (
+    AskedPlan,
     BeatPlan,
     PlanMechanic,
     build_planner_messages,
@@ -89,6 +95,9 @@ from uro_core.pipeline.plan import (
 )
 from uro_core.pipeline.prompts import DEFAULT_ENV, PromptEnv
 from uro_core.pipeline.recall import (
+    STORY_LATEST,
+    STORY_OPENING,
+    CharacterCard,
     RecallBundle,
     assemble_recall,
     build_narrator_messages,
@@ -113,6 +122,7 @@ from uro_core.rulesets.base import (
     leaving_sheet,
     pending_choices,
     ruleset_contract_problem,
+    sheet_lines,
     standing,
     threat_scale,
     turn_acts,
@@ -127,10 +137,11 @@ logger = logging.getLogger(__name__)
 
 # The shapes the planner and extractor must return, for a provider that can enforce a schema
 # (Anthropic structured outputs). `parse_plan`/`parse_extraction` still validate every reply.
-_PLAN_SCHEMA = BeatPlan.model_json_schema()
+_PLAN_SCHEMA = AskedPlan.model_json_schema()
 _EXTRACTION_SCHEMA = Extraction.model_json_schema()
 _FOE_CHARS = 80  # of the words naming a foe the story showed (D-127)
 _EXCERPT = 500  # chars of an unusable LLM response kept in the warning log, for diagnosis
+_STALE_TRIES = 5  # times a rules pass is worked out again when another writer gets in first
 _MAX_CASCADE_HOPS = 3  # C6 (D-54): extra reaction hops a counter change may set off, per pass
 
 
@@ -178,6 +189,9 @@ class BeatResult(BaseModel):
     # D-122: the ruleset's cues the beat's narration showed happening to the acting character.
     # A report: the engine changed nothing because of one.
     cues: list[NoticedCue] = Field(default_factory=list)
+    # D-143: what this turn went without because a model call failed: `extraction` (what the story
+    # established was not recorded), `recall` (older memories weren't searched). [] normally.
+    degraded: list[str] = Field(default_factory=list)
 
 
 class EncounterWait(BaseModel):
@@ -341,6 +355,11 @@ class _Context(BaseModel):
     fight_outcomes: list[CheckOutcome] = Field(default_factory=list)
     # actor_id → the first sheet built this beat for a known NPC whose check needed one (D-114)
     first_sheets: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # actor_id → the sheet this beat's dice were rolled on, as the store had it (None: none yet).
+    # A sheet is committed whole, so the beat commits only if these still stand (D-139).
+    sheets_read: dict[str, dict[str, Any] | None] = Field(default_factory=dict)
+    degraded: list[str] = Field(default_factory=list)  # what a failed model call cost it (D-143)
+    preview: bool = False  # a dry-run: it rolls dice of its own (D-140)
     directives: str = ""
     suggestions: list[str] = Field(default_factory=list)
     # The PC the ACTING participant drives this beat (OQ-7) — resolved once from participant_id and
@@ -364,6 +383,35 @@ class _Context(BaseModel):
     waiting: EncounterWait | None = None
 
 
+class _Told(BaseModel):
+    """What reading the narration found (the extractor's answer, past the gauntlet)."""
+
+    events: list[DomainEvent] = Field(default_factory=list)
+    threads: list[str] = Field(default_factory=list)  # live plots it brought into play (D-95)
+    cues: list[NoticedCue] = Field(default_factory=list)
+    suggestions: list[str] = Field(default_factory=list)
+    synopsis: str = ""
+    scene: SceneTold | None = None
+
+
+def _fighters(ctx: _Context, events: list[DomainEvent]) -> frozenset[str]:
+    """Who has been in the fight a beat is part of: one already open, or one these events began."""
+    ids = {c.actor_id for c in fighters_of(*ctx.fight)} if ctx.fight is not None else set()
+    for e in events:
+        if e.event_type == "EncounterStarted":
+            ids |= set(e.payload.get("participants", []))
+    return frozenset(ids)
+
+
+def _sheets_relied_on(ctx: _Context, events: list[DomainEvent]) -> dict[str, dict[str, Any] | None]:
+    """The sheets a beat read and now writes over, or takes into a fight that will (D-139)."""
+    kept = {str(e.payload["actor_id"]) for e in events if e.event_type == "SheetUpdated"}
+    for e in events:
+        if e.event_type == "EncounterStarted":
+            kept |= {str(c["actor_id"]) for c in e.payload.get("combatants", [])}
+    return {a: sheet for a, sheet in ctx.sheets_read.items() if a in kept}
+
+
 class _Shared:
     """What an Engine shares with its `with_ruleset` siblings: one router (a reload reaches every
     sibling), the per-branch style cache, and the per-branch react locks."""
@@ -382,8 +430,8 @@ class _Shared:
         # Round-robin serializes distinct-participant WS beats but NOT the un-arbitered Chronicler
         # POST path nor one participant on two connections — this lock covers both within a
         # process, and is SHARED by sibling engines so a second ruleset can't open a second lock
-        # on the same branch. Cross-PROCESS serialization stays the named P7 `expected_head`
-        # deferral.
+        # on the same branch. Another PROCESS's writes are caught at the commit instead
+        # (`expected_head`, D-139).
         self.react_locks: dict[str, asyncio.Lock] = {}
 
 
@@ -527,7 +575,12 @@ class Engine:
         return self._style_cache[branch_id]
 
     async def _recall(
-        self, branch_id: str, intent_text: str, participant_id: str = "", world_ref: str = ""
+        self,
+        branch_id: str,
+        intent_text: str,
+        participant_id: str = "",
+        world_ref: str = "",
+        pc_actor_id: str = "",
     ) -> RecallBundle:
         """Structured recall + semantic recall of older beats (docs/04) + the acting player's
         out-of-world notes (B8).
@@ -546,13 +599,61 @@ class Engine:
             self._recency,
             participant_id=participant_id,
             world_ref=world_ref,
+            pc_actor_id=pc_actor_id,
         )
         try:  # days the clock moved outside play since the last scene (D-84), for the narrator
             recall.days_since_last_scene = await self._store.days_since_last_beat(branch_id)
         except Exception as exc:  # best-effort, like semantic recall
             logger.warning("couldn't read the days since the last scene: %s", exc)
-        if self._semantic_k <= 0:  # semantic recall off (review: the over-fetch let k=0 through)
-            return recall
+        if recall.days_since_last_scene > 0:
+            recall.scene = None  # that scene is over (`time_passed_line`): nobody is still in it
+        try:  # the story before the window, a sentence a turn (D-146)
+            recall.story = await self._story_so_far(branch_id, pc_actor_id)
+        except Exception as exc:
+            logger.warning("couldn't read the story so far: %s", exc)
+        return recall
+
+    async def _story_so_far(self, branch_id: str, pc_actor_id: str) -> list[str]:
+        beats = await self._store.synopses(
+            branch_id, skip=self._recency, first=STORY_OPENING, last=STORY_LATEST
+        )
+        if not {b.pc_actor_id for b in beats if b.pc_actor_id} - {pc_actor_id}:
+            return [b.synopsis for b in beats]
+        # "You" is whoever's turn it was: another player at the table, or who played this story
+        # before a What if gave it to someone new.
+        names = {a.actor_id: a.name for a in await self._store.list_actors(branch_id)}
+        return [
+            f'({names[b.pc_actor_id]}\'s turn: "you" is {names[b.pc_actor_id]}) {b.synopsis}'
+            if b.pc_actor_id in names
+            else b.synopsis
+            for b in beats
+        ]
+
+    async def _character_card(self, branch_id: str, pc_actor_id: str) -> CharacterCard | None:
+        """The acting character for the narrator (D-144). Best-effort: told without it."""
+        if self._bare or not pc_actor_id:
+            return None
+        try:
+            actor = await self._store.get_actor(branch_id, pc_actor_id)
+            if actor is None:
+                return None
+            sheet = await self._store.get_sheet(branch_id, pc_actor_id)
+            held = await self._store.holdings(branch_id, pc_actor_id)
+            return CharacterCard(
+                name=actor.name,
+                role=actor.role,
+                lines=sheet_lines(self._ruleset, sheet),
+                holds=[str(h["name"]) for h in held],
+            )
+        except Exception as exc:
+            logger.warning("couldn't read the character for the narrator: %s", exc)
+            return None
+
+    async def _add_memories(self, branch_id: str, intent_text: str, recall: RecallBundle) -> None:
+        """Semantic recall of older beats, into `recall`. The planner doesn't read them, so this
+        runs while it plans (D-147): neither waits on the other. Best-effort: never raises."""
+        if self._bare or self._semantic_k <= 0:  # off (review: the over-fetch let k=0 through)
+            return
         recent_texts = {b.narration for b in recall.recent_beats}
         try:
             vectors = await self._router.embed(
@@ -562,7 +663,7 @@ class Engine:
             if not vector or not any(
                 vector
             ):  # empty response or zero-norm (no words) → recall nothing
-                return recall
+                return
             # Over-fetch by the recency window: the nearest memories are often beats still IN the
             # window (dropped below), and fetching only k left 0-2 old memories mid-scene
             # (measured, D-75). Old memories are what semantic recall is for.
@@ -571,7 +672,9 @@ class Engine:
             )
         except Exception as exc:  # best-effort; structured recall stands
             logger.warning("semantic recall failed, using structured recall only: %s", exc)
-            return recall
+            # (a model with no embeddings at all is a setting, not a turn gone wrong)
+            recall.search_failed = isinstance(exc, ProviderError) and not exc.unsupported
+            return
         # Drop recency-window overlaps and byte-identical dupes; semantic recall is for OLD beats.
         seen: set[str] = set()
         for hit in hits:
@@ -581,7 +684,6 @@ class Engine:
             recall.memories.append(hit.text)
             if len(recall.memories) == self._semantic_k:
                 break
-        return recall
 
     async def run_beat(
         self,
@@ -702,7 +804,12 @@ class Engine:
             combatants = fighters_of(started, turns)
             events, traces = await self._fight_events(campaign, ctx, step, combatants)
             ctx.paced_thread = None
+            ctx.recall.scene = None  # from before the fight: it knows nothing of who is in it
             ctx.mechanics_traces = traces
+            if ctx.recall.character is not None:  # how they stand in the fight, not before it
+                state, _, _ = replay_fight(self._ruleset, started, turns)
+                now = self._ruleset.sheets(state).get(ctx.pc_actor_id)
+                ctx.recall.character.lines = sheet_lines(self._ruleset, now)
             messages = build_narrator_messages(
                 ctx.recall,
                 intent_text,
@@ -729,6 +836,7 @@ class Engine:
             if resolved is not None:  # a valid fight formed; otherwise fall through to free-roam
                 events, traces = resolved
                 ctx.paced_thread = None  # a fight beat names no quiet plot (D-95)
+                ctx.recall.scene = None  # the one attacked may not have been in it
                 # Surface the fight's deterministic rounds in BeatResult.check_traces too: the
                 # encounter path resolves outside the free-roam gate, so without this a combat beat
                 # reports 0 checks despite rich mechanics (B9). Extend, don't overwrite — a mixed
@@ -769,6 +877,8 @@ class Engine:
         plan: BeatPlan | None = None,
         action: TurnChoice | None = None,
         modifiers: dict[str, Any] | None = None,
+        *,
+        preview: bool = False,
     ) -> _Context:
         """Context assembly [1] + (when a ruleset is bound) plan [2] + mechanics gate [3].
         The plan/gate run before any prose streams, so a re-ask replan is still free (docs/13).
@@ -782,10 +892,34 @@ class Engine:
         reads_intent = not self._bare and await self._clock_from_intent(campaign.branch_id)
         cue_days, cue_evidence = day_cue(intent_text) if reads_intent else (0, "")
         world_day = await self._store.current_world_time(campaign.branch_id) if cue_days else 0
-        recall = await self._recall(
-            campaign.branch_id, intent_text, participant_id, campaign.world_id
-        )
         pc_actor_id = await self._acting_pc(campaign, participant_id)
+        recall = await self._recall(
+            campaign.branch_id, intent_text, participant_id, campaign.world_id, pc_actor_id
+        )
+        recall.character = await self._character_card(campaign.branch_id, pc_actor_id)
+        search = asyncio.create_task(self._add_memories(campaign.branch_id, intent_text, recall))
+        try:
+            ctx = await self._decided(
+                campaign, intent_text, recall, pc_actor_id, plan, action, modifiers, preview
+            )
+            await search
+        finally:
+            search.cancel()  # the turn was refused, or stopped: nobody waits for its memories
+        ctx.cue_days, ctx.cue_evidence, ctx.world_day = cue_days, cue_evidence, world_day
+        return ctx
+
+    async def _decided(
+        self,
+        campaign: Campaign,
+        intent_text: str,
+        recall: RecallBundle,
+        pc_actor_id: str,
+        plan: BeatPlan | None,
+        action: TurnChoice | None,
+        modifiers: dict[str, Any] | None,
+        preview: bool,
+    ) -> _Context:
+        """Plan [2] and mechanics [3], once what the engine knows is assembled."""
         # bare = a raw-transcript GM: no threads, no director
         paced = (
             None
@@ -803,9 +937,6 @@ class Engine:
             return _Context(
                 recall=recall,
                 pc_actor_id=pc_actor_id,
-                cue_days=cue_days,
-                cue_evidence=cue_evidence,
-                world_day=world_day,
                 paced_thread=paced,
             )
         fight = await self._fight_for(campaign, pc_actor_id, action)
@@ -813,7 +944,6 @@ class Engine:
             return _Context(
                 recall=recall,
                 pc_actor_id=pc_actor_id,
-                world_day=world_day,
                 fight=fight,
                 choice=action,
                 fight_opens=False,
@@ -827,7 +957,7 @@ class Engine:
             if errors:
                 raise PlannerError(f"supplied plan invalid: {'; '.join(errors)}")
         gate = await self._mechanics(
-            campaign, plan, recall, pc_actor_id, check_modifiers(modifiers)
+            campaign, plan, recall, pc_actor_id, check_modifiers(modifiers), preview=preview
         )
         return _Context(
             recall=recall,
@@ -835,13 +965,12 @@ class Engine:
             mechanics_traces=[c.trace for c in gate.checks],
             check_sheets=gate.sheets,
             first_sheets=gate.built,
+            sheets_read=gate.read,
+            preview=preview,
             checks=gate.resolved,
             directives=plan.narration_directives,
             suggestions=plan.suggestions,
             pc_actor_id=pc_actor_id,
-            cue_days=cue_days,
-            cue_evidence=cue_evidence,
-            world_day=world_day,
             paced_thread=paced,
         )
 
@@ -888,22 +1017,7 @@ class Engine:
         left it (beaten or away) while it went on. Those are free to play on; their sheets were
         committed as they left. A ruleset that doesn't say who stands holds everyone to the end,
         and so does a fight this engine's ruleset can't replay."""
-        fighters = fighters_of(started, log)
-        everyone = {c.actor_id for c in fighters}
-        rid = started.get("ruleset_id")
-        if self._ruleset is None or (rid and rid != self._ruleset.id):
-            return everyone
-        try:
-            state, _, _ = replay_fight(self._ruleset, started, log)
-            now = standing(self._ruleset, state)
-        except Exception:  # a fight this ruleset (or these settings) can't rebuild: hold all
-            logger.warning(
-                "fight %s doesn't replay; holding all in it", started.get("encounter_id")
-            )
-            return everyone
-        if now is None:
-            return everyone
-        return {c.actor_id for c in fighters if not c.is_pc or c.actor_id in now}
+        return still_held(self._ruleset, started, log)
 
     async def abandon_fight(
         self, campaign: Campaign, participant_id: str | None = None
@@ -1060,7 +1174,13 @@ class Engine:
         # Unbound participant. Decide by how many PCs the campaign has:
         pcs = await self._store.campaign_pcs(campaign.campaign_id)
         if len(pcs) == 1:
-            return pcs[0]  # SOLO fallback — the one PC is safe to act as
+            # SOLO fallback — the one PC is safe to act as, unless this participant had a
+            # character here that was released: then the one PC is someone else's (D-141)
+            if await self._store.has_seat(campaign.campaign_id, participant_id):
+                raise UnboundParticipantError(
+                    f"participant {participant_id!r} no longer has a character in this campaign"
+                )
+            return pcs[0]
         if len(pcs) >= 2:  # PARTY — refuse rather than silently drive another player's PC
             raise UnboundParticipantError(
                 f"participant {participant_id!r} has no PC in this party campaign — "
@@ -1089,8 +1209,9 @@ class Engine:
     ) -> list[DomainEvent]:
         """Dry-run a beat (docs/09 creator loop): run the full pipeline — plan, narrate, extract —
         but DO NOT commit. Returns the would-be events for inspection (the event diff). Nothing
-        enters the append-only log, so the campaign state is untouched. Pass `plan` for B9."""
-        ctx = await self._context(campaign, participant_id, intent_text, plan)
+        enters the append-only log, so the campaign state is untouched. Its dice are its own, never
+        the ones the real beat will roll (D-140). Pass `plan` for B9."""
+        ctx = await self._context(campaign, participant_id, intent_text, plan, preview=True)
         messages, encounter_events = await self._prepare_narration(campaign, ctx, intent_text)
         role = self._narration_role(ctx, encounter_events)
         stream = self._router.stream(
@@ -1139,7 +1260,9 @@ class Engine:
             except ValueError as exc:
                 raise ChoiceRefused(str(exc)) from exc
         else:
-            commit = await self._store.append_beat(campaign.branch_id, events)
+            commit = await self._store.append_beat(
+                campaign.branch_id, events, sheets_read=_sheets_relied_on(ctx, events)
+            )
         if on_appended is not None:
             on_appended(commit.commit_id)
         if not self._bare:
@@ -1173,6 +1296,7 @@ class Engine:
             encounter=ctx.waiting,
             choices=await self._choices(campaign.branch_id, ctx.pc_actor_id),
             cues=_cues(events),
+            degraded=ctx.degraded,
         )
 
     async def _choices(self, branch_id: str, actor_id: str) -> list[Choice]:
@@ -1243,9 +1367,9 @@ class Engine:
         Reads state as of the trigger commit (right after append_beat). The per-branch `_react_lock`
         serializes concurrent passes IN-PROCESS so `adjust_counter`'s read-modify-write can't lose
         an increment across the un-arbitered Chronicler POST path or a multi-connection participant
-        (computation-tier review, D-34); cross-process serialization is the P7 `expected_head`
-        deferral. Its whole effect is committed as events, so replay/fork re-applies them verbatim
-        and this is never re-run (cf. distill).
+        (computation-tier review, D-34); another process's write is caught at the commit
+        (`expected_head`, D-139). Its whole effect is committed as events, so replay/fork
+        re-applies them verbatim and this is never re-run (cf. distill).
         """
         async with self._react_lock(campaign.branch_id):
             await self._react_pass(campaign.branch_id, trigger_commit_id, trigger_events)
@@ -1263,24 +1387,54 @@ class Engine:
             if not pack.rules:
                 return
             world_day = await self._store.current_world_time(branch_id)
-            fired = await evaluate_rules(
-                self._store,
-                branch_id,
-                rules=pack.rules,
-                trigger_events=trigger_events,
-                world_day=world_day,
-            )
-            if not fired:
-                return
-            result = await run_rules_gauntlet(
-                self._store, branch_id, fired, trigger_commit=trigger_commit_id
-            )
-            _log_drops("reaction pass", result)
-            if result.events:
-                commit = await self._store.append_beat(branch_id, result.events)
-                await self._cascade(branch_id, pack, result.events, commit.commit_id, world_day)
+
+            async def fire() -> list[FiredAction]:
+                return await evaluate_rules(
+                    self._store,
+                    branch_id,
+                    rules=pack.rules,
+                    trigger_events=trigger_events,
+                    world_day=world_day,
+                )
+
+            done = await self._consequences(branch_id, fire, trigger_commit_id, "reaction pass")
+            if done is not None:
+                await self._cascade(branch_id, pack, *done, world_day)
         except Exception as exc:  # the trigger is durable — a reaction fault must not fail it
             logger.warning("reaction pass failed; the commit stands, no reactions: %s", exc)
+
+    async def _consequences(
+        self,
+        branch_id: str,
+        fire: Callable[[], Awaitable[list[FiredAction]]],
+        trigger_commit: str,
+        what: str,
+    ) -> tuple[list[DomainEvent], str] | None:
+        """Work out what the world's rules do and commit it: (events, commit id), or None when
+        nothing fires. A counter is written as its new value, so this commits only at the head it
+        was worked out from, and does it again when another writer got in first (D-139): it is
+        deterministic and costs no model call."""
+        for _ in range(_STALE_TRIES):
+            branch = await self._store.get_branch(branch_id)
+            fired = await fire()
+            if not fired:
+                return None
+            result = await run_rules_gauntlet(
+                self._store, branch_id, fired, trigger_commit=trigger_commit
+            )
+            _log_drops(what, result)
+            if not result.events:
+                return None
+            try:
+                commit = await self._store.append_beat(
+                    branch_id,
+                    result.events,
+                    expected_head=branch.head_commit if branch is not None else None,
+                )
+            except StaleStateError:
+                continue
+            return result.events, commit.commit_id
+        raise StaleStateError(f"the branch kept moving; gave up after {_STALE_TRIES} tries")
 
     async def _cascade(
         self,
@@ -1306,28 +1460,29 @@ class Engine:
             changes = [e for e in events if e.event_type == "CounterChanged"]
             if not changes:
                 return
-            fired = await evaluate_rules(
-                self._store, branch_id, rules=rules, trigger_events=changes, world_day=world_day
-            )
-            if not fired:
-                return
-            if hop == _MAX_CASCADE_HOPS:  # fail closed: stop, and say what didn't run
-                logger.warning(
-                    "reaction cascade stopped at %d hops; dropped %d further action(s) from %s",
-                    hop,
-                    len(fired),
-                    ", ".join(sorted({f.rule_id for f in fired})),
+
+            async def fire(changes: list[DomainEvent] = changes) -> list[FiredAction]:
+                return await evaluate_rules(
+                    self._store, branch_id, rules=rules, trigger_events=changes, world_day=world_day
                 )
+
+            if hop == _MAX_CASCADE_HOPS:  # fail closed: stop, and say what didn't run
+                dropped = await fire()
+                if dropped:
+                    logger.warning(
+                        "reaction cascade stopped at %d hops; dropped %d further action(s) from %s",
+                        hop,
+                        len(dropped),
+                        ", ".join(sorted({f.rule_id for f in dropped})),
+                    )
                 return
             hop += 1
-            result = await run_rules_gauntlet(
-                self._store, branch_id, fired, trigger_commit=commit_id
+            done = await self._consequences(
+                branch_id, fire, commit_id, f"reaction cascade hop {hop}"
             )
-            _log_drops(f"reaction cascade hop {hop}", result)
-            if not result.events:
+            if done is None:
                 return
-            commit = await self._store.append_beat(branch_id, result.events)
-            events, commit_id = result.events, commit.commit_id
+            events, commit_id = done
 
     def _react_lock(self, branch_id: str) -> asyncio.Lock:
         lock = self._react_locks.get(branch_id)
@@ -1508,18 +1663,15 @@ class Engine:
             pack = RulePack(**raw)
             if not pack.agendas:
                 return
-            fired = await evaluate_agendas(
-                self._store, branch_id, agendas=pack.agendas, from_day=from_day, to_day=to_day
-            )
-            if not fired:
-                return
-            result = await run_rules_gauntlet(
-                self._store, branch_id, fired, trigger_commit=trigger_commit
-            )
-            _log_drops("agenda tick", result)
-            if result.events:
-                commit = await self._store.append_beat(branch_id, result.events)
-                await self._cascade(branch_id, pack, result.events, commit.commit_id, to_day)
+
+            async def fire() -> list[FiredAction]:
+                return await evaluate_agendas(
+                    self._store, branch_id, agendas=pack.agendas, from_day=from_day, to_day=to_day
+                )
+
+            done = await self._consequences(branch_id, fire, trigger_commit, "agenda tick")
+            if done is not None:
+                await self._cascade(branch_id, pack, *done, to_day)
         except Exception as exc:  # the clock's commit is durable — an agenda fault must not fail it
             logger.warning("agenda pass failed; the time passed stands, no agendas: %s", exc)
 
@@ -1618,7 +1770,12 @@ class Engine:
                     )
                 )
         if events:
-            await self._store.append_beat(branch_id, events)
+            rested = {e.payload["actor_id"] for e in events}
+            await self._store.append_beat(
+                branch_id,
+                events,
+                sheets_read={r["actor_id"]: r["sheet"] for r in rows if r["actor_id"] in rested},
+            )
 
     async def _beat_events(
         self,
@@ -1636,6 +1793,8 @@ class Engine:
                 f"provider produced no narration for a beat by {participant_id}"
             )
         beat_id = new_id()
+        if ctx.recall.search_failed:
+            ctx.degraded.append("recall")
         # What this beat's free-roam checks did to sheets (a push's strain, XP on a miss) — the
         # ruleset's own result, committed like an encounter's final sheets (D-61)
         ruleset_cause = CausedBy(kind="ruleset", beat_id=beat_id)
@@ -1680,16 +1839,22 @@ class Engine:
                     caused_by=cause,
                 )
             ]
+            synopsis, scene = "", None
             if ctx.fight_ends and not self._bare:
                 # D-133: the beat that ends a fight leaves the player in free play again, so the
                 # one who reads the narration offers what to do next. Nothing else it reads is
                 # kept: a fight's state is the ruleset's events alone.
-                *_, offered = await self._extract(
+                told = await self._extract(
                     campaign.branch_id,
                     await self._known_to_extractor(campaign.branch_id, intent_text, narration, ctx),
                     narration,
+                    pc_actor_id=ctx.pc_actor_id,
+                    lost=ctx.degraded,
+                    fight=encounter_events,
+                    fighters=_fighters(ctx, encounter_events),
                 )
-                ctx.suggestions = offered or ctx.suggestions
+                ctx.suggestions = told.suggestions or ctx.suggestions
+                synopsis, scene = told.synopsis, told.scene
             events: list[DomainEvent] = [
                 *(opening if ctx.fight_opens else []),
                 *check_events,  # before the fight, which started from these sheets
@@ -1702,24 +1867,29 @@ class Engine:
                     narration=narration,
                     pc_actor_id=ctx.pc_actor_id,
                     suggestions=ctx.suggestions,
+                    degraded=ctx.degraded,
+                    synopsis=synopsis,
+                    scene=scene,
                 ),
             ]
             extracted_n = 0
         else:
             # Free-roam: canonicalize prose through the extractor gauntlet. Bare mode records
             # only the transcript.
-            extracted, touched, cues, offered = (
-                ([], [], [], [])
+            told = (
+                _Told()
                 if self._bare
                 else await self._extract(
                     campaign.branch_id,
                     await self._known_to_extractor(campaign.branch_id, intent_text, narration, ctx),
                     narration,
+                    pc_actor_id=ctx.pc_actor_id,
+                    lost=ctx.degraded,
                 )
             )
             # D-128: what to do next is offered by the one who read the narration, when it offered
             # any; the planner's guesses, made before the turn was told, are only the fallback.
-            ctx.suggestions = offered or ctx.suggestions
+            ctx.suggestions = told.suggestions or ctx.suggestions
             events = [
                 beat_resolved(
                     beat_id=beat_id,
@@ -1727,16 +1897,19 @@ class Engine:
                     intent_text=intent_text,
                     narration=narration,
                     suggestions=ctx.suggestions,
-                    threads=touched,
+                    threads=told.threads,
                     paced_thread=ctx.paced_thread.thread_id if ctx.paced_thread else "",
                     pc_actor_id=ctx.pc_actor_id,
                     # what the game asked to be told of, when a character was there to do it
-                    cues=cues if ctx.pc_actor_id else [],
+                    cues=told.cues if ctx.pc_actor_id else [],
+                    degraded=ctx.degraded,
+                    synopsis=told.synopsis,
+                    scene=told.scene,
                 ),
                 *check_events,
-                *extracted,
+                *told.events,
             ]
-            extracted_n = len(extracted)
+            extracted_n = len(told.events)
         return events, extracted_n, beat_id
 
     async def _resolve_encounter(
@@ -1813,7 +1986,7 @@ class Engine:
             combatants.append(combatant)
 
         encounter_id = f"e:{new_id()}"
-        rng = await self._beat_rng(campaign)
+        rng = await self._beat_rng(campaign, preview=ctx.preview)
         if campaign.encounters == "turns" and any(c.is_pc for c in combatants):
             # D-112: the player picks their character's actions, one beat each
             step = open_fight(self._ruleset, combatants, rng, encounter_id=encounter_id)
@@ -1886,7 +2059,10 @@ class Engine:
         if await self._store.get_actor(branch, actor_id) is None:
             return None
         # a check earlier in this beat may have changed it (a push's strain): fight from that
-        sheet_dict = ctx.check_sheets.get(actor_id) or await self._store.get_sheet(branch, actor_id)
+        sheet_dict = ctx.check_sheets.get(actor_id)
+        if sheet_dict is None:
+            sheet_dict = await self._store.get_sheet(branch, actor_id)
+            ctx.sheets_read.setdefault(actor_id, sheet_dict)
         if sheet_dict is None:  # a known-but-unsheeted combatant: built from its spec (D-112)
             # (the one a check earlier in this beat rolled on, when there was one)
             sheet_dict = ctx.first_sheets.get(actor_id) or await self._first_sheet(branch, actor_id)
@@ -2073,12 +2249,15 @@ class Engine:
         recall: RecallBundle,
         pc_actor_id: str,
         modifiers: dict[str, Any] | None = None,
+        *,
+        preview: bool = False,
     ) -> MechanicsResult:
         """Mechanics gate [3]: resolve the plan's free-roam checks via the ruleset. No LLM."""
         assert self._ruleset is not None
         actor_ids = {pc_actor_id} if pc_actor_id else set()
         actor_ids |= {m.actor for m in plan.mechanics if m.actor}
         sheets: dict[str, dict[str, Any]] = {}
+        read: dict[str, dict[str, Any] | None] = {}
         built: dict[str, dict[str, Any]] = {}
         for aid in actor_ids:
             if aid != pc_actor_id and await self._store.is_pc(campaign.branch_id, aid):
@@ -2086,7 +2265,7 @@ class Engine:
                 # the same rule as the fight path's PvP guard): left unsheeted, the gate skips it.
                 logger.info("check on %r skipped: it is another participant's PC", aid)
                 continue
-            sheet = await self._store.get_sheet(campaign.branch_id, aid)
+            sheet = read[aid] = await self._store.get_sheet(campaign.branch_id, aid)
             if (
                 sheet is None
                 and aid != pc_actor_id
@@ -2102,7 +2281,7 @@ class Engine:
             # than silently skip. (world new / campaign new sheet the PC; this is an edge.)
             logger.warning("ruleset-bound beat: PC %r has no sheet; checks skipped", pc_actor_id)
         held = {aid: await self._holdings(campaign.branch_id, aid) for aid in sheets}
-        rng = await self._beat_rng(campaign)
+        rng = await self._beat_rng(campaign, preview=preview)
         gate = resolve_mechanics(
             self._ruleset, plan, sheets, pc_actor_id, rng, holdings=held, modifiers=modifiers
         )
@@ -2110,6 +2289,7 @@ class Engine:
         # and is reported (CheckResolved), but costs and advancement are a player character's, as
         # in a fight (D-63).
         gate.sheets = {k: v for k, v in gate.sheets.items() if k == pc_actor_id}
+        gate.read = read
         rolled = {r.actor_id for r in gate.resolved}
         gate.built = {k: v for k, v in built.items() if k in rolled}  # only sheets a check used
         return gate
@@ -2131,7 +2311,7 @@ class Engine:
             logger.warning("actor %r: its spec doesn't build (%s); its hint alone", actor_id, exc)
             return build_character(self._ruleset, CharSpec(threat=threat), Rng(0))
 
-    async def _beat_rng(self, campaign: Campaign) -> Rng:
+    async def _beat_rng(self, campaign: Campaign, *, preview: bool = False) -> Rng:
         """A per-beat seeded Rng from the campaign SEED + the commit DEPTH it builds on (G-3).
 
         The RNG STREAM is now a pure function of (seed, depth): the seed is fixed at campaign
@@ -2146,7 +2326,9 @@ class Engine:
         fight even triggers) can itself vary."""
         branch = await self._store.get_branch(campaign.branch_id)
         depth = branch.head_depth if branch else 0
-        digest = hashlib.sha256(f"{campaign.seed}:{depth}".encode()).hexdigest()
+        # a dry-run never shows the dice the real beat will roll (D-140)
+        stream = f"{campaign.seed}:{depth}:preview" if preview else f"{campaign.seed}:{depth}"
+        digest = hashlib.sha256(stream.encode()).hexdigest()
         return Rng(int(digest[:12], 16))
 
     async def _remember(
@@ -2196,21 +2378,35 @@ class Engine:
         read fails."""
         try:
             return await assemble_recall(
-                self._store, branch_id, f"{intent_text}\n{narration}", self._recency
+                self._store,
+                branch_id,
+                f"{intent_text}\n{narration}",
+                self._recency,
+                pc_actor_id=ctx.pc_actor_id,
             )
         except Exception as exc:
             logger.warning("couldn't widen the extractor's known state: %s", exc)
             return ctx.recall
 
     async def _extract(
-        self, branch_id: str, recall: RecallBundle, narration: str
-    ) -> tuple[list[DomainEvent], list[str], list[NoticedCue], list[str]]:
+        self,
+        branch_id: str,
+        recall: RecallBundle,
+        narration: str,
+        *,
+        pc_actor_id: str = "",
+        lost: list[str] | None = None,
+        fight: list[DomainEvent] | None = None,
+        fighters: frozenset[str] = frozenset(),
+    ) -> _Told:
         """Extract state from prose through the gauntlet. Up to 2 re-asks on unparseable
         output (docs/13, mirroring the planner); exhausting them → narration-only beat (state
         integrity is never sacrificed to keep prose, and prose is never lost to keep state).
         Also returns the live threads the beat brought into play (D-95) and the bound ruleset's
         cues the narration showed (D-122), both for its BeatResolved, and what the player might
-        do next given what was just told (D-128)."""
+        do next given what was just told (D-128). Names itself in `lost` when nothing could be
+        extracted (D-143). A beat that ends a fight gives the `fight`'s events and who was in it:
+        it keeps those and none found here, so its scene may only name who they made."""
         _, env = await self._prompt_style(branch_id)
         # the bound ruleset's own threat scale (D-116); without a ruleset, the one this engine
         # was given (a campaign played without mechanics), else none
@@ -2234,9 +2430,11 @@ class Engine:
                     recorder=self._recorder,
                 )
             except ProviderError as exc:
-                # A call failure is the adapter's to retry, not ours — bail to narration-only.
+                # The router has already tried again (D-143) — bail to narration-only, and say so.
                 logger.warning("extractor call failed; committing narration-only beat: %s", exc)
-                return [], [], [], []
+                if lost is not None:
+                    lost.append("extraction")
+                return _Told()
             extraction = parse_extraction(raw)
             if extraction is not None:
                 policy = await self._store.get_extraction_policy()
@@ -2249,11 +2447,21 @@ class Engine:
                     threat_words=scale.words if scale else (),
                 )
                 touched = touched_threads(extraction, recall.active_threads, events)
-                return (
-                    events,
-                    touched,
-                    noticed_cues(extraction, declared),
-                    offered_suggestions(extraction),
+                return _Told(
+                    events=events,
+                    threads=touched,
+                    cues=noticed_cues(extraction, declared),
+                    suggestions=offered_suggestions(extraction),
+                    synopsis=synopsis_of(extraction),
+                    scene=await scene_told(
+                        self._store,
+                        branch_id,
+                        extraction,
+                        events if fight is None else fight,
+                        pc_actor_id,
+                        recall=recall,
+                        fighters=fighters,
+                    ),
                 )
             messages = [
                 *messages,
@@ -2271,4 +2479,6 @@ class Engine:
             _EXCERPT,
             raw[:_EXCERPT],
         )
-        return [], [], [], []
+        if lost is not None:
+            lost.append("extraction")
+        return _Told()

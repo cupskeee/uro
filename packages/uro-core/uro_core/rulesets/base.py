@@ -349,6 +349,38 @@ def sheet_reads(
     return dict(reads) if reads else None
 
 
+_SHEET_LINES = 12
+_SHEET_LINE_CHARS = 300
+
+
+def sheet_lines(ruleset: Any, sheet: Sheet | None) -> list[str]:
+    """What a sheet says of its character in the game's own words, for the narrator (D-144),
+    through the ruleset's optional `sheet_lines(sheet)`: how they stand, what they are good and
+    bad at, what they have in use. A few short lines. [] for a ruleset without the hook, a
+    character with no sheet, or one it can't read: the story is told without it."""
+    fn = getattr(ruleset, "sheet_lines", None)
+    if sheet is None or not callable(fn):
+        return []
+    try:
+        lines = [" ".join(str(line).split())[:_SHEET_LINE_CHARS] for line in fn(sheet)]
+    except Exception as exc:  # a plugin's description never fails a turn
+        logger.warning("ruleset sheet_lines failed; told without it: %s", type(exc).__name__)
+        return []
+    return [line for line in lines if line][:_SHEET_LINES]
+
+
+def best_and_worst(values: dict[str, int]) -> list[str]:
+    """`Best at: …` and `Worst at: …` from a character's ratings by name; nothing when all are the
+    same. Which way is up is the same in every game that has ratings to compare."""
+    if len(set(values.values())) < 2:
+        return []
+    top, low = max(values.values()), min(values.values())
+    return [
+        "Best at: " + ", ".join(k for k, v in values.items() if v == top),
+        "Worst at: " + ", ".join(k for k, v in values.items() if v == low),
+    ]
+
+
 def starting_holdings(ruleset: Any, spec: CharSpec) -> list[Holding]:
     """The things a spec gives its character to hold from the start (D-114: a kit the player
     picked), through the ruleset's optional `starting_holdings(spec)`. None for a ruleset without
