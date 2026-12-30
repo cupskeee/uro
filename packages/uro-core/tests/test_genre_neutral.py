@@ -3,6 +3,7 @@ person of standing, not a role word; History seeding speaks the pack's own words
 brings none can't be seeded. Halcyon Deep (a 2091 deep-sea station) is the non-fantasy check."""
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -28,6 +29,8 @@ def test_a_world_of_one_place_is_somewhere_to_be(tmp_path: Path) -> None:
     places = pack / "entities" / "places.yaml"
     station = places.read_text().split('- id: "p:halcyon"')[1].split("- id:")[0]
     places.write_text('- id: "p:halcyon"' + station.replace('  parent: "p:kaiko"\n', ""))
+    actors = pack / "entities" / "actors.yaml"  # everyone is at the one place left
+    actors.write_text(re.sub(r'location: "p:[a-z-]+"', 'location: "p:halcyon"', actors.read_text()))
     report = check_sufficiency(parse_pack(pack))
     geography = next(d for d in report.dimensions if d.name == "geography")
     assert geography.ok and report.grade == "runnable"  # one settlement, no region or site

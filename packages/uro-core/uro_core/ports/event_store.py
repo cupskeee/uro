@@ -160,8 +160,7 @@ class EventStore(Protocol):
         """Append one beat commit to the branch head and advance it — one transaction. A sheet or a
         counter is written whole, so a writer that worked it out from what it read says what that
         was (D-139): `expected_head`, the head it read at, or `sheets_read`, the sheets themselves
-        (None: the actor had none). `StaleStateError`, and nothing saved, when either has changed.
-        No events is a ValueError: an empty commit says nothing and moves the dice."""
+        (None: the actor had none). `StaleStateError`, and nothing saved, if either has changed."""
         ...
 
     async def amend_sheet(
@@ -217,6 +216,11 @@ class EventStore(Protocol):
         avg latency (docs/07, D-14). Optionally scoped to one `stage`, one world, and/or some
         branches (D-66 — a campaign's usage is its branch's). The engine EXPOSES metering
         — it never bills/caps. Empty table → []."""
+        ...
+
+    async def forget_llm_responses(self, older_than_days: int) -> int:
+        """Drop what models answered in calls older than this, keeping each call's counts, so
+        usage still adds up (D-143). Returns how many."""
         ...
 
     async def recent_llm_calls(

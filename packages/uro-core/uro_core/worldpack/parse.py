@@ -105,6 +105,10 @@ def _rule_pack(root: Path) -> RulePack | None:
     return pack
 
 
+_TABLES = ("world", "content", "calendar", "clock", "pacing", "ruleset", "history", "llm")
+_WORLD_KEYS = ("name", "tone", "description", "generate_population", "starting_gear")
+
+
 def _manifest(path: Path) -> WorldManifest:
     if not path.is_file():
         raise PackError(f"missing world.toml at {path}")
@@ -115,6 +119,18 @@ def _manifest(path: Path) -> WorldManifest:
     world = data.get("world", {})
     if "name" not in world:
         raise PackError("world.toml is missing [world].name")
+    llm = data.get("llm", {})
+    for where, given, known in (
+        ("world.toml", data, _TABLES),
+        ("[world]", world, _WORLD_KEYS),
+        ("[llm]", llm, ("roles",)),
+    ):
+        stray = [k for k in given if k not in known]
+        if stray:  # misspelt, it would be read by nothing (D-142)
+            raise PackError(
+                f"{where} has {', '.join(f'`{k}`' for k in stray)}, which nothing reads "
+                f"(it takes {', '.join(known)})"
+            )
     # `[content]` only when the pack has the table: a world that declared none must not read as
     # declaring the defaults (D-104 review), and `model_fields_set` keeps the difference.
     try:
@@ -133,7 +149,7 @@ def _manifest(path: Path) -> WorldManifest:
             pacing=PacingSettings(**data.get("pacing", {})),
             ruleset=RulesetDecl(**data.get("ruleset", {})),
             history=HistoryDecl(**data.get("history", {})),
-            llm_roles=data.get("llm", {}).get("roles", {}),
+            llm_roles=llm.get("roles", {}),
         )
     except ValidationError as exc:
         raise PackError(f"world.toml failed validation: {exc}") from exc

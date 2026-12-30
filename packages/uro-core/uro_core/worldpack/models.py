@@ -24,13 +24,20 @@ CONTENT_DIMENSIONS: tuple[str, ...] = ("violence", "horror", "sexual_content", "
 # --- manifest (world.toml) ---
 
 
-class ContentDecl(BaseModel):
+class Authored(BaseModel):
+    """What an author writes by hand: a misspelt field is an error, not a value nobody reads
+    (D-142: `descripton` used to import as a place with no description)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ContentDecl(Authored):
     rating: Rating = "mild"  # intensity CEILING
     enabled: list[str] = Field(default_factory=list)  # categories in play
     disabled: list[str] = Field(default_factory=list)  # categories excluded (declaration only)
 
 
-class CalendarDecl(BaseModel):
+class CalendarDecl(Authored):
     days_per_year: int = 360
     seasons: list[str] = Field(default_factory=list)
     epoch_label: str = ""
@@ -44,7 +51,7 @@ class ClockDecl(BaseModel):
     from_intent: bool = True  # an intent that passes whole days moves the day (D-77)
 
 
-class RulesetDecl(BaseModel):
+class RulesetDecl(Authored):
     id: str = "uro-basic"
     version: str = ">=0"
     config: dict[str, Any] = Field(default_factory=dict)
@@ -81,7 +88,7 @@ class HistoryVocabulary(BaseModel):
         return self
 
 
-class HistoryDecl(BaseModel):
+class HistoryDecl(Authored):
     seed_era: str = ""
     simulate_years: int = 0
     vocabulary: HistoryVocabulary | None = None  # none → the world can't be seeded (D-97)
@@ -124,7 +131,7 @@ class WorldManifest(BaseModel):
 # --- seed entities (entities/*.yaml) ---
 
 
-class PlaceSeed(BaseModel):
+class PlaceSeed(Authored):
     id: str
     name: str
     kind: PlaceKind = "site"
@@ -133,7 +140,7 @@ class PlaceSeed(BaseModel):
     provenance: str = "author"  # "ai_backfill" for machine-generated seeds (D-108)
 
 
-class FactionSeed(BaseModel):
+class FactionSeed(Authored):
     id: str
     name: str
     kind: str = "faction"  # "religion" for a religion (docs/02)
@@ -142,7 +149,7 @@ class FactionSeed(BaseModel):
     provenance: str = "author"  # "ai_backfill" for machine-generated seeds (D-108)
 
 
-class ActorSeed(BaseModel):
+class ActorSeed(Authored):
     id: str
     name: str
     tier: int = Field(default=1, ge=0, le=3)
@@ -177,7 +184,7 @@ class CharacterSeed(BaseModel):
     provenance: str = "author"  # "ai_backfill" when backfill suggested it (D-108)
 
 
-class ThreadSeed(BaseModel):
+class ThreadSeed(Authored):
     """A conflict seed / tension hook (docs/09 sufficiency) — something to play about."""
 
     id: str
@@ -186,7 +193,7 @@ class ThreadSeed(BaseModel):
     provenance: str = "author"  # "ai_backfill" for machine-generated seeds (docs/09)
 
 
-class ClaimSeed(BaseModel):
+class ClaimSeed(Authored):
     id: str
     statement: str
     truth: Literal["true", "false", "unknown"] = "true"
@@ -214,6 +221,39 @@ class WorldPack(BaseModel):
         dupes = sorted({i for i in ids if ids.count(i) > 1})
         if dupes:
             raise ValueError(f"suggested character ids appear twice: {', '.join(dupes)}")
+        return self
+
+    @model_validator(mode="after")
+    def _refs_resolve(self) -> WorldPack:
+        """Every seed that names another names one that exists (D-142): an actor at a place nobody
+        wrote imported as an edge to nothing."""
+        places = {p.id for p in self.places}
+        factions = {f.id for f in self.factions}
+        named = [
+            *((f"place {p.id!r}: parent", p.parent, places, "place") for p in self.places),
+            *(
+                (f"faction {f.id!r}: at_war_with", other, factions, "faction")
+                for f in self.factions
+                for other in f.at_war_with
+            ),
+            *((f"actor {a.id!r}: faction", a.faction, factions, "faction") for a in self.actors),
+            *((f"actor {a.id!r}: location", a.location, places, "place") for a in self.actors),
+        ]
+        anything = places | factions | {a.id for a in self.actors} | {t.id for t in self.threads}
+        named += [
+            (f"claim {c.id!r}: subject_refs", ref, anything, "entity")
+            for c in self.claims
+            for ref in c.subject_refs
+            if not ref.startswith("name:")  # someone the story knows by name alone
+        ]
+        lost = [
+            f"{where} {ref!r} is no {kind} in this pack"
+            for where, ref, ids, kind in named
+            if ref and ref not in ids
+        ]
+        if lost:
+            more = f" (and {len(lost) - 8} more)" if lost[8:] else ""
+            raise ValueError("; ".join(lost[:8]) + more)
         return self
 
     @model_validator(mode="after")

@@ -186,12 +186,6 @@ async def test_an_append_at_a_head_that_moved_is_refused(store: PostgresEventSto
         await store.append_beat(w.main_branch_id, [event], expected_head=branch.head_commit)
 
 
-async def test_an_empty_commit_is_refused(store: PostgresEventStore) -> None:
-    w = await store.create_world(f"empty {new_id()}")
-    with pytest.raises(ValueError, match="at least one event"):
-        await store.append_beat(w.main_branch_id, [])
-
-
 async def test_two_who_adopt_one_character_at_once_dont_share_it(
     store: PostgresEventStore,
 ) -> None:

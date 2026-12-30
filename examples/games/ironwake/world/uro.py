@@ -35,7 +35,7 @@ from ironwake import frictionlog
 DEFAULT_DSN = os.environ.get("URO_DATABASE_URL", "postgresql://uro:uro@localhost:5433/uro")
 # Off the beaten 8000 so a dev `uro serve` doesn't collide; override for parallel runs/tests.
 SERVER_PORT = int(os.environ.get("IRONWAKE_SERVER_PORT", "8971"))
-SERVER_TOKEN = "ironwake-season"  # maps to participant player-1 (first --token)
+SERVER_TOKEN = "ironwake-season"  # the game's own server: an operator, playing as player-1
 
 
 def build_router(provider: str, model: str | None) -> ProviderRouter:
@@ -103,7 +103,8 @@ class ServerHandle:
                 )
         snippet = (
             "from uro_cli.main import app; "
-            f"app(['serve', '--port', '{port}', '--token', '{token}', '--provider', 'stub'])"
+            f"app(['serve', '--port', '{port}', '--admin-token', '{token}=player-1', "
+            "'--provider', 'stub'])"
         )
         env = dict(os.environ, URO_DATABASE_URL=dsn)
         proc = subprocess.Popen(

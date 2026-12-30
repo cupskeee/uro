@@ -6,6 +6,7 @@ SAME streamed beats. Tested with fake deps so the transport is exercised without
 """
 
 import io
+import tempfile
 import zipfile
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -36,7 +37,7 @@ from uro_core.timeline.models import (
     ThreadView,
     World,
 )
-from uro_server.app import ServerDeps, create_app
+from uro_server.app import ServerDeps, _safe_extract_pack, create_app
 from uro_server.sessions import SessionHub
 
 _TOKENS = {"tok-a": "player-1", "tok-b": "player-2"}
@@ -1140,11 +1141,20 @@ def test_validate_pack_400_when_no_world_toml() -> None:
 
 
 def test_validate_pack_400_on_zip_slip() -> None:
-    # a malicious archive escaping the extraction dir is rejected before extractall
+    # a malicious archive escaping the extraction dir is rejected before anything is written. The
+    # pack is otherwise a good one: a rootless archive is a 400 whatever its paths are.
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("world.toml", '[world]\nname = "W"\n')
         zf.writestr("../evil.txt", "pwned")
-    assert _post_pack(_fake_deps(), buf.getvalue()).status_code == 400
+    refused = _post_pack(_fake_deps(), buf.getvalue())
+    assert refused.status_code == 400 and "unsafe path" in refused.json()["detail"]
+    with tempfile.TemporaryDirectory() as tmp:
+        inside = Path(tmp) / "inside"
+        inside.mkdir()
+        with pytest.raises(HTTPException):
+            _safe_extract_pack(buf.getvalue(), inside)
+        assert not (Path(tmp) / "evil.txt").exists()
 
 
 def test_validate_pack_401_without_a_valid_token() -> None:

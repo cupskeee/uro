@@ -875,12 +875,14 @@ def serve(
     token: list[str] = typer.Option(  # noqa: B008 (typer DI-style default, like every option here)
         None,
         "--token",
+        envvar="URO_TOKENS",  # (space-separated) argv is readable by anyone on the machine
         help="bearer token → participant (repeatable). `TOK=participant` names it explicitly (e.g. "
         "--token tok-a=alice); a bare `TOK` maps positionally to player-1..N (docs/08, gap G-16)",
     ),
     admin_token: list[str] = typer.Option(  # noqa: B008
         None,
         "--admin-token",
+        envvar="URO_ADMIN_TOKENS",
         help="OPERATOR token TOK[=name] (repeatable, D-39): may seat/mint/revoke for ANOTHER "
         "participant (e.g. a GM seating a party). A plain --token peer may act only for itself.",
     ),
@@ -1185,7 +1187,10 @@ def connect(
                         elif kind == "intent_rejected":
                             typer.echo(
                                 f"  ✗ [{msg['participant_id']}] intent rejected: {msg['text']!r}"
+                                + (f" ({msg['reason']})" if msg.get("reason") else "")
                             )
+                        elif kind == "error":  # D-140: a frame of ours the server couldn't take
+                            typer.echo(f"  ✗ {msg['reason']}")
                         elif kind == "commit":  # made elsewhere: another server, the CLI (D-67)
                             for beat in msg.get("beats") or []:
                                 typer.echo(f"\n[{beat['participant_id']}] {beat['narration']}")
@@ -1271,7 +1276,7 @@ def connect(
 
 _REFUSALS = {
     4401: "the server doesn't know this token",
-    4403: "this token is for another campaign",
+    4403: "this token has no character in this campaign (join it first, or use an operator's)",
     4404: "no such campaign on this server",
 }
 
@@ -1831,6 +1836,25 @@ def usage(
         typer.echo(f"total calls: {sum(int(r['calls']) for r in rows)}")
         for r in rows:
             typer.echo(f"  {_row(r)}")
+
+    _run_async(_run)
+
+
+@db_app.command("trim-calls")
+def db_trim_calls(
+    days: int = typer.Option(30, "--days", min=0, help="keep the answers of the last N days"),
+) -> None:
+    """Drop what models answered in older calls. Each call's token counts stay, so `uro usage`
+    still adds up; `uro calls` no longer shows those answers."""
+
+    async def _run() -> None:
+        store = build_store()
+        await connect_store(store)
+        try:
+            count = await store.forget_llm_responses(days)
+        finally:
+            await store.close()
+        typer.echo(f"dropped {count} answer(s) older than {days} day(s); their counts are kept")
 
     _run_async(_run)
 

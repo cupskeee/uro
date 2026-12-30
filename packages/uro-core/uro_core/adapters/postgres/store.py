@@ -1378,8 +1378,6 @@ class PostgresEventStore:
         expected_head: str | None = None,
         sheets_read: dict[str, dict[str, Any] | None] | None = None,
     ) -> Commit:
-        if not events:
-            raise ValueError("a commit needs at least one event")
         async with self.pool.acquire() as conn, conn.transaction():
             if expected_head is not None or sheets_read:
                 head = await _lock_branch(conn, branch_id)
@@ -3028,6 +3026,17 @@ class PostgresEventStore:
                 *args,
             )
             return [dict(r) for r in rows]
+
+    async def forget_llm_responses(self, older_than_days: int) -> int:
+        if older_than_days < 0:
+            raise ValueError("days must not be negative")
+        async with self.pool.acquire() as conn:
+            done = await conn.execute(
+                "UPDATE llm_calls SET response = NULL WHERE response IS NOT NULL "
+                "AND created_at < now() - make_interval(days => $1)",
+                older_than_days,
+            )
+        return int(done.split()[-1])
 
     async def recent_llm_calls(
         self,
