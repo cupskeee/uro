@@ -620,7 +620,7 @@ def world_export(
 @world_app.command("verify")
 def world_verify(world: str) -> None:
     """Recompute a world's commit hashes from its stored events, and say which don't match. The
-    chain has no key: it shows corruption and careless edits, not a forger. Exits 1 on a mismatch."""
+    chain has no key: it shows corruption and careless edits, not a forger. Exits 1 if any don't."""
 
     async def _run() -> None:
         store = build_store()

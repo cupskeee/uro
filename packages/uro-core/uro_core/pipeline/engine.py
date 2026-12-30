@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, cast, get_args
 
 from pydantic import BaseModel, Field
@@ -36,12 +36,13 @@ from uro_core.domain.events import (
     time_advanced,
 )
 from uro_core.domain.ids import new_id
-from uro_core.engines.rules import evaluate_agendas, evaluate_rules
+from uro_core.engines.rules import FiredAction, evaluate_agendas, evaluate_rules
 from uro_core.engines.rules_gauntlet import GauntletResult, run_rules_gauntlet
 from uro_core.errors import (
     EmptyNarrationError,
     PlannerError,
     ProviderError,
+    StaleStateError,
     UnboundParticipantError,
 )
 from uro_core.pipeline.encounter import (
@@ -52,6 +53,7 @@ from uro_core.pipeline.encounter import (
     open_fight,
     replay_fight,
     run_encounter,
+    still_held,
     take_turn,
 )
 from uro_core.pipeline.extraction import (
@@ -131,6 +133,7 @@ _PLAN_SCHEMA = BeatPlan.model_json_schema()
 _EXTRACTION_SCHEMA = Extraction.model_json_schema()
 _FOE_CHARS = 80  # of the words naming a foe the story showed (D-127)
 _EXCERPT = 500  # chars of an unusable LLM response kept in the warning log, for diagnosis
+_STALE_TRIES = 5  # times a rules pass is worked out again when another writer gets in first
 _MAX_CASCADE_HOPS = 3  # C6 (D-54): extra reaction hops a counter change may set off, per pass
 
 
@@ -341,6 +344,9 @@ class _Context(BaseModel):
     fight_outcomes: list[CheckOutcome] = Field(default_factory=list)
     # actor_id → the first sheet built this beat for a known NPC whose check needed one (D-114)
     first_sheets: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # actor_id → the sheet this beat's dice were rolled on, as the store had it (None: none yet).
+    # A sheet is committed whole, so the beat commits only if these still stand (D-139).
+    sheets_read: dict[str, dict[str, Any] | None] = Field(default_factory=dict)
     directives: str = ""
     suggestions: list[str] = Field(default_factory=list)
     # The PC the ACTING participant drives this beat (OQ-7) — resolved once from participant_id and
@@ -364,6 +370,15 @@ class _Context(BaseModel):
     waiting: EncounterWait | None = None
 
 
+def _sheets_relied_on(ctx: _Context, events: list[DomainEvent]) -> dict[str, dict[str, Any] | None]:
+    """The sheets a beat read and now writes over, or takes into a fight that will (D-139)."""
+    kept = {str(e.payload["actor_id"]) for e in events if e.event_type == "SheetUpdated"}
+    for e in events:
+        if e.event_type == "EncounterStarted":
+            kept |= {str(c["actor_id"]) for c in e.payload.get("combatants", [])}
+    return {a: sheet for a, sheet in ctx.sheets_read.items() if a in kept}
+
+
 class _Shared:
     """What an Engine shares with its `with_ruleset` siblings: one router (a reload reaches every
     sibling), the per-branch style cache, and the per-branch react locks."""
@@ -382,8 +397,8 @@ class _Shared:
         # Round-robin serializes distinct-participant WS beats but NOT the un-arbitered Chronicler
         # POST path nor one participant on two connections — this lock covers both within a
         # process, and is SHARED by sibling engines so a second ruleset can't open a second lock
-        # on the same branch. Cross-PROCESS serialization stays the named P7 `expected_head`
-        # deferral.
+        # on the same branch. Another PROCESS's writes are caught at the commit instead
+        # (`expected_head`, D-139).
         self.react_locks: dict[str, asyncio.Lock] = {}
 
 
@@ -835,6 +850,7 @@ class Engine:
             mechanics_traces=[c.trace for c in gate.checks],
             check_sheets=gate.sheets,
             first_sheets=gate.built,
+            sheets_read=gate.read,
             checks=gate.resolved,
             directives=plan.narration_directives,
             suggestions=plan.suggestions,
@@ -888,22 +904,7 @@ class Engine:
         left it (beaten or away) while it went on. Those are free to play on; their sheets were
         committed as they left. A ruleset that doesn't say who stands holds everyone to the end,
         and so does a fight this engine's ruleset can't replay."""
-        fighters = fighters_of(started, log)
-        everyone = {c.actor_id for c in fighters}
-        rid = started.get("ruleset_id")
-        if self._ruleset is None or (rid and rid != self._ruleset.id):
-            return everyone
-        try:
-            state, _, _ = replay_fight(self._ruleset, started, log)
-            now = standing(self._ruleset, state)
-        except Exception:  # a fight this ruleset (or these settings) can't rebuild: hold all
-            logger.warning(
-                "fight %s doesn't replay; holding all in it", started.get("encounter_id")
-            )
-            return everyone
-        if now is None:
-            return everyone
-        return {c.actor_id for c in fighters if not c.is_pc or c.actor_id in now}
+        return still_held(self._ruleset, started, log)
 
     async def abandon_fight(
         self, campaign: Campaign, participant_id: str | None = None
@@ -1139,7 +1140,9 @@ class Engine:
             except ValueError as exc:
                 raise ChoiceRefused(str(exc)) from exc
         else:
-            commit = await self._store.append_beat(campaign.branch_id, events)
+            commit = await self._store.append_beat(
+                campaign.branch_id, events, sheets_read=_sheets_relied_on(ctx, events)
+            )
         if on_appended is not None:
             on_appended(commit.commit_id)
         if not self._bare:
@@ -1243,9 +1246,9 @@ class Engine:
         Reads state as of the trigger commit (right after append_beat). The per-branch `_react_lock`
         serializes concurrent passes IN-PROCESS so `adjust_counter`'s read-modify-write can't lose
         an increment across the un-arbitered Chronicler POST path or a multi-connection participant
-        (computation-tier review, D-34); cross-process serialization is the P7 `expected_head`
-        deferral. Its whole effect is committed as events, so replay/fork re-applies them verbatim
-        and this is never re-run (cf. distill).
+        (computation-tier review, D-34); another process's write is caught at the commit
+        (`expected_head`, D-139). Its whole effect is committed as events, so replay/fork
+        re-applies them verbatim and this is never re-run (cf. distill).
         """
         async with self._react_lock(campaign.branch_id):
             await self._react_pass(campaign.branch_id, trigger_commit_id, trigger_events)
@@ -1263,24 +1266,54 @@ class Engine:
             if not pack.rules:
                 return
             world_day = await self._store.current_world_time(branch_id)
-            fired = await evaluate_rules(
-                self._store,
-                branch_id,
-                rules=pack.rules,
-                trigger_events=trigger_events,
-                world_day=world_day,
-            )
-            if not fired:
-                return
-            result = await run_rules_gauntlet(
-                self._store, branch_id, fired, trigger_commit=trigger_commit_id
-            )
-            _log_drops("reaction pass", result)
-            if result.events:
-                commit = await self._store.append_beat(branch_id, result.events)
-                await self._cascade(branch_id, pack, result.events, commit.commit_id, world_day)
+
+            async def fire() -> list[FiredAction]:
+                return await evaluate_rules(
+                    self._store,
+                    branch_id,
+                    rules=pack.rules,
+                    trigger_events=trigger_events,
+                    world_day=world_day,
+                )
+
+            done = await self._consequences(branch_id, fire, trigger_commit_id, "reaction pass")
+            if done is not None:
+                await self._cascade(branch_id, pack, *done, world_day)
         except Exception as exc:  # the trigger is durable — a reaction fault must not fail it
             logger.warning("reaction pass failed; the commit stands, no reactions: %s", exc)
+
+    async def _consequences(
+        self,
+        branch_id: str,
+        fire: Callable[[], Awaitable[list[FiredAction]]],
+        trigger_commit: str,
+        what: str,
+    ) -> tuple[list[DomainEvent], str] | None:
+        """Work out what the world's rules do and commit it: (events, commit id), or None when
+        nothing fires. A counter is written as its new value, so this commits only at the head it
+        was worked out from, and does it again when another writer got in first (D-139): it is
+        deterministic and costs no model call."""
+        for _ in range(_STALE_TRIES):
+            branch = await self._store.get_branch(branch_id)
+            fired = await fire()
+            if not fired:
+                return None
+            result = await run_rules_gauntlet(
+                self._store, branch_id, fired, trigger_commit=trigger_commit
+            )
+            _log_drops(what, result)
+            if not result.events:
+                return None
+            try:
+                commit = await self._store.append_beat(
+                    branch_id,
+                    result.events,
+                    expected_head=branch.head_commit if branch is not None else None,
+                )
+            except StaleStateError:
+                continue
+            return result.events, commit.commit_id
+        raise StaleStateError(f"the branch kept moving; gave up after {_STALE_TRIES} tries")
 
     async def _cascade(
         self,
@@ -1306,28 +1339,29 @@ class Engine:
             changes = [e for e in events if e.event_type == "CounterChanged"]
             if not changes:
                 return
-            fired = await evaluate_rules(
-                self._store, branch_id, rules=rules, trigger_events=changes, world_day=world_day
-            )
-            if not fired:
-                return
-            if hop == _MAX_CASCADE_HOPS:  # fail closed: stop, and say what didn't run
-                logger.warning(
-                    "reaction cascade stopped at %d hops; dropped %d further action(s) from %s",
-                    hop,
-                    len(fired),
-                    ", ".join(sorted({f.rule_id for f in fired})),
+
+            async def fire(changes: list[DomainEvent] = changes) -> list[FiredAction]:
+                return await evaluate_rules(
+                    self._store, branch_id, rules=rules, trigger_events=changes, world_day=world_day
                 )
+
+            if hop == _MAX_CASCADE_HOPS:  # fail closed: stop, and say what didn't run
+                dropped = await fire()
+                if dropped:
+                    logger.warning(
+                        "reaction cascade stopped at %d hops; dropped %d further action(s) from %s",
+                        hop,
+                        len(dropped),
+                        ", ".join(sorted({f.rule_id for f in dropped})),
+                    )
                 return
             hop += 1
-            result = await run_rules_gauntlet(
-                self._store, branch_id, fired, trigger_commit=commit_id
+            done = await self._consequences(
+                branch_id, fire, commit_id, f"reaction cascade hop {hop}"
             )
-            _log_drops(f"reaction cascade hop {hop}", result)
-            if not result.events:
+            if done is None:
                 return
-            commit = await self._store.append_beat(branch_id, result.events)
-            events, commit_id = result.events, commit.commit_id
+            events, commit_id = done
 
     def _react_lock(self, branch_id: str) -> asyncio.Lock:
         lock = self._react_locks.get(branch_id)
@@ -1508,18 +1542,15 @@ class Engine:
             pack = RulePack(**raw)
             if not pack.agendas:
                 return
-            fired = await evaluate_agendas(
-                self._store, branch_id, agendas=pack.agendas, from_day=from_day, to_day=to_day
-            )
-            if not fired:
-                return
-            result = await run_rules_gauntlet(
-                self._store, branch_id, fired, trigger_commit=trigger_commit
-            )
-            _log_drops("agenda tick", result)
-            if result.events:
-                commit = await self._store.append_beat(branch_id, result.events)
-                await self._cascade(branch_id, pack, result.events, commit.commit_id, to_day)
+
+            async def fire() -> list[FiredAction]:
+                return await evaluate_agendas(
+                    self._store, branch_id, agendas=pack.agendas, from_day=from_day, to_day=to_day
+                )
+
+            done = await self._consequences(branch_id, fire, trigger_commit, "agenda tick")
+            if done is not None:
+                await self._cascade(branch_id, pack, *done, to_day)
         except Exception as exc:  # the clock's commit is durable — an agenda fault must not fail it
             logger.warning("agenda pass failed; the time passed stands, no agendas: %s", exc)
 
@@ -1618,7 +1649,12 @@ class Engine:
                     )
                 )
         if events:
-            await self._store.append_beat(branch_id, events)
+            rested = {e.payload["actor_id"] for e in events}
+            await self._store.append_beat(
+                branch_id,
+                events,
+                sheets_read={r["actor_id"]: r["sheet"] for r in rows if r["actor_id"] in rested},
+            )
 
     async def _beat_events(
         self,
@@ -1886,7 +1922,10 @@ class Engine:
         if await self._store.get_actor(branch, actor_id) is None:
             return None
         # a check earlier in this beat may have changed it (a push's strain): fight from that
-        sheet_dict = ctx.check_sheets.get(actor_id) or await self._store.get_sheet(branch, actor_id)
+        sheet_dict = ctx.check_sheets.get(actor_id)
+        if sheet_dict is None:
+            sheet_dict = await self._store.get_sheet(branch, actor_id)
+            ctx.sheets_read.setdefault(actor_id, sheet_dict)
         if sheet_dict is None:  # a known-but-unsheeted combatant: built from its spec (D-112)
             # (the one a check earlier in this beat rolled on, when there was one)
             sheet_dict = ctx.first_sheets.get(actor_id) or await self._first_sheet(branch, actor_id)
@@ -2079,6 +2118,7 @@ class Engine:
         actor_ids = {pc_actor_id} if pc_actor_id else set()
         actor_ids |= {m.actor for m in plan.mechanics if m.actor}
         sheets: dict[str, dict[str, Any]] = {}
+        read: dict[str, dict[str, Any] | None] = {}
         built: dict[str, dict[str, Any]] = {}
         for aid in actor_ids:
             if aid != pc_actor_id and await self._store.is_pc(campaign.branch_id, aid):
@@ -2086,7 +2126,7 @@ class Engine:
                 # the same rule as the fight path's PvP guard): left unsheeted, the gate skips it.
                 logger.info("check on %r skipped: it is another participant's PC", aid)
                 continue
-            sheet = await self._store.get_sheet(campaign.branch_id, aid)
+            sheet = read[aid] = await self._store.get_sheet(campaign.branch_id, aid)
             if (
                 sheet is None
                 and aid != pc_actor_id
@@ -2110,6 +2150,7 @@ class Engine:
         # and is reported (CheckResolved), but costs and advancement are a player character's, as
         # in a fight (D-63).
         gate.sheets = {k: v for k, v in gate.sheets.items() if k == pc_actor_id}
+        gate.read = read
         rolled = {r.actor_id for r in gate.resolved}
         gate.built = {k: v for k, v in built.items() if k in rolled}  # only sheets a check used
         return gate

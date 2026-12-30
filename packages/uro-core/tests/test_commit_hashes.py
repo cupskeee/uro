@@ -34,7 +34,9 @@ async def test_a_world_verifies_from_its_stored_events(store: PostgresEventStore
         ],
     )
     fork = await store.fork_branch(world.world_id, (await _head(store, world)), "other")
-    await store.append_beat(fork.branch_id, [])
+    await store.append_beat(
+        fork.branch_id, [claim_recorded(claim_id="c:2", statement="Dry.", subject_refs=[])]
+    )
     check = await store.verify_world(world.world_id)
     assert (check.verified, check.unverifiable, check.altered) == (3, 0, [])
     # a copy made from a bundle verifies too, under its own ids

@@ -34,6 +34,11 @@ class PlannerError(UroError):
     (docs/13: a beat without a plan fails, retryable as a fresh beat)."""
 
 
+class StaleStateError(UroError, ValueError):
+    """A commit was worked out from state that another commit has changed since (D-139). Nothing was
+    saved: read again and redo it."""
+
+
 class UnboundParticipantError(UroError):
     """A participant with no PC tried to take a beat in a PARTY campaign (OQ-7/D-31). In solo the
     beat falls back to the one PC; in a party it must NOT silently drive another player's PC — the

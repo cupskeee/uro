@@ -149,8 +149,19 @@ class EventStore(Protocol):
         events yet is ABSENT from the map (callers default it to 0). Empty input → {}."""
         ...
 
-    async def append_beat(self, branch_id: str, events: list[DomainEvent]) -> Commit:
-        """Append one beat commit to the branch head and advance it — one transaction."""
+    async def append_beat(
+        self,
+        branch_id: str,
+        events: list[DomainEvent],
+        *,
+        expected_head: str | None = None,
+        sheets_read: dict[str, dict[str, Any] | None] | None = None,
+    ) -> Commit:
+        """Append one beat commit to the branch head and advance it — one transaction. A sheet or a
+        counter is written whole, so a writer that worked it out from what it read says what that
+        was (D-139): `expected_head`, the head it read at, or `sheets_read`, the sheets themselves
+        (None: the actor had none). `StaleStateError`, and nothing saved, when either has changed.
+        No events is a ValueError: an empty commit says nothing and moves the dice."""
         ...
 
     async def amend_sheet(

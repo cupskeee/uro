@@ -13,8 +13,8 @@ AUTHENTICITY: a forger who recomputes the whole chain produces a self-consistent
 it to a signed root (an author key) is the export-pack hardening left for later.
 
 Note: the bundle derives its chain over the stored events at export time rather than copying the
-world's in-database commit hashes, since commits made before D-138 have hashes nothing can recompute.
-A bundle of `v` 1 was hashed the older way and is still checked that way.
+world's in-database commit hashes: those of commits made before D-138 can't be recomputed. A
+bundle of `v` 1 was hashed the older way and is still checked that way.
 """
 
 from __future__ import annotations

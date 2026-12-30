@@ -10,7 +10,7 @@ import hashlib
 import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import asyncpg
 
@@ -44,7 +44,7 @@ from uro_core.domain.extraction_policy import ExtractionPolicy
 from uro_core.domain.hashing import HASH_VERSION, compute_commit_hash
 from uro_core.domain.ids import new_id
 from uro_core.domain.provenance import check_provenance, provenance_problem
-from uro_core.errors import ExportError
+from uro_core.errors import ExportError, StaleStateError
 from uro_core.export import (
     BundleBranch,
     BundleCommit,
@@ -75,8 +75,8 @@ from uro_core.timeline.models import (
     Commit,
     EdgeView,
     FactionView,
-    LogCheck,
     LineageEntry,
+    LogCheck,
     Marker,
     MemoryHit,
     ParticipantNote,
@@ -354,6 +354,23 @@ async def _open_encounters(
     return list(open_.values())
 
 
+_INSERT_COMMIT = (
+    "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, hash_version, depth) "
+    "VALUES ($1, $2, $3, $4, $5, $6)"
+)
+
+
+async def _lock_branch(conn: asyncpg.Connection, branch_id: str) -> str | None:
+    """Hold a branch against other writers until the transaction ends; returns its head commit.
+    Whatever a commit depends on is read after this, never before."""
+    row = await conn.fetchrow(
+        "SELECT head_commit FROM branches WHERE branch_id = $1 FOR UPDATE", branch_id
+    )
+    if row is None:
+        raise KeyError(f"unknown branch {branch_id!r}")
+    return cast("str | None", row["head_commit"])
+
+
 class PostgresEventStore:
     def __init__(self, dsn: str) -> None:
         self._dsn = dsn
@@ -494,12 +511,13 @@ class PostgresEventStore:
             commit_id = new_id()
             commit_hash = compute_commit_hash(None, genesis)
             await conn.execute(
-                "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, hash_version, depth) "
-                "VALUES ($1, $2, NULL, $3, $4, 0)",
+                _INSERT_COMMIT,
                 commit_id,
                 world_id,
+                None,
                 commit_hash,
                 HASH_VERSION,
+                0,
             )
             await self._insert_events(conn, commit_id, genesis)
             branch_id = new_id()
@@ -737,8 +755,7 @@ class PostgresEventStore:
             )
             for c in sorted(remapped, key=lambda c: c.depth):
                 await conn.execute(
-                    "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, hash_version, depth) "
-                    "VALUES ($1, $2, $3, $4, $5, $6)",
+                    _INSERT_COMMIT,
                     c.commit_id,
                     world_id,
                     c.parent_id,
@@ -922,8 +939,8 @@ class PostgresEventStore:
                 )
             )
         async with self.pool.acquire() as conn, conn.transaction():
-            branch = await conn.fetchrow(
-                "SELECT world_id FROM branches WHERE branch_id = $1", branch_id
+            branch = await conn.fetchrow(  # locked before the checks below, or two could pass them
+                "SELECT world_id FROM branches WHERE branch_id = $1 FOR UPDATE", branch_id
             )
             if branch is None or branch["world_id"] != world_id:
                 raise KeyError(f"unknown branch {branch_id!r} in world {world_id!r}")
@@ -990,6 +1007,7 @@ class PostgresEventStore:
             if camp is None:
                 raise KeyError(f"unknown campaign {campaign_id!r}")
             world_id, branch_id = camp["world_id"], camp["branch_id"]
+            await _lock_branch(conn, branch_id)
             pcs = await conn.fetch(
                 "SELECT actor_id, participant_id FROM proj_pcs "
                 "WHERE branch_id = $1 AND campaign_id = $2 AND active ORDER BY actor_id",
@@ -1255,6 +1273,16 @@ class PostgresEventStore:
                 )
             )
         async with self.pool.acquire() as conn, conn.transaction():
+            await _lock_branch(conn, branch_id)  # before the checks, or two joins could both pass
+            seated = await conn.fetchval(
+                "SELECT actor_id FROM proj_pcs WHERE branch_id = $1 AND campaign_id = $2 "
+                "AND participant_id = $3 AND active",
+                branch_id,
+                campaign_id,
+                participant_id,
+            )
+            if seated is not None:  # the same participant joined twice at once
+                return str(seated)
             if adopt_actor_id is not None:
                 known = await conn.fetchval(
                     "SELECT 1 FROM proj_actors WHERE branch_id = $1 AND actor_id = $2",
@@ -1330,8 +1358,29 @@ class PostgresEventStore:
 
     # --- the timeline ---
 
-    async def append_beat(self, branch_id: str, events: list[DomainEvent]) -> Commit:
+    async def append_beat(
+        self,
+        branch_id: str,
+        events: list[DomainEvent],
+        *,
+        expected_head: str | None = None,
+        sheets_read: dict[str, dict[str, Any] | None] | None = None,
+    ) -> Commit:
+        if not events:
+            raise ValueError("a commit needs at least one event")
         async with self.pool.acquire() as conn, conn.transaction():
+            if expected_head is not None or sheets_read:
+                head = await _lock_branch(conn, branch_id)
+                if expected_head is not None and head != expected_head:
+                    raise StaleStateError("the story moved on meanwhile; read it again")
+                for actor_id, seen in (sheets_read or {}).items():
+                    now = await conn.fetchval(
+                        "SELECT sheet FROM proj_sheets WHERE branch_id = $1 AND actor_id = $2",
+                        branch_id,
+                        actor_id,
+                    )
+                    if now != seen:
+                        raise StaleStateError("the character changed meanwhile; read it again")
             return await self._append(conn, branch_id, events)
 
     async def _append(
@@ -1358,8 +1407,7 @@ class PostgresEventStore:
         commit_hash = compute_commit_hash(parent_hash, events)
         depth = parent_depth + 1
         await conn.execute(
-            "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, hash_version, depth) "
-            "VALUES ($1, $2, $3, $4, $5, $6)",
+            _INSERT_COMMIT,
             commit_id,
             branch["world_id"],
             parent_id,

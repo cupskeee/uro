@@ -239,7 +239,7 @@ class CodexPoll(Out):
 
 class OutcomeRecorded(Out):
     committed_events: int
-    commit_id: str
+    commit_id: str | None  # null when the outcome came to nothing, so nothing was committed
     receipt: list[ReceiptEntry]
 
 

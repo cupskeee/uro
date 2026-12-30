@@ -494,13 +494,16 @@ def engine_deps(
         # append_and_react (not a hand-rolled append_beat + react) is exactly what B1 landed for —
         # authored-commit callers shouldn't re-implement the react step. react() is
         # exception-isolated, so the outcome beat is durable even if a rule raises.
-        commit = await engine.append_and_react(campaign, result.events)
-        announced.add(commit.commit_id, campaign_id)  # outcome_recorded tells this campaign
+        commit_id = None
+        if result.events:  # an outcome that came to nothing commits nothing (D-140)
+            commit = await engine.append_and_react(campaign, result.events)
+            commit_id = commit.commit_id
+            announced.add(commit_id, campaign_id)  # outcome_recorded tells this campaign
         # The per-ref receipt (docs/18 B6) tells the reporting game what was applied/downgraded/
         # dropped and why — otherwise a Chronicler consumer couldn't see the D-32 downgrades.
         return {
             "committed_events": len(result.events),
-            "commit_id": commit.commit_id,
+            "commit_id": commit_id,
             "receipt": [r.model_dump() for r in result.receipt],
         }
 
