@@ -152,6 +152,7 @@ def test_outcome_endpoint_distills_the_bundle() -> None:
 
     deps = _fake_deps()
     deps.report_outcome = report_outcome
+    deps.is_admin = lambda t: t == "tok-a"
     resp = TestClient(create_app(deps)).post(
         "/campaigns/camp-1/encounters/e:battle-7/outcome?token=tok-a",
         json={
@@ -164,26 +165,25 @@ def test_outcome_endpoint_distills_the_bundle() -> None:
     assert recorded["bundle"]["encounter_id"] == "e:battle-7"  # path param injected into the bundle
 
 
-def test_outcome_endpoint_rejects_a_token_scoped_to_another_campaign() -> None:
-    # D-41: the outcome endpoint mutates the timeline, so a campaign-scoped minted token (D-39) must
-    # be enforced HERE too, not just on the WS play channel. A static token (campaign None) is
-    # server-wide and passes.
+def test_outcome_endpoint_is_the_operators() -> None:
+    # D-141: an outcome kills people and records what is true. A player's token, their own
+    # campaign's or not, never reaches the distiller.
     hit: dict[str, bool] = {}
 
     async def report_outcome(campaign_id: str, bundle: dict[str, Any]) -> dict[str, Any]:
         hit["reached"] = True
-        return {"committed_events": 0, "commit_id": "c", "receipt": []}
+        return {"committed_events": 0, "commit_id": None, "receipt": []}
 
     deps = _fake_deps()
     deps.report_outcome = report_outcome
+    deps.is_admin = lambda t: t == "tok-b"
     deps.token_campaign = lambda t: "camp-1" if t == "tok-a" else None  # tok-a minted for camp-1
     client = TestClient(create_app(deps))
-    blocked = client.post("/campaigns/camp-2/encounters/e/outcome?token=tok-a", json={})
-    assert blocked.status_code == 403 and "reached" not in hit  # never reached the distiller
-    own = client.post("/campaigns/camp-1/encounters/e/outcome?token=tok-a", json={})
-    assert own.status_code == 200  # …but tok-a works on its OWN campaign
-    static = client.post("/campaigns/camp-2/encounters/e/outcome?token=tok-b", json={})
-    assert static.status_code == 200  # …and tok-b (unscoped/static) is server-wide
+    for campaign in ("camp-1", "camp-2"):
+        r = client.post(f"/campaigns/{campaign}/encounters/e/outcome?token=tok-a", json={})
+        assert r.status_code == 403 and "reached" not in hit
+    r = client.post("/campaigns/camp-2/encounters/e/outcome?token=tok-b", json={})
+    assert r.status_code == 200 and r.json()["commit_id"] is None
 
 
 def test_outcome_endpoint_rejects_a_bad_token() -> None:
@@ -194,7 +194,9 @@ def test_outcome_endpoint_rejects_a_bad_token() -> None:
 
 
 def test_outcome_endpoint_501_when_chronicler_disabled() -> None:
-    resp = TestClient(create_app(_fake_deps())).post(  # authed, but report_outcome=None
+    deps = _fake_deps()
+    deps.is_admin = lambda t: True
+    resp = TestClient(create_app(deps)).post(  # an operator, but report_outcome=None
         "/campaigns/camp-1/encounters/e/outcome?token=tok-a", json={}
     )
     assert resp.status_code == 501
@@ -448,6 +450,13 @@ def test_vote_resolves_when_the_last_holdout_disconnects() -> None:
 # --- D-39 (#10): the runtime token registry (durable, hashed, revocable, off the branch axis) ---
 
 
+class _Seated:
+    """A store whose every participant has a character in every campaign."""
+
+    async def has_seat(self, campaign_id: str, participant_id: str) -> bool:
+        return True
+
+
 class _FakeTokenStore:
     """In-memory SessionTokenStore for the registry unit test — mirrors the durable 018 table."""
 
@@ -627,7 +636,7 @@ def test_a_failed_beat_still_rotates_the_party_token() -> None:
 # --- BE-2 (#34) + BE-3 (#35): fork / marker-create (operator-tier, D-44) + log (read) ---
 
 
-class _FakeTimelineStore:
+class _FakeTimelineStore(_Seated):
     """EngineStore stand-in for the BE-2/BE-3 timeline endpoints — no live DB. Error knobs let a
     test drive fork_branch/create_marker's ValueError(dup)/KeyError(bad ref) paths into 400s."""
 
@@ -649,6 +658,9 @@ class _FakeTimelineStore:
         if not self._world_exists:
             return None
         return World(world_id=world_id, name="Ashfall", main_branch_id="b:main")
+
+    async def list_campaigns(self, world_id: str | None = None) -> list[Campaign]:
+        return [Campaign(campaign_id="camp-1", world_id="w:1", branch_id="b:main")]
 
     async def get_branch_by_name(self, world_id: str, name: str) -> BranchInfo | None:
         if not self._branch_exists or name.startswith("b:"):  # an id is no branch's name
@@ -799,9 +811,9 @@ def test_create_marker_400_on_a_duplicate_name() -> None:
 # BE-3: log (a plain read — D-44 keeps reads open, so a NON-operator token works)
 
 
-def test_world_log_is_a_plain_read_open_to_any_token() -> None:
+def test_world_log_is_a_read_for_who_plays_on_the_branch() -> None:
     resp = TestClient(create_app(_operator_deps(_FakeTimelineStore()))).get(
-        "/worlds/w:1/log?token=tok-b"  # tok-b is NOT an operator → reads stay open per D-44
+        "/worlds/w:1/log?token=tok-b"  # tok-b is NOT an operator, but plays on this branch
     )
     assert resp.status_code == 200
     body = resp.json()
@@ -1042,7 +1054,7 @@ def test_dry_run_404_for_an_unknown_campaign() -> None:
     assert resp.status_code == 404
 
 
-class _FakeConsistencyStore:
+class _FakeConsistencyStore(_Seated):
     def __init__(self, *, campaign_exists: bool = True) -> None:
         self._exists = campaign_exists
 
@@ -1145,7 +1157,7 @@ def test_validate_pack_401_without_a_valid_token() -> None:
 # --- BE-9 (#41): campaign end (operator, D-44) + codex/participant memory (self-or-admin, D-39) ---
 
 
-class _FakeCodexStore:
+class _FakeCodexStore(_Seated):
     """EngineStore stand-in for BE-9 — end_campaign + participant memory (no live DB)."""
 
     def __init__(self, *, campaign_exists: bool = True, end_error: Exception | None = None) -> None:
@@ -1913,6 +1925,7 @@ def test_ws_outcome_recorded_broadcast_shape() -> None:
 
     deps = _fake_deps()
     deps.report_outcome = report_outcome
+    deps.is_admin = lambda t: t == "tok-a"
     client = TestClient(create_app(deps))
     with client.websocket_connect("/campaigns/camp-1/play?token=tok-a") as ws:
         _recv_until(ws, "participant_joined")
@@ -2551,7 +2564,7 @@ class _QueueFeed:
         pass
 
 
-class _FeedStore:
+class _FeedStore(_Seated):
     """What a live feed checks a message against: the commits this database made (id → branch +
     events; None events = unreadable) and the branch each campaign plays on (default b1)."""
 
@@ -2859,7 +2872,7 @@ def test_a_hand_built_core_model_response_is_strict() -> None:
 # D-95: the pacing director's read
 
 
-class _FakePacingStore:
+class _FakePacingStore(_Seated):
     """EngineStore stand-in for `/campaigns/{c}/pacing` (no live DB)."""
 
     def __init__(self, *, exists: bool = True) -> None:
@@ -2975,7 +2988,7 @@ def test_a_beat_with_no_result_sends_no_details() -> None:
 # D-99: a removal closes the campaign's sockets and forgets its cached tokens
 
 
-class _FakeRemovalStore:
+class _FakeRemovalStore(_Seated):
     async def get_campaign(self, campaign_id: str) -> Campaign | None:
         return Campaign(campaign_id=campaign_id, world_id="w", branch_id="b:side")
 
@@ -3485,3 +3498,66 @@ def test_the_world_chronicle_carries_each_beats_commit_without_anyones_dice() ->
     assert beat["checks"] == [
         {"actor_id": "a:pc", "affordance": "attack", "outcome": "success", "player_view": None}
     ]
+
+
+# --- what a client may send on the socket (D-140) ---
+
+
+def test_a_frame_that_cant_be_read_is_answered_and_the_socket_lives() -> None:
+    from uro_server.app import MAX_TEXT_CHARS
+
+    with TestClient(create_app(_fake_deps())).websocket_connect(
+        "/campaigns/camp-1/play?token=tok-a"
+    ) as ws:
+        _recv_until(ws, "participant_joined")
+        for raw in ("not json", "[1, 2, 3]", "7", '{"type": "itent", "text": "hi", "id": "i-1"}'):
+            ws.send_text(raw)
+            frame = _recv_until(ws, "error")[-1]
+            assert frame["reason"]
+        assert frame["intent_id"] == "i-1" and "itent" in frame["reason"]
+        ws.send_bytes(b"\xff\xfe")
+        assert _recv_until(ws, "error")[-1]["reason"]
+        ws.send_json({"type": "intent", "text": "  ", "id": "i-2"})
+        refused = _recv_until(ws, "intent_rejected")[-1]
+        assert refused["intent_id"] == "i-2" and "empty" in refused["reason"]
+        ws.send_json({"type": "intent", "text": "x" * (MAX_TEXT_CHARS + 1)})
+        refused = _recv_until(ws, "intent_rejected")[-1]
+        assert str(MAX_TEXT_CHARS) in refused["reason"] and len(refused["text"]) == 200
+        ws.send_json({"type": "table_talk", "text": "x" * (MAX_TEXT_CHARS + 1)})
+        assert _recv_until(ws, "error")
+        ws.send_json({"type": "intent", "text": "I look around"})
+        assert _recv_until(ws, "beat_committed")
+
+
+def test_a_player_with_no_character_here_is_refused_the_socket() -> None:
+    class _Nobody(_FakeRemovalStore):
+        async def has_seat(self, campaign_id: str, participant_id: str) -> bool:
+            return False
+
+    app = create_app(_operator_deps(_Nobody()))
+    with (
+        TestClient(app).websocket_connect("/campaigns/camp-1/play?token=tok-b") as ws,
+        pytest.raises(WebSocketDisconnect) as closed,
+    ):
+        ws.receive_json()
+    assert closed.value.code == 4403
+    with TestClient(app).websocket_connect("/campaigns/camp-1/play?token=tok-a") as ws:
+        assert _recv_until(ws, "participant_joined")  # an operator needs no seat
+
+
+def test_a_page_elsewhere_cant_open_the_socket() -> None:
+    def code(origin: str, allowed: list[str] | None = None) -> int | None:
+        app = create_app(_fake_deps(), cors_origins=allowed)
+        with TestClient(app).websocket_connect(
+            "/campaigns/camp-1/play?token=tok-a", headers={"origin": origin}
+        ) as ws:
+            try:
+                ws.receive_json()
+            except WebSocketDisconnect as closed:
+                return closed.code
+            return None
+
+    assert code("https://evil.example") == 4403
+    assert code("null") == 4403
+    assert code("http://testserver") is None  # the server's own pages
+    assert code("http://localhost:5173", ["http://localhost:5173"]) is None

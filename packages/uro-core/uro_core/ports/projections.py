@@ -139,6 +139,11 @@ class ProjectionQueries(Protocol):
         participant's fallback: 0 → no-PC campaign; 1 → solo fallback; ≥2 → party (refuse)."""
         ...
 
+    async def has_seat(self, campaign_id: str, participant_id: str) -> bool:
+        """Whether a participant has a character in this campaign, or had one before it ended
+        (D-141): who may read its story."""
+        ...
+
     async def pc_seats(self, campaign_id: str) -> list[str]:
         """Participant ids seated as active PCs, in DURABLE BIND ORDER (docs/18 B10, D-39) — the
         arbiter ring order, recovered from the PCBound/PCReleased log so it is stable across

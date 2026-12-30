@@ -122,11 +122,12 @@ class SessionHub:
         self._subs: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
         self._beats: dict[str, asyncio.Lock] = {}
 
-    def beat_lock(self, campaign_id: str) -> asyncio.Lock:
-        """One beat at a time per campaign on this server (D-114): a fight turn played out of
-        the table's order waits for a beat in flight, so each beat's frames and commit id stay
-        its own. (Across processes the store's own locks and the fight's compare-and-set hold.)"""
-        return self._beats.setdefault(campaign_id, asyncio.Lock())
+    def beat_lock(self, branch_id: str) -> asyncio.Lock:
+        """One writer at a time per BRANCH on this server (D-114, D-139): a beat, and whatever else
+        writes a character or moves the story (an answered choice, a rebuild, an outcome, a
+        time-skip, an ending), waits for the beat in flight. Two campaigns on one branch share it.
+        Across processes, what a commit was worked out from is checked as it commits."""
+        return self._beats.setdefault(branch_id, asyncio.Lock())
 
     def subscribe(self, campaign_id: str) -> asyncio.Queue[dict[str, Any]]:
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()

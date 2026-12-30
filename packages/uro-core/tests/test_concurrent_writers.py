@@ -158,9 +158,8 @@ async def test_a_rule_counts_again_when_another_writer_gets_in_first(
             {
                 "id": "r",
                 "trigger": {"event": "ActorCreated"},
-                "actions": [
-                    {"do": "adjust_counter", "scope_ref": "f:a", "key": "gold", "delta": 1}
-                ],
+                "scope": {"faction": "f:a"},
+                "then": [{"do": "adjust_counter", "scope_ref": "f:a", "key": "gold", "delta": 1}],
             }
         ],
     )

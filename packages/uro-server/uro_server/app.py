@@ -18,7 +18,7 @@ import secrets
 import tempfile
 import time
 import zipfile
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -43,12 +43,16 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.routing import APIRoute
 from pydantic import ValidationError
-from starlette.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import JSONResponse, Response
 from starlette.websockets import WebSocketState
 from uro_core.adapters.crypto import SecretsUnavailable
-from uro_core.errors import ExportError
+from uro_core.errors import ExportError, StaleStateError
 from uro_core.export import BundleCommit, WorldBundle
 from uro_core.pipeline.encounter import ChoiceRefused, TurnChoice
 from uro_core.pipeline.engine import NARRATION_DONE, BeatMechanics, BeatResult, Engine
@@ -63,6 +67,7 @@ from uro_core.timeline.story import SCOPES, story_state
 from uro_core.worldpack.create import SeedResult
 
 from uro_server import schemas as S
+from uro_server.inputs import unknown_keys
 from uro_server.sessions import SessionHub, TokenRegistry
 
 logger = logging.getLogger("uro_server")
@@ -109,6 +114,67 @@ _PLAYER_SAFE_SECTIONS = frozenset({"actors", "threads", "places", "factions", "p
 _PACK_UPLOAD_PATHS = frozenset(
     {"/worlds/validate", "/worlds/parse", "/worlds/backfill", "/worlds/probe", "/worlds/create"}
 )
+
+
+# The longest text a player may send at once (D-140): an intent, table talk, a note. An intent is
+# kept for good and read back into later prompts, so one without a limit could fill the model's
+# whole window for as many turns as recall reaches back.
+MAX_TEXT_CHARS = 8000
+
+
+def _why(exc: BaseException) -> str:
+    """An exception's own words. `str` of a KeyError is its repr, quotes and all."""
+    return str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else str(exc)
+
+
+def _too_long(text: str) -> str | None:
+    if len(text) <= MAX_TEXT_CHARS:
+        return None
+    return f"that is {len(text)} characters long; the most is {MAX_TEXT_CHARS}"
+
+
+class _StrictRoute(APIRoute):
+    """A route that refuses a JSON body with a key nothing reads (D-142, `inputs.unknown_keys`)."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handle = super().get_route_handler()
+
+        async def strict(request: Request) -> Response:
+            if request.headers.get("content-type", "").startswith("application/json"):
+                try:
+                    body = await request.json()
+                except ValueError:  # not JSON: FastAPI's own answer says so
+                    body = None
+                problem = unknown_keys(request.method, self.path_format, body)
+                if problem is not None:
+                    raise HTTPException(status_code=400, detail=problem)
+            return await handle(request)
+
+        return strict
+
+
+async def _refusal(request: Request, exc: Exception) -> JSONResponse:
+    """Every refusal in one shape (D-142): `error: {status, message, problems}`, beside the
+    `detail` each route has always sent."""
+    headers = None
+    if isinstance(exc, RequestValidationError):
+        status, detail = 422, jsonable_encoder(exc.errors())
+        problems = [{"loc": list(e["loc"]), "message": e["msg"]} for e in exc.errors()]
+        message = "; ".join(p["message"] for p in problems) or "invalid request"
+    else:
+        assert isinstance(exc, StarletteHTTPException)
+        status, detail, headers = exc.status_code, exc.detail, exc.headers
+        located: Any = detail  # a refused spec's is `{message, problems}`
+        if isinstance(located, dict):
+            message = str(located.get("message", "refused"))
+            problems = list(located.get("problems") or [])
+        else:
+            message, problems = str(detail), []
+    return JSONResponse(
+        {"detail": detail, "error": {"status": status, "message": message, "problems": problems}},
+        status_code=status,
+        headers=headers,
+    )
 
 
 async def _refuse(ws: WebSocket, code: int) -> None:
@@ -533,7 +599,7 @@ def engine_deps(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="no such thread") from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         return {"commit_id": commit.commit_id, "thread_id": thread_id, "state": state}
 
     async def advance_branch_time(branch_id: str, days: int) -> int:
@@ -833,7 +899,12 @@ def create_app(
                 if shutdown is not None:
                     await shutdown()
 
-    app = FastAPI(title="Uro Engine server", lifespan=lifespan)
+    from uro_server import __version__
+
+    app = FastAPI(title="Uro Engine server", version=__version__, lifespan=lifespan)
+    app.router.route_class = _StrictRoute
+    app.add_exception_handler(StarletteHTTPException, _refusal)
+    app.add_exception_handler(RequestValidationError, _refusal)
     hub = SessionHub()
     arb = arbiter or SoloArbiter()
     campaign_branches: dict[str, str | None] = {}  # campaign → branch (never changes), cached
@@ -1051,9 +1122,9 @@ def create_app(
         try:
             return ruleset_info(registry.resolve(rid, "", config))
         except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
+            raise HTTPException(status_code=404, detail=_why(exc)) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
 
     # --- Model-connection registry (D-47, docs/20 — slice 2). The instance-level LLM provider
     # registry over HTTP, so any client configures it (uro-cli edits the DB directly).
@@ -1089,7 +1160,7 @@ def create_app(
         try:
             check_cli_command(provider, base_url)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         cid = await store.add_connection(
             name=str(_require(body, "name")),
             provider=provider,
@@ -1122,7 +1193,7 @@ def create_app(
             try:
                 await store.set_connection_credential(connection_id, auth_id)
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                raise HTTPException(status_code=400, detail=_why(exc)) from exc
         if isinstance(enabled, bool):
             await store.set_connection_enabled(connection_id, enabled)
         return {"updated": True}
@@ -1150,9 +1221,9 @@ def create_app(
                 auth_mode=str(body.get("auth_mode") or "api_key"),
             )
         except SecretsUnavailable as exc:  # no/invalid URO_SECRET_KEY → credential storage disabled
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
+            raise HTTPException(status_code=501, detail=_why(exc)) from exc
         except ValueError as exc:  # a control char (CR/LF) in the key → clean 400 at ingestion
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         return {"id": cred_id}
 
     @app.patch("/providers/credentials/{credential_id}", **_out(S.Rotated))
@@ -1187,9 +1258,9 @@ def create_app(
                 credential_id, access_token=token, refresh_token=refresh
             )
         except SecretsUnavailable as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
+            raise HTTPException(status_code=501, detail=_why(exc)) from exc
         except ValueError as exc:  # a control char (CR/LF) in the key
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         if not ok:
             raise HTTPException(status_code=404, detail="no such credential")
         return {"rotated": True}
@@ -1238,7 +1309,7 @@ def create_app(
         try:  # D-71: optional; rebinding without it goes back to the provider's default
             effort = check_reasoning_effort(conn, _effort_field(body))
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         await store.set_role_binding(role, connection_id, model, reasoning_effort=effort)
         return {"role": role, "connection_id": connection_id, "reasoning_effort": effort}
 
@@ -1282,7 +1353,7 @@ def create_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="no such connection") from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
 
     @app.post("/providers/reload", **_out(S.Reloaded))
     async def reload_providers(request: Request) -> dict[str, Any]:
@@ -1388,11 +1459,11 @@ def create_app(
         bundle: dict[str, Any] = Body(...),  # noqa: B008 (FastAPI DI-style default)
     ) -> dict[str, Any]:
         """Chronicler mode (D-25): an external game reports an outcome bundle; Uro distills it
-        into committed events (feats → witness rumors) and notifies the session. AUTHED — an
-        external resolver mutates the timeline, so it needs a trusted token like any client."""
+        into committed events (feats → witness rumors) and notifies the session. OPERATOR-only
+        (D-141): it kills people and records what is true, which is the game's own server's to say,
+        never a player's."""
+        _require_operator(request)
         token = request.query_params.get("token") or _bearer_token(request)
-        if deps.resolve_participant(token) is None:
-            raise HTTPException(status_code=401, detail="unauthorized")
         # A minted token is campaign-scoped (D-39) — an outcome mutates the timeline, so enforce the
         # scope HERE too, not just the WS play channel (D-41 review: this endpoint left it open).
         # Static operator/legacy tokens (token_campaign → None) are server-wide and pass, intended.
@@ -1405,9 +1476,10 @@ def create_app(
             # A malformed/forged bundle (an unknown field under extra='forbid', a bad `v`) raises a
             # pydantic ValidationError (a ValueError) in report_outcome's model_validate — turn it
             # into a loud 400 like every other mutating endpoint (D-41 review: it was a raw 500).
-            result = await deps.report_outcome(
-                campaign_id, {**bundle, "encounter_id": encounter_id}
-            )
+            async with await _writing(campaign_id):
+                result = await deps.report_outcome(
+                    campaign_id, {**bundle, "encounter_id": encounter_id}
+                )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=f"invalid outcome bundle: {exc}") from exc
         deps.announced.add(result.get("commit_id"), campaign_id)  # (also done by engine_deps)
@@ -1466,6 +1538,34 @@ def create_app(
         tok_campaign = deps.token_campaign(token) if deps.token_campaign is not None else None
         if tok_campaign is not None and tok_campaign != campaign_id:
             raise HTTPException(status_code=403, detail="token not valid for this campaign")
+
+    async def _campaign(request: Request, campaign_id: str, *, seated: bool = True) -> Campaign:
+        """The campaign a caller may act on: the one check behind every `/campaigns/{id}` route a
+        player reaches (D-141). 401 without a token; 403 for a token minted for another campaign;
+        404 for none by that id; and, when `seated`, 403 for a player with no character here,
+        now or before it ended. An operator passes. `seated=False` is for what comes before a
+        seat: seeing the campaign, trying a character, joining."""
+        _auth(request)
+        _reject_foreign_scope(request, campaign_id)
+        store = _mgmt()
+        campaign = await store.get_campaign(campaign_id)
+        if campaign is None:
+            raise HTTPException(status_code=404, detail="no such campaign")
+        token, caller, admin = _scope(request)
+        if seated and not admin and not await _has_seat(token, caller, campaign_id):
+            raise HTTPException(status_code=403, detail="you have no character in this campaign")
+        return campaign
+
+    async def _has_seat(token: str, participant: str | None, campaign_id: str) -> bool:
+        """A minted token was minted for a seat here; any other needs one (transport-only deps,
+        with no store, can't say, and seat nobody)."""
+        if deps.token_campaign is not None and deps.token_campaign(token) == campaign_id:
+            return True
+        return deps.store is None or await deps.store.has_seat(campaign_id, participant or "")
+
+    async def _writing(campaign_id: str) -> asyncio.Lock:
+        """The lock of the campaign's branch, which every write to its story takes (D-139)."""
+        return hub.beat_lock(await branch_of(campaign_id) or campaign_id)
 
     def _parse_limit(request: Request, default: int) -> int:
         """Parse `?limit=`: a non-integer OR a NEGATIVE value is bad INPUT → 400 (holistic review: a
@@ -1565,9 +1665,9 @@ def create_app(
 
         data = await pack.read()
         with tempfile.TemporaryDirectory() as tmp:
-            root = _safe_extract_pack(data, Path(tmp))
+            root = await asyncio.to_thread(_safe_extract_pack, data, Path(tmp))
             try:
-                parsed = parse_pack(root)
+                parsed = await asyncio.to_thread(parse_pack, root)
             except PackError as exc:  # a malformed pack is bad INPUT → 400, not a 500
                 raise HTTPException(status_code=400, detail=f"invalid pack: {exc}") from exc
             # a server with a store knows whether play may create actors (generate_population, D-49)
@@ -1609,9 +1709,9 @@ def create_app(
 
         data = await pack.read()
         with tempfile.TemporaryDirectory() as tmp:
-            root = _safe_extract_pack(data, Path(tmp))
+            root = await asyncio.to_thread(_safe_extract_pack, data, Path(tmp))
             try:
-                parsed = parse_pack(root)
+                parsed = await asyncio.to_thread(parse_pack, root)
             except PackError as exc:  # a malformed pack is bad INPUT → 400, not a 500
                 raise HTTPException(status_code=400, detail=f"invalid pack: {exc}") from exc
         return parsed.model_dump(mode="json")
@@ -1684,12 +1784,12 @@ def create_app(
 
         data = await pack.read()
         with tempfile.TemporaryDirectory() as tmp:
-            root = _safe_extract_pack(data, Path(tmp))
+            root = await asyncio.to_thread(_safe_extract_pack, data, Path(tmp))
             try:
-                parsed = parse_pack(root)
+                parsed = await asyncio.to_thread(parse_pack, root)
                 result = await deps.import_pack(parsed, flag == "true")
             except NotImplementedError as exc:
-                raise HTTPException(status_code=501, detail=str(exc)) from exc
+                raise HTTPException(status_code=501, detail=_why(exc)) from exc
             except ProviderError as exc:  # a live-model failure is upstream → 502
                 raise HTTPException(status_code=502, detail=f"provider error: {exc}") from exc
             except (PackError, ValueError) as exc:  # bad pack / unknown ruleset / bad rule pack
@@ -1731,11 +1831,11 @@ def create_app(
             try:
                 result = await deps.seed_world(world, None, seed)
             except PackError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                raise HTTPException(status_code=400, detail=_why(exc)) from exc
             return result.model_dump()
         data = await pack.read()
         with tempfile.TemporaryDirectory() as tmp:
-            root = _safe_extract_pack(data, Path(tmp))
+            root = await asyncio.to_thread(_safe_extract_pack, data, Path(tmp))
             try:
                 result = await deps.seed_world(world, parse_pack(root), seed)
             except PackError as exc:
@@ -1775,9 +1875,9 @@ def create_app(
 
         data = await pack.read()
         with tempfile.TemporaryDirectory() as tmp:
-            root = _safe_extract_pack(data, Path(tmp))
+            root = await asyncio.to_thread(_safe_extract_pack, data, Path(tmp))
             try:
-                parsed = parse_pack(root)
+                parsed = await asyncio.to_thread(parse_pack, root)
             except PackError as exc:  # a malformed pack is bad INPUT → 400
                 raise HTTPException(status_code=400, detail=f"invalid pack: {exc}") from exc
             # graded as /worlds/validate and /worlds/create grade it (generate_population, D-81)
@@ -1851,9 +1951,9 @@ def create_app(
 
         data = await pack.read()
         with tempfile.TemporaryDirectory() as tmp:
-            root = _safe_extract_pack(data, Path(tmp))
+            root = await asyncio.to_thread(_safe_extract_pack, data, Path(tmp))
             try:
-                parsed = parse_pack(root)
+                parsed = await asyncio.to_thread(parse_pack, root)
             except PackError as exc:
                 raise HTTPException(status_code=400, detail=f"invalid pack: {exc}") from exc
             try:
@@ -1917,7 +2017,7 @@ def create_app(
         try:
             removed = await store.delete_branch(branch.branch_id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         await _close_campaign_sockets(doomed)
         return {"removed": removed}
 
@@ -1951,7 +2051,7 @@ def create_app(
             # unknown marker/commit → KeyError. Both are bad INPUT → 400 (never a raw 500).
             branch = await store.fork_branch(world_id, from_ref, name)
         except (ValueError, KeyError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         result = (
             branch.model_dump()
         )  # {branch_id, world_id, name, head_commit(fork pt), forked_from}
@@ -1986,19 +2086,25 @@ def create_app(
         try:
             marker = await store.create_marker(world_id, name, b.branch_id)
         except ValueError as exc:  # duplicate marker name (UNIQUE per world) = bad input
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         return marker.model_dump()
 
     @app.get("/worlds/{world_id}/log", **_out(S.Log))
     async def world_branch_log(world_id: str, request: Request) -> dict[str, Any]:
-        """A branch's commit lineage, git-log style (BE-3, docs/03). A plain any-authed READ
-        (`_auth`). Head→genesis order; `?branch=` (default `main`), `?limit=` (default 20)."""
+        """A branch's commit lineage, git-log style (BE-3, docs/03), for an operator or a player
+        with a character on that branch. Head→genesis order;
+        `?branch=` (default `main`), `?limit=` (default 20)."""
         _auth(request)
         store = _mgmt()
         if await store.get_world(world_id) is None:
             raise HTTPException(status_code=404, detail="no such world")
         limit = _parse_limit(request, 20)
         b = await _branch_ref(store, world_id, request.query_params.get("branch") or "main")
+        token, caller, admin = _scope(request)
+        if not admin:  # its lines are players' own words: for who plays on that branch (D-141)
+            here = [c for c in await store.list_campaigns(world_id) if c.branch_id == b.branch_id]
+            if not any([await _has_seat(token, caller, c.campaign_id) for c in here]):
+                raise HTTPException(status_code=403, detail="you have no character on this branch")
         entries = await store.lineage(b.branch_id, limit)
         return {
             "branch": b.name,
@@ -2069,9 +2175,9 @@ def create_app(
             across = await store.query_across([b.branch_id], sections)
             return {"branch": b.name, "at": b.head_commit, "state": across[b.branch_id]}
         except KeyError as exc:  # an unknown or ambiguous commit ref
-            raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
+            raise HTTPException(status_code=404, detail=_why(exc)) from exc
         except ValueError as exc:  # an unknown section — typo-loud
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
 
     @app.get("/worlds/{world_id}/diff", **_out(S.Diff))
     async def world_branch_diff(world_id: str, request: Request) -> dict[str, Any]:
@@ -2098,7 +2204,7 @@ def create_app(
         try:
             diff = await store.diff_branches(ids[0], ids[1], sections)
         except ValueError as exc:  # an unknown section — typo-loud → 400
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         return {"a": names[0], "b": names[1], "diff": diff}
 
     @app.get("/worlds/{world_id}/chronicle", **_out(S.Chronicle))
@@ -2165,6 +2271,9 @@ def create_app(
         body: dict[str, Any] = Body(...),  # noqa: B008
     ) -> dict[str, Any]:
         _auth(request)
+        _reject_foreign_scope(
+            request, ""
+        )  # a token minted for one campaign starts no other (D-141)
         store = _mgmt()
         world = await store.get_world(world_id)
         if world is None:
@@ -2212,7 +2321,7 @@ def create_app(
                     store, world_id, branch, from_ref=from_ref, name=name
                 )
             except (ValueError, KeyError) as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                raise HTTPException(status_code=400, detail=_why(exc)) from exc
         try:
             # The campaign's game (D-112): the one it names, else the story a fork came from, else
             # its world's, pinned with its settings; the PC is built from `spec` under it. Every
@@ -2242,7 +2351,7 @@ def create_app(
         except (ValueError, KeyError) as exc:  # bad PC choice, or world pins an absent ruleset
             if own:  # nothing half-made: the playthrough's fork goes with the failed start
                 await store.delete_branch(branch.branch_id)
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         except Exception:
             if own:
                 await store.delete_branch(branch.branch_id)
@@ -2257,17 +2366,18 @@ def create_app(
     @app.get("/campaigns", **_out(list[S.CampaignView]))
     async def list_campaigns(request: Request) -> list[dict[str, Any]]:
         _auth(request)
-        _, _, admin = _scope(request)
+        token, _, admin = _scope(request)
         world_id = request.query_params.get("world_id")
-        return [_campaign_view(c, admin) for c in await _mgmt().list_campaigns(world_id)]
+        campaigns = await _mgmt().list_campaigns(world_id)
+        mine = deps.token_campaign(token) if deps.token_campaign is not None else None
+        if mine is not None:  # a minted token knows of the campaign it was minted for (D-141)
+            campaigns = [c for c in campaigns if c.campaign_id == mine]
+        return [_campaign_view(c, admin) for c in campaigns]
 
     @app.get("/campaigns/{campaign_id}", **_out(S.CampaignView))
     async def get_campaign(campaign_id: str, request: Request) -> dict[str, Any]:
-        _auth(request)
+        c = await _campaign(request, campaign_id, seated=False)
         _, _, admin = _scope(request)
-        c = await _mgmt().get_campaign(campaign_id)
-        if c is None:
-            raise HTTPException(status_code=404, detail="no such campaign")
         return _campaign_view(c, admin)
 
     @app.post("/campaigns/{campaign_id}/join", **_out(S.Joined))
@@ -2276,11 +2386,8 @@ def create_app(
         request: Request,
         body: dict[str, Any] = Body(...),  # noqa: B008
     ) -> dict[str, Any]:
-        _auth(request)
+        campaign = await _campaign(request, campaign_id, seated=False)
         store = _mgmt()
-        campaign = await store.get_campaign(campaign_id)
-        if campaign is None:
-            raise HTTPException(status_code=404, detail="no such campaign")
         participant = _require(body, "participant")
         # Scoped mint (D-39): a caller may seat/mint for THEMSELVES; only an operator credential may
         # seat another — else a durable token for an arbitrary identity would be a PC takeover.
@@ -2310,7 +2417,7 @@ def create_app(
         except CharSpecError as exc:
             raise _spec_refused(exc) from exc
         except (ValueError, KeyError) as exc:  # bad PC choice, or an absent pinned ruleset
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         result: dict[str, Any] = {"actor_id": actor_id}
         # Mint-on-join (D-39): the blessed path to a LIVE credential — a runtime-added player gets a
         # durable token naming EXACTLY the participant just bound on THIS campaign (no restart, no
@@ -2441,7 +2548,7 @@ def create_app(
                 ruleset_config=config,
             )
         except (ValueError, KeyError) as exc:  # an unknown ruleset, or settings it refuses
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         return preview.model_dump()
 
     @app.post("/campaigns/{campaign_id}/character/preview", **_out(S.CharacterPreview))
@@ -2452,11 +2559,8 @@ def create_app(
     ) -> dict[str, Any]:
         """The sheet a spec would make under this campaign's game (to join, or to rebuild), or
         `{ok: false, problems}` (D-112). Any-authed; writes nothing."""
-        _auth(request)
+        campaign = await _campaign(request, campaign_id, seated=False)
         store = _mgmt()
-        campaign = await store.get_campaign(campaign_id)
-        if campaign is None:
-            raise HTTPException(status_code=404, detail="no such campaign")
         from uro_core.characters import preview_character
 
         try:
@@ -2464,9 +2568,7 @@ def create_app(
                 store, branch_id=campaign.branch_id, spec=_spec_field(body), campaign=campaign
             )
         except (ValueError, KeyError) as exc:  # the campaign's ruleset can't be built here
-            raise HTTPException(
-                status_code=400, detail=str(exc.args[0] if exc.args else exc)
-            ) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         return preview.model_dump()
 
     async def _propose(
@@ -2491,7 +2593,7 @@ def create_app(
         except ProviderError as exc:
             raise HTTPException(status_code=502, detail=f"the model call failed: {exc}") from exc
         except (ValueError, KeyError) as exc:  # an unknown ruleset, or settings it refuses
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
 
     @app.post("/worlds/{world_id}/character-proposal", **_out(S.CharacterProposal))
     async def world_character_proposal(
@@ -2546,13 +2648,14 @@ def create_app(
         from uro_core.characters import ChoiceError
 
         try:
-            return await deps.answer_choice(campaign_id, target, choice_id, answer)
+            async with await _writing(campaign_id):
+                return await deps.answer_choice(campaign_id, target, choice_id, answer)
         except CharSpecError as exc:
             raise _spec_refused(exc) from exc
         except ChoiceError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise HTTPException(status_code=409, detail=_why(exc)) from exc
         except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
+            raise HTTPException(status_code=404, detail=_why(exc)) from exc
 
     @app.get("/campaigns/{campaign_id}/encounter", **_out(S.EncounterStatus))
     async def campaign_encounter(campaign_id: str, request: Request) -> dict[str, Any]:
@@ -2560,8 +2663,11 @@ def create_app(
         (D-112): whose turn it is and the legal actions (kind and targets) to send as an intent's
         `action`. A player sees the fight their own character is in; an operator, any
         participant's (`?participant=`) or the campaign's first. `{encounter: null}` when none."""
-        _auth(request)
-        _reject_foreign_scope(request, campaign_id)
+        if deps.store is not None:
+            await _campaign(request, campaign_id)
+        else:
+            _auth(request)
+            _reject_foreign_scope(request, campaign_id)
         if deps.fight_status is None:
             raise HTTPException(status_code=501, detail="encounters not enabled")
         _, caller, admin = _scope(request)
@@ -2571,7 +2677,7 @@ def create_app(
         try:
             return {"encounter": await deps.fight_status(campaign_id, who)}
         except _Refused as exc:  # a fight begun under another ruleset
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise HTTPException(status_code=409, detail=_why(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="no such campaign") from exc
 
@@ -2595,11 +2701,12 @@ def create_app(
         from uro_core.pipeline.encounter import ChoiceRefused as _Refused
 
         try:
-            encounter_id = await deps.abandon_fight(campaign_id, who)
+            async with await _writing(campaign_id):
+                encounter_id = await deps.abandon_fight(campaign_id, who)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="no such campaign") from exc
         except _Refused as exc:  # a turn landed meanwhile, or another ruleset's fight
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise HTTPException(status_code=409, detail=_why(exc)) from exc
         if encounter_id is not None:
             await hub.publish(
                 campaign_id, {"type": "encounter_abandoned", "encounter_id": encounter_id}
@@ -2622,7 +2729,7 @@ def create_app(
         try:
             return (await own_character(store, campaign, target)).model_dump()
         except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
+            raise HTTPException(status_code=404, detail=_why(exc)) from exc
 
     @app.patch("/campaigns/{campaign_id}/character", **_out(S.CharacterOut))
     async def rebuild_campaign_character(
@@ -2645,40 +2752,36 @@ def create_app(
         from uro_core.characters import CharacterFrozen, rebuild_character
 
         try:
-            view = await rebuild_character(
-                store,
-                campaign,
-                target,
-                spec=_spec_field(body),
-                name=name,
-                holdings=body.get("holdings"),
-            )
+            async with await _writing(campaign_id):
+                view = await rebuild_character(
+                    store,
+                    campaign,
+                    target,
+                    spec=_spec_field(body),
+                    name=name,
+                    holdings=body.get("holdings"),
+                )
         except CharSpecError as exc:
             raise _spec_refused(exc) from exc
         except CharacterFrozen as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise HTTPException(status_code=409, detail=_why(exc)) from exc
         except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
+            raise HTTPException(status_code=404, detail=_why(exc)) from exc
         except ValueError as exc:  # the campaign's ruleset can't be built here (review)
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         return view.model_dump()
 
     @app.get("/campaigns/{campaign_id}/roster", **_out(S.Roster))
     async def campaign_roster(campaign_id: str, request: Request) -> dict[str, Any]:
-        _auth(request)
+        await _campaign(request, campaign_id)
         store = _mgmt()
-        if await store.get_campaign(campaign_id) is None:  # 404 like every sibling read (was 200)
-            raise HTTPException(status_code=404, detail="no such campaign")
         return {"pcs": await store.campaign_pcs(campaign_id)}
 
     @app.get("/campaigns/{campaign_id}/state", **_out(S.CampaignState))
     async def campaign_state(campaign_id: str, request: Request) -> dict[str, Any]:
-        _auth(request)  # 401 on a bad/missing token
+        c = await _campaign(request, campaign_id)
         _, _, admin = _scope(request)  # operator tier decides which sections are readable
         store = _mgmt()
-        c = await store.get_campaign(campaign_id)
-        if c is None:
-            raise HTTPException(status_code=404, detail="no such campaign")
         raw = request.query_params.get("sections") or "actors,threads,places,factions"
         sections = raw.split(",")
         # D-117: `scope=story` narrows the scene sections to what the branch's told story has
@@ -2706,7 +2809,7 @@ def create_app(
             else:
                 state = (await store.query_across([c.branch_id], sections)).get(c.branch_id, {})
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         if not admin:  # an NPC's build and danger word are hidden values (D-46, D-112 review)
             for row in state.get("actors", []):
                 row.pop("spec", None)
@@ -2725,7 +2828,7 @@ def create_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="no such campaign") from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         await _close_campaign_sockets({campaign_id})
         return {"removed": removed}
 
@@ -2733,11 +2836,8 @@ def create_app(
     async def campaign_pacing(campaign_id: str, request: Request) -> dict[str, Any]:
         """Which live plots have gone quiet and the one the next beat would name (D-95). Thread
         stakes are player-safe, like the `threads` state section."""
-        _auth(request)
+        c = await _campaign(request, campaign_id)
         store = _mgmt()
-        c = await store.get_campaign(campaign_id)
-        if c is None:
-            raise HTTPException(status_code=404, detail="no such campaign")
         from uro_core.pipeline.pacing import pacing_report
 
         return (await pacing_report(store, c.branch_id)).model_dump()
@@ -2749,11 +2849,8 @@ def create_app(
         player's own character, as the play channel sends it), `mode`, `created` and
         `threads_changed`. Read from the branch's history, so a What if tells its story's past
         the same way."""
-        _auth(request)
+        c = await _campaign(request, campaign_id)
         store = _mgmt()
-        c = await store.get_campaign(campaign_id)
-        if c is None:
-            raise HTTPException(status_code=404, detail="no such campaign")
         limit = _parse_limit(request, 20)
         records = for_players(await store.beat_records(c.branch_id, limit))
         return {"beats": [_chronicle_beat(r) for r in records]}
@@ -2777,7 +2874,8 @@ def create_app(
         state = _require(body, "state")
         if not isinstance(state, str):
             raise HTTPException(status_code=400, detail="state must be a string")
-        return await deps.set_thread_state(campaign_id, thread_id, state)
+        async with await _writing(campaign_id):
+            return await deps.set_thread_state(campaign_id, thread_id, state)
 
     @app.post("/campaigns/{campaign_id}/time-skip", **_out(S.TimeSkipped))
     async def campaign_time_skip(
@@ -2805,7 +2903,8 @@ def create_app(
         downtime = body.get("downtime", True)
         if not isinstance(downtime, bool):
             raise HTTPException(status_code=400, detail="downtime must be true or false")
-        return await deps.advance_time(campaign_id, days, downtime)
+        async with await _writing(campaign_id):
+            return await deps.advance_time(campaign_id, days, downtime)
 
     @app.post("/campaigns/{campaign_id}/dry-run", **_out(S.DryRun))
     async def dry_run_beat(
@@ -2814,24 +2913,29 @@ def create_app(
         body: dict[str, Any] = Body(...),  # noqa: B008
     ) -> dict[str, Any]:
         """Dry-run a beat: run the full pipeline and return the events it WOULD commit, writing
-        NOTHING (BE-5, mirrors `uro dry-run`). Any-authed — the non-committing twin of a play beat
-        (the WS channel is any-authed too); INTENT-ONLY (no client `plan=`, D-37). Acting PC = the
-        token's participant (solo fallback if unbound). A minted token is campaign-scoped (D-39):
-        it can't dry-run a FOREIGN campaign (holistic review — it burns LLM + reads state)."""
-        _auth(request)
-        _reject_foreign_scope(request, campaign_id)
+        NOTHING (BE-5, mirrors `uro dry-run`). For who may play here, like the play channel. Its
+        dice are its own, not the ones the real beat will roll (D-140). INTENT-ONLY (no client
+        `plan=`, D-37). Acting PC = the token's participant (an operator without one: the solo
+        PC)."""
+        if deps.store is not None:
+            await _campaign(request, campaign_id)
+        else:
+            _auth(request)
+            _reject_foreign_scope(request, campaign_id)
         if deps.preview_beat is None:
             raise HTTPException(status_code=501, detail="dry-run not enabled")
         intent = str(_require(body, "intent"))
         if not intent.strip():
             raise HTTPException(status_code=400, detail="intent must be non-empty")
+        if (problem := _too_long(intent)) is not None:
+            raise HTTPException(status_code=400, detail=problem)
         _, participant, admin = _scope(request)  # token → acting participant (non-None)
         try:
             events = await deps.preview_beat(campaign_id, participant or "", intent)
         except (ValueError, KeyError) as exc:
             # ValueError: a ruleset this build doesn't have. KeyError: an unbound router
             # role (a residual incomplete-registry gap) → clean 400, not a raw 500.
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         if not admin and deps.store is not None:
             mine = await deps.store.pc_for_participant(campaign_id, participant or "")
             events = _redact_for_player(events, mine)
@@ -2842,11 +2946,8 @@ def create_app(
         """The narrator contradiction-survival proxy (T2, BE-5, `uro consistency`). A plain
         any-authed read — a metric count, not omniscient truth. `ratio` = consistent/total
         (1.0 when there are no claims yet)."""
-        _auth(request)
+        c = await _campaign(request, campaign_id)
         store = _mgmt()
-        c = await store.get_campaign(campaign_id)
-        if c is None:
-            raise HTTPException(status_code=404, detail="no such campaign")
         consistent, total = await store.fact_consistency(c.branch_id)
         return {
             "consistent": consistent,
@@ -2869,11 +2970,12 @@ def create_app(
             raise HTTPException(status_code=404, detail="no such campaign")
         marker = _require(body, "marker")
         try:
-            m = await store.end_campaign(
-                campaign_id, marker, outcome=str(body.get("outcome") or "")
-            )
+            async with await _writing(campaign_id):
+                m = await store.end_campaign(
+                    campaign_id, marker, outcome=str(body.get("outcome") or "")
+                )
         except (ValueError, KeyError) as exc:  # dup marker name / already ended = bad input
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_why(exc)) from exc
         return m.model_dump()
 
     @app.get("/campaigns/{campaign_id}/codex", **_out(S.Codex))
@@ -2881,11 +2983,8 @@ def create_app(
         """A participant's out-of-world notes for this campaign's world (BE-9, `uro codex list`).
         SELF-or-admin (D-39): a caller reads their OWN codex; an operator may read another's
         (`?participant=`). The codex is world-scoped and fork-surviving (D-36); never canon."""
-        _auth(request)
+        c = await _campaign(request, campaign_id)
         store = _mgmt()
-        c = await store.get_campaign(campaign_id)
-        if c is None:
-            raise HTTPException(status_code=404, detail="no such campaign")
         _, caller, admin = _scope(request)
         target = request.query_params.get("participant") or caller
         if target != caller and not admin:
@@ -2904,12 +3003,11 @@ def create_app(
         """Record an out-of-world player note that SURVIVES a fork (BE-9, `uro codex add`; D-36).
         SELF-or-admin (D-39). Body: `{text, participant?, key?, pinned?, refs?}`. Never canon, never
         an NPC belief — surfaces only to the narrator as the player's private recollection."""
-        _auth(request)
+        c = await _campaign(request, campaign_id)
         store = _mgmt()
-        c = await store.get_campaign(campaign_id)
-        if c is None:
-            raise HTTPException(status_code=404, detail="no such campaign")
         text = str(_require(body, "text"))
+        if (problem := _too_long(text)) is not None:
+            raise HTTPException(status_code=400, detail=problem)
         _, caller, admin = _scope(request)
         target = str(body.get("participant") or caller or "")
         if target != caller and not admin:
@@ -2936,11 +3034,8 @@ def create_app(
         SELF-or-admin (D-39): a caller removes their OWN note; an operator may remove another's
         (`?participant=`). 404 when that participant has no note by that key in this campaign's
         world. A note is no event: nothing told is changed."""
-        _auth(request)
+        c = await _campaign(request, campaign_id)
         store = _mgmt()
-        c = await store.get_campaign(campaign_id)
-        if c is None:
-            raise HTTPException(status_code=404, detail="no such campaign")
         _, caller, admin = _scope(request)
         target = request.query_params.get("participant") or caller or ""
         if target != caller and not admin:
@@ -2957,6 +3052,12 @@ def create_app(
         # accept (D-107): closed before it, the ASGI server answers the handshake with a bare HTTP
         # 403, so a browser saw 1006 and no client ever got 4401/4403/4404. Nothing is sent or
         # read on a refused socket before it closes.
+        if not _origin_allowed(ws, cors_origins):
+            logger.warning(
+                "refused a play socket from %s: allow it with --cors-origin", ws.headers["origin"]
+            )
+            await _refuse(ws, 4403)
+            return
         token = ws.query_params.get("token", "")
         participant = deps.resolve_participant(token)
         if participant is None:
@@ -2972,6 +3073,10 @@ def create_app(
         tok_campaign = deps.token_campaign(token) if deps.token_campaign is not None else None
         if tok_campaign is not None and tok_campaign != campaign_id:
             await _refuse(ws, 4403)  # token not valid for this campaign
+            return
+        operator = deps.is_admin(token) if deps.is_admin is not None else False
+        if not operator and not await _has_seat(token, participant, campaign_id):
+            await _refuse(ws, 4403)  # no character here: nothing to play, no story to read (D-141)
             return
         try:
             await ws.accept()
@@ -2999,13 +3104,18 @@ def create_app(
             )
             forward = asyncio.create_task(_forward(ws, queue))  # fan hub → this socket
             while True:
-                msg = await ws.receive_json()
+                msg, problem = await _receive_frame(ws)
                 # A revoke closes the revoked player's sockets (`_close_revoked_sockets`); this
                 # per-message re-check is the backstop for a message already in flight.
                 if deps.resolve_participant(token) != participant:
                     await ws.close(code=4401)
                     break
                 mtype = msg.get("type")
+                if problem is None and mtype not in _CLIENT_FRAMES:
+                    problem = f"unknown frame type {mtype!r}: one of {', '.join(_CLIENT_FRAMES)}"
+                if problem is not None:  # to the sender alone: nobody else did anything
+                    queue.put_nowait({"type": "error", "reason": problem, **_echo(msg.get("id"))})
+                    continue
                 if mtype == "intent":
                     action = msg.get("action")  # D-112: a choice on a fight turn
                     # D-130: what the game says bears on this turn's checks. It moves dice, so
@@ -3015,7 +3125,6 @@ def create_app(
                     if modifiers is not None:
                         from uro_core.pipeline.mechanics import check_modifiers
 
-                        operator = deps.is_admin(token) if deps.is_admin is not None else False
                         try:
                             if not operator:
                                 raise ValueError("modifiers are an operator's to send")
@@ -3028,11 +3137,7 @@ def create_app(
                                     "participant_id": participant,
                                     "text": str(msg.get("text", "")),
                                     "reason": str(exc),
-                                    **(
-                                        {"intent_id": str(msg["id"])[:64]}
-                                        if isinstance(msg.get("id"), str) and msg["id"]
-                                        else {}
-                                    ),
+                                    **_echo(msg.get("id")),
                                 },
                             )
                             continue
@@ -3056,7 +3161,9 @@ def create_app(
                     # event. This structural guarantee (not a policy) lets the party propose,
                     # debate, and vote without burning a canonical beat.
                     talk = str(msg.get("text", ""))
-                    if talk.strip():
+                    if (long := _too_long(talk)) is not None:
+                        queue.put_nowait({"type": "error", "reason": long, **_echo(msg.get("id"))})
+                    elif talk.strip():
                         await hub.publish(
                             campaign_id,
                             {"type": "table_talk", "participant_id": participant, "text": talk},
@@ -3068,7 +3175,7 @@ def create_app(
                     # (take_pending deferred). If THIS server's arbiter has no vote shape, say so
                     # rather than silently swallow it (D-38 review) — the CLI advertises /vote
                     # unconditionally and can't know the server's arbiter.
-                    choice = str(msg.get("choice", ""))
+                    choice = str(msg.get("choice", ""))[:MAX_TEXT_CHARS]
                     if not isinstance(arb, VoteCoordinator):
                         await hub.publish(
                             campaign_id,
@@ -3143,6 +3250,45 @@ def create_app(
     return app
 
 
+_CLIENT_FRAMES = ("intent", "choose", "table_talk", "vote")
+
+
+def _echo(frame_id: object) -> dict[str, str]:
+    """A client's own id for a frame, as the frames that settle it carry it back."""
+    return {"intent_id": frame_id[:64]} if isinstance(frame_id, str) and frame_id else {}
+
+
+def _origin_allowed(ws: WebSocket, allowed: list[str] | None) -> bool:
+    """Whether a page may open a play socket (D-141). CORS doesn't cover WebSockets, so without
+    this any web page open on this machine could play through a server whose token it guesses (the
+    default is `local`). No Origin: not a browser. Its own origin, and those given, may."""
+    origin = ws.headers.get("origin")
+    if not origin or "*" in (allowed or ()) or origin in (allowed or ()):
+        return True
+    return origin.partition("://")[2] == ws.headers.get("host")
+
+
+async def _receive_frame(ws: WebSocket) -> tuple[dict[str, Any], str | None]:
+    """The client's next frame, and what is wrong with it if it can't be read."""
+    message = await ws.receive()
+    if message["type"] == "websocket.disconnect":
+        raise WebSocketDisconnect(message.get("code", 1000), message.get("reason"))
+    raw = message.get("text")
+    try:
+        frame = json.loads(raw if raw is not None else message.get("bytes") or b"")
+    except ValueError:  # (a UnicodeDecodeError is one)
+        return {}, "a frame is a JSON object; this isn't JSON"
+    if not isinstance(frame, dict):
+        return {}, "a frame is a JSON object with a `type`"
+    return frame, None
+
+
+async def _branch_lock(deps: ServerDeps, hub: SessionHub, campaign_id: str) -> asyncio.Lock:
+    """The lock of a campaign's branch (`hub.beat_lock`), for the socket's writers."""
+    campaign = await deps.store.get_campaign(campaign_id) if deps.store is not None else None
+    return hub.beat_lock(campaign.branch_id if campaign is not None else campaign_id)
+
+
 async def _forward(ws: WebSocket, queue: asyncio.Queue[dict[str, object]]) -> None:
     """Pump this connection's queue to its socket until cancelled."""
     while True:
@@ -3157,8 +3303,7 @@ async def _answer_choice(
 ) -> None:
     """A `choose` frame (D-113): answer one of the choices left on the sender's own character.
     Not a beat: no turn is taken or passed. Settled by `choice_answered` or `choice_refused`."""
-    rid = msg.get("id")
-    echo = {"intent_id": rid[:64]} if isinstance(rid, str) and rid else {}
+    echo = _echo(msg.get("id"))
     if deps.answer_choice is None:
         await hub.publish(
             campaign_id,
@@ -3168,9 +3313,10 @@ async def _answer_choice(
         return
     choice_id, answer = msg.get("choice_id"), msg.get("answer")
     try:
-        view = await deps.answer_choice(
-            campaign_id, participant, str(choice_id or ""), answer if answer is not None else {}
-        )
+        async with await _branch_lock(deps, hub, campaign_id):
+            view = await deps.answer_choice(
+                campaign_id, participant, str(choice_id or ""), answer if answer is not None else {}
+            )
     except CharSpecError as exc:
         await hub.publish(
             campaign_id,
@@ -3262,6 +3408,8 @@ def _beat_details(result: BeatResult) -> dict[str, object]:
         "threads_changed": [t.model_dump() for t in result.threads_changed],  # D-103
         # D-122: the game's cues the narration showed; a report, nothing was changed for one
         "cues": [c.model_dump() for c in result.cues],
+        # D-143: what the turn went without because a model call failed ([] when all went well)
+        "degraded": list(result.degraded),
         # D-112: the fight this beat left waiting on a player's choice, or null
         "encounter": result.encounter.model_dump() if result.encounter is not None else None,
         # D-113: choices the ruleset left on the acting player's character (for `participant_id`)
@@ -3324,9 +3472,20 @@ async def _run_and_broadcast(
     (docs/08 broadcast-shaped output) — so every connected client sees the SAME beat. A client's
     optional intent `id` is echoed as `intent_id` on the frames that settle it, so the sender can
     tell its own outcome from another player's identical text (review)."""
-    if not text.strip():
+    echo = _echo(intent_id)
+    problem = "say what you do: the intent is empty" if not text.strip() else _too_long(text)
+    if problem is not None:
+        await hub.publish(
+            campaign_id,
+            {
+                "type": "intent_rejected",
+                "participant_id": participant,
+                "text": text[:200],
+                "reason": problem,
+                **echo,
+            },
+        )
         return
-    echo = {"intent_id": intent_id[:64]} if isinstance(intent_id, str) and intent_id else {}
     decision = await arbiter.admit(campaign_id, participant, text)
     # D-114: a fight has its own turn order. A player whose character the fight waits on plays
     # that turn whoever holds the table's turn; the table's turn passes only when its holder acts.
@@ -3362,7 +3521,7 @@ async def _run_and_broadcast(
             {"type": "intent_rejected", "participant_id": participant, "text": text, **echo},
         )
         return
-    async with hub.beat_lock(campaign_id):
+    async with await _branch_lock(deps, hub, campaign_id):
         await _play_beat(
             deps, arbiter, hub, campaign_id, participant, text, action, echo, holds_turn, modifiers
         )
@@ -3452,7 +3611,7 @@ async def _play_beat(
             await arbiter.beat_committed(campaign_id, participant, "")
             await _pass_a_turn_that_cant_be_used(deps, arbiter, campaign_id)
         return
-    except Exception:
+    except Exception as failure:
         # A beat failure (e.g. a ruleset mismatch, a provider error) must NOT crash the WS
         # connection — broadcast a graceful failure and keep the session alive (mirrors the CLI
         # play loop's "beat failed; nothing was saved"). Nothing was committed (pre-commit crash).
@@ -3465,7 +3624,12 @@ async def _play_beat(
                 "type": "beat_failed",
                 "participant_id": participant,
                 "intent": text,
-                "error": "beat failed; nothing was saved",
+                "error": (
+                    "your character changed while this turn was told; nothing was saved, send it "
+                    "again"
+                    if isinstance(failure, StaleStateError)
+                    else "beat failed; nothing was saved"
+                ),
                 **echo,
             },
         )

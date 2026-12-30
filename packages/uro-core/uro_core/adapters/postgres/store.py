@@ -1171,6 +1171,18 @@ class PostgresEventStore:
             )
         return [str(r["actor_id"]) for r in rows]
 
+    async def has_seat(self, campaign_id: str, participant_id: str) -> bool:
+        async with self.pool.acquire() as conn:
+            return bool(
+                await conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM proj_pcs p JOIN campaigns c "
+                    "ON c.campaign_id = p.campaign_id AND c.branch_id = p.branch_id "
+                    "WHERE p.campaign_id = $1 AND p.participant_id = $2)",
+                    campaign_id,
+                    participant_id,
+                )
+            )
+
     async def pc_seats(self, campaign_id: str) -> list[str]:
         """Participant ids seated as active PCs, in DURABLE BIND ORDER (docs/18 B10, D-39) — the
         arbiter ring order, recovered from the PCBound/PCReleased log so it is stable across

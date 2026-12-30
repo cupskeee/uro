@@ -8,14 +8,15 @@ clients already handle). So a declaration here could drift from the code that re
 (`test_openapi_inputs`) parses every route handler and fails if a handler reads a query parameter or
 a body field that isn't declared, or a declaration names a route that doesn't exist.
 
-Body models allow keys they don't list, like the handlers (an unknown key is ignored), except the
-whole-document bodies (`WorldBundle`, `RulePack`, `OutcomeBundle`), which are the core's own strict
-models.
+A body with a key its model doesn't list is refused (D-142, `unknown_keys`): a misspelt `own_branch`
+used to start the campaign on `main`, silently. The whole-document bodies (`WorldBundle`,
+`RulePack`, `OutcomeBundle`) are the core's own models and check themselves.
 """
 
 from __future__ import annotations
 
 import copy
+import difflib
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -28,7 +29,7 @@ from uro_core.worldpack.rules import RulePack
 
 
 class In(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
 
 _EFFORT = Field(
@@ -306,6 +307,24 @@ BODIES: dict[tuple[str, str], type[BaseModel]] = {
 }
 
 
+def unknown_keys(method: str, path: str, body: Any) -> str | None:
+    """Why a route's JSON body is refused for a key nothing reads, or None. Only its own (`In`)
+    models: anything else wrong with a body is the handler's to say."""
+    model = BODIES.get((method, path))
+    if model is None or not issubclass(model, In) or not isinstance(body, dict):
+        return None
+    known = [f.alias or name for name, f in model.model_fields.items()]
+    unknown = [k for k in body if k not in known]
+    if not unknown:
+        return None
+    hints = [m for k in unknown for m in difflib.get_close_matches(k, known, n=1)]
+    return (
+        f"unknown field(s): {', '.join(repr(k) for k in unknown)}"
+        + (f" (did you mean {', '.join(repr(h) for h in hints)}?)" if hints else "")
+        + f"; this takes {', '.join(known)}"
+    )
+
+
 @dataclass(frozen=True)
 class Query:
     name: str
@@ -408,6 +427,26 @@ SECURITY_SCHEMES = {
 }
 
 
+class RefusalProblem(BaseModel):
+    loc: list[str | int] = Field(default_factory=list)
+    message: str
+
+
+class RefusalError(BaseModel):
+    status: int
+    message: str = Field(description="What was wrong, in words.")
+    problems: list[RefusalProblem] = Field(
+        default_factory=list, description="Each located problem, when the refusal has them."
+    )
+
+
+class Refusal(BaseModel):
+    """Every refused request's body. `error` always has this shape; `detail` is kept as it was."""
+
+    detail: Any
+    error: RefusalError
+
+
 def _renamed(node: Any, names: dict[str, str]) -> Any:
     if isinstance(node, dict):
         out = {k: _renamed(v, names) for k, v in node.items()}
@@ -428,6 +467,9 @@ def document_inputs(spec: dict[str, Any]) -> dict[str, Any]:
     components = spec.setdefault("components", {})
     schemas = components.setdefault("schemas", {})
     components["securitySchemes"] = SECURITY_SCHEMES
+    refusal = Refusal.model_json_schema(ref_template="#/components/schemas/{model}")
+    schemas.update(refusal.pop("$defs", {}))
+    schemas["Refusal"] = refusal
     keyed, defs = models_json_schema(
         [(m, "validation") for m in dict.fromkeys(BODIES.values())],
         ref_template="#/components/schemas/{model}",
@@ -467,4 +509,10 @@ def document_inputs(spec: dict[str, Any]) -> dict[str, Any]:
                 )
             if params:
                 op["parameters"] = params
+            op.setdefault("responses", {})["4XX"] = {
+                "description": "Refused; `error` says why, in one shape (D-142).",
+                "content": {
+                    "application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}}
+                },
+            }
     return spec
