@@ -2,7 +2,7 @@
 
 Concrete impl: the core ring imports the ruleset PORT (`rulesets.base`), never this module
 (import-linter, docs/14). Deterministic throughout — every roll comes from the injected `Rng`,
-so encounters replay identically (docs/10). Small on purpose: enough to exercise every port
+so encounters replay identically. Small on purpose: enough to exercise every port
 method (checks, initiative, attacks, damage, death, progression), not a full RPG.
 
 D-30 note: ALL d20 vocabulary lives here, not in the port — the six ability scores, the

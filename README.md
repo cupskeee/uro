@@ -14,7 +14,7 @@
 
 **Uro is a world-state engine for AI games.** Think an event-sourced save-game with Git-style branching for your world's canon — and an LLM game master writing scenes on top of it. Every change is a typed event, so an NPC can lie, a rumor can spread, or a character can simply be *wrong* — **without corrupting what's actually true**, because the narrator physically cannot mint mechanical facts (damage, death, terrain) it only described. Fork the timeline and both realities persist from one log: *a city razed on one branch stays a crater there while it still stands on another.*
 
-> **Honest status:** a single-developer **proof of concept** (Python 3.12 · Postgres + pgvector · MIT · [`v0.2.0` on PyPI](https://pypi.org/project/uro-cli/)). The deterministic core is real and CI-proven — **359 tests, no LLM calls needed to verify them.** The LLM-driven parts are validated in specific, documented runs with named caveats. Full map: [the honesty ledger](docs/16-honesty-ledger.md).
+> **Honest status:** a single-developer **proof of concept** (Python 3.12 · Postgres + pgvector · MIT · [`v0.2.0` on PyPI](https://pypi.org/project/uro-cli/)). The deterministic core is real and CI-proven — **over 1,100 tests, no LLM calls needed to verify them.** The LLM-driven parts have been checked in live runs, not in CI.
 
 ## Two ways to use it
 
@@ -124,11 +124,9 @@ Uro is honest about being a PoC. Concretely, before you build on it:
 - **A few things are CLI-only by nature:** `uro db migrate`, the outbox relay, and the play-testing flags (`--bare`, `--no-mechanics`). Everything else is on both the CLI and the authed REST surface.
 - **The LLM-driven legs need your own key.** The thesis ablation and live alien-ruleset play are validated only in specific documented runs; world-pack AI backfill and capability probes are stub-tested only (never run live). The deterministic core needs no model to verify. `uro consistency` is a labeled *proxy* metric, not a full verification pass.
 
-The full proven / proxy / stub-only / deferred breakdown lives in [`docs/16-honesty-ledger.md`](docs/16-honesty-ledger.md).
-
 ## Learn more
 
-- **[docs/](docs/README.md)** — the design docs, the build log, the honesty ledger, and the full documentation map.
+- **[docs/](docs/README.md)** — the guides: building a client, the API, rules, worlds, and working on Uro itself.
 - **[examples/](examples/)** — [`hello_uro`](examples/hello_uro/hello_uro.py) (the reference embedding) + four games built *on* the engine as forcing functions.
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — set up the workspace, run the test gate, and the project invariants. (For contributors, the dev path is `git clone` + `uv sync --all-packages` + `just test`.)
 

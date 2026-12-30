@@ -92,7 +92,7 @@ from uro_core.timeline.models import ClaimView, ThreadView
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_BELIEF_CONFIDENCE = 0.8  # placeholder until belief-strength modeling (docs/11)
+_DEFAULT_BELIEF_CONFIDENCE = 0.8  # placeholder until belief-strength modeling
 
 
 class ProposedActor(BaseModel):

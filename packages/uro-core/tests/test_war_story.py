@@ -1,4 +1,4 @@
-"""Phase 5 inc 5.4 — the WAR-STORY acceptance test (docs/10, D-25). Deterministic — no LLM.
+"""Phase 5 inc 5.4 — the WAR-STORY acceptance test (D-25). Deterministic — no LLM.
 
 An external toy battle in which the PC's spectacular feat has surviving enemy witnesses →
 Chronicler distillation commits the feat + propagates it to the witnesses → beats later a tavern

@@ -1,6 +1,6 @@
 """Phase 3 inc 3.1 / Phase 6: the ruleset port + Uro Basic — pure, deterministic, no LLM (docs/06).
 
-The load-bearing guarantee is REPLAY DETERMINISM (docs/10): the same seed + the same action
+The load-bearing guarantee is REPLAY DETERMINISM: the same seed + the same action
 sequence must produce byte-identical rolls, effects, and end state. Phase 6 (D-30) made the
 port game-agnostic — sheets are opaque dicts, checks yield a graded `outcome`, encounter state
 is opaque — so these tests exercise uro_basic through the generalized port + its own `Sheet`.

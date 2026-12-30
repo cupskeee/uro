@@ -207,7 +207,7 @@ tokens, or let the player enter their own rates.
 ## Design for the engine as it is
 
 - **Pacing.** With a real model the narration starts streaming after about 7 seconds and is saved
-  a few seconds after it ends (`docs/21`). Stream it; free the input at `beat_narrated`. The stub
+  a few seconds after it ends. Stream it; free the input at `beat_narrated`. The stub
   is instant, so test with a real model before judging the feel.
 - **One turn at a time per campaign.** Party play takes turns (round-robin, proposals or votes,
   `docs/08`).
@@ -228,10 +228,9 @@ tokens, or let the player enter their own rates.
 
 ## Reading list
 
-`README.md` → `docs/00-vision.md` → `docs/glossary.md` → `docs/02-domain-model.md` →
-`docs/15-walkthroughs.md` → `docs/08-api-and-sessions.md` (the full HTTP + WebSocket contract) →
-`docs/09-world-definition.md` (world packs) → skim `docs/03` (branching), `docs/16` (what's built
-and what isn't) and `docs/21` (latency). Skip `docs/decisions.md` and the engine internals.
+`README.md` → `docs/glossary.md` → `docs/15-walkthroughs.md` → `docs/08-api-and-sessions.md` (the
+full HTTP + WebSocket contract) → `docs/09-world-definition.md` (world packs) →
+`docs/06-rulesets.md` if your game has rules of its own. Skip `docs/internal/`.
 
 And play it once in the terminal, which teaches the rhythm faster than any doc:
 

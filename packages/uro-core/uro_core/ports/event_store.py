@@ -204,7 +204,7 @@ class EventStore(Protocol):
         """Aggregated LLM-call metering, grouped by (stage_tag, model): call count, token sums,
         avg latency (docs/07, D-14). Optionally scoped to one `stage`, one world, and/or some
         branches (D-66 — a campaign's usage is its branch's). The engine EXPOSES metering
-        (docs/00) — it never bills/caps. Empty table → []."""
+        — it never bills/caps. Empty table → []."""
         ...
 
     async def recent_llm_calls(

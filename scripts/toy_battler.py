@@ -1,4 +1,4 @@
-"""A tiny TOY external auto-battler — the "game" Uro wraps in Chronicler mode (docs/10, D-25).
+"""A tiny TOY external auto-battler — the "game" Uro wraps in Chronicler mode (D-25).
 
 This is NOT part of the engine. It knows nothing about Uro beyond emitting an `OutcomeBundle`:
 it resolves a fight in its OWN domain ("can I hit it, for how much?") and reports what happened.

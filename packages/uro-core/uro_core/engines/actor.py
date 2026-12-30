@@ -4,7 +4,7 @@ simulate-on-observation: when something happens with WITNESSES, belief fans out 
 contact edges with per-hop confidence decay. It is **tier-agnostic** — an ordinary downstream
 NPC (any tier) can acquire and later retell a rumor. Each acquired `BeliefChanged` records
 `learned_from` = whom the NPC heard it from, so the chain is traceable back to the original
-witnesses (the war-story ripple, docs/10 Phase 5). No witnesses → nothing propagates → nobody
+witnesses (the war-story ripple). No witnesses → nothing propagates → nobody
 ever mentions it.
 
 Distortion is modelled as CONFIDENCE decay: a belief acquired third-hand at confidence 0.27 is

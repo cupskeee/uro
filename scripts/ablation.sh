@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# T1 thesis ablation (docs/10, docs/live-run.md): play the SAME intents through a
+# T1 thesis ablation (docs/live-run.md): play the SAME intents through a
 # FULL-engine campaign and a --bare (raw-transcript) campaign so the two transcripts
 # can be compared. Run in a terminal that has OPENAI_API_KEY set; ~cents of gpt-4o-mini.
 # Transcripts + state persist to Postgres for analysis (SELECT ... FROM proj_claims / events).

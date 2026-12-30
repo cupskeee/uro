@@ -10,7 +10,7 @@ Harm is game-shape-agnostic: instead of mapping typed effects to an hp-scalar ev
 persists each combatant's OPAQUE final sheet as `SheetUpdated` (the ruleset computed whatever
 its harm model is — hp, a harm clock, conditions). `ActorDied` is emitted only for a lethal
 encounter, as a ruleset-agnostic lifecycle trace. Everything is a pure function of (combatants,
-seed), so a fight replays byte-identically (docs/10).
+seed), so a fight replays byte-identically.
 
 TURN BY TURN (D-112, for a campaign that asks for it): `open_fight` starts the same loop but stops
 on a player character's turn, and `take_turn` plays the player's chosen action, then the ruleset's

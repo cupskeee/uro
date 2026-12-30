@@ -1,7 +1,7 @@
 """Seeded, deterministic RNG for rulesets (docs/06, 05).
 
 Rulesets receive an `Rng`, never wall-clock or global `random` — this is what makes rolls
-reproducible for dry-run and recorded-response replay (docs/10). Wraps `random.Random`: for
+reproducible for dry-run and recorded-response replay. Wraps `random.Random`: for
 a given integer seed and call order the draws are reproducible **within a CPython version** —
 enough for same-version replay and dry-run. (CPython only guarantees the raw `random()`
 method stable across versions; `randint`/`choice` build on `_randbelow`, which may change, so

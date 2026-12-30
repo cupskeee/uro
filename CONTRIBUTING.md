@@ -46,7 +46,7 @@ These are load-bearing; several are enforced mechanically:
   lethal, or protected-canon events.
 - **The docs are authoritative.** When code and docs disagree, fix one to match the other in
   the *same* commit. Design lives in [`docs/`](docs/); decisions append to
-  [`docs/decisions.md`](docs/decisions.md) (never edit a past decision — a reversal is a new
+  [`docs/internal/decisions.md`](docs/internal/decisions.md) (never edit a past decision — a reversal is a new
   entry pointing at the old one).
 
 ## Submitting changes

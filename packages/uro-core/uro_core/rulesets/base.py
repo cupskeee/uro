@@ -3,7 +3,7 @@
 Mechanics live behind this port; the core ring (pipeline) imports only these types and
 the `Ruleset` Protocol, never a concrete ruleset (import-linter bans `rulesets.uro_basic`,
 `rulesets.uro_pbta`). Everything here is deterministic value data — rolls come from the
-injected `Rng`, so a beat replays identically (docs/10).
+injected `Rng`, so a beat replays identically.
 
 GAME-AGNOSTIC BY CONSTRUCTION (OQ-13 → D-30). This port names NO game vocabulary: no
 abilities, no hit points, no armour class, no DC, no attack/defend, no damage. A character

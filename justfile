@@ -30,7 +30,7 @@ release version:
     git tag -a "v{{version}}" -m "Release v{{version}}"
     @echo "Tagged v{{version}}. Now: git push origin main --follow-tags  (release.yml cuts the GitHub Release)"
 
-# --- Arriving with Phase 0 implementation (docs/10) ---
+# --- Arriving with Phase 0 implementation ---
 # migrate:  uv run uro db migrate
 # play:     uv run uro play <campaign>       (live smoke, not CI)
 # record:   re-record LLM fixtures against live providers (reviewed like snapshots)

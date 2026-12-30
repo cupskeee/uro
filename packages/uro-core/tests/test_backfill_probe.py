@@ -1,5 +1,5 @@
 """Phase 4 inc 4.4: AI backfill + capability probes (docs/09, 04, D-24). No live calls — a
-scripted provider stands in for the model (the live pass is the operator's, docs/10).
+scripted provider stands in for the model (the live pass is the operator's).
 
 Backfill fills a thin pack's declared gaps with provenance-tagged seeds; probes report whether
 the bound models can deliver what the world declares (a compatibility signal, not enforcement).
