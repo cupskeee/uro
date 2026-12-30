@@ -8,6 +8,8 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-31
+
 What three independent reviews of the engine found. Run `uro db migrate` (032, one column).
 
 **Before you upgrade.** A player's token now reaches only campaigns it has a character in; an
@@ -1612,7 +1614,8 @@ milestones** below (P1–P10) are the pre-1.0 history folded into this release.
 - Initial design: re-scoped from a consumer *platform* to a headless *engine* (the engine/platform
   boundary). Decisions D-1…D-15 (see [`docs/decisions.md`](docs/internal/decisions.md)).
 
-[Unreleased]: https://github.com/cupskeee/uro/compare/v0.27.1...HEAD
+[Unreleased]: https://github.com/cupskeee/uro/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/cupskeee/uro/compare/v0.27.1...v0.28.0
 [0.27.1]: https://github.com/cupskeee/uro/compare/v0.27.0...v0.27.1
 [0.27.0]: https://github.com/cupskeee/uro/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/cupskeee/uro/compare/v0.25.0...v0.26.0
