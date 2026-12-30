@@ -1502,6 +1502,41 @@ class PostgresEventStore:
         # rows are newest-first; present oldest-first for chat reconstruction.
         return [BeatResolvedPayload(**r["payload"]) for r in reversed(rows)]
 
+    async def synopses(
+        self, branch_id: str, *, skip: int, first: int, last: int
+    ) -> list[BeatResolvedPayload]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                WITH RECURSIVE chain AS (
+                    SELECT c.commit_id, c.parent_id, c.depth
+                    FROM branches b JOIN commits c ON c.commit_id = b.head_commit
+                    WHERE b.branch_id = $1
+                    UNION ALL
+                    SELECT c.commit_id, c.parent_id, c.depth
+                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                ),
+                told AS (
+                    SELECT e.payload - 'narration' AS payload,
+                           row_number() OVER (ORDER BY chain.depth DESC, e.seq DESC) AS back
+                    FROM chain JOIN events e ON e.commit_id = chain.commit_id
+                    WHERE e.event_type = 'BeatResolved'
+                ),
+                kept AS (
+                    SELECT payload, back,
+                           row_number() OVER (ORDER BY back) AS newest,
+                           row_number() OVER (ORDER BY back DESC) AS oldest
+                    FROM told WHERE back > $2 AND payload->>'synopsis' <> ''
+                )
+                SELECT payload FROM kept WHERE newest <= $4 OR oldest <= $3 ORDER BY back DESC
+                """,
+                branch_id,
+                skip,
+                first,
+                last,
+            )
+        return [BeatResolvedPayload(**{**r["payload"], "narration": ""}) for r in rows]
+
     async def beat_records(self, branch_id: str, limit: int) -> list[BeatRecord]:
         """The last `limit` beats on the branch, oldest first, each with what its commit said
         (D-115): its checks, mode, what it created and the plots that moved until the next beat.

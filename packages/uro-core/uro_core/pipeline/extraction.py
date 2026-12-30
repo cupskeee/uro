@@ -68,6 +68,7 @@ from pydantic import BaseModel, Field, field_validator
 from uro_core.domain.events import (
     DomainEvent,
     NoticedCue,
+    SceneTold,
     Truth,
     actor_created,
     actor_threat_noted,
@@ -160,6 +161,13 @@ class ProposedCue(BaseModel):
         return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
+class ProposedScene(BaseModel):
+    """Where the narration leaves the scene (D-145)."""
+
+    place: str = ""
+    present: list[str] = Field(default_factory=list)
+
+
 class Extraction(BaseModel):
     actors: list[ProposedActor] = Field(default_factory=list)
     places: list[ProposedPlace] = Field(default_factory=list)  # emergent locations (D-49)
@@ -176,6 +184,75 @@ class Extraction(BaseModel):
     cues: list[ProposedCue] = Field(default_factory=list)
     # what the player character might do next, given what was just told (D-128)
     suggestions: list[str] = Field(default_factory=list)
+    synopsis: str = ""  # one sentence of what happened (D-146)
+    scene: ProposedScene | None = None  # None: the model didn't say
+
+
+_SYNOPSIS_CHARS = 300
+_MAX_OTHERS = 6
+
+
+def synopsis_of(extraction: Extraction) -> str:
+    """The beat in a sentence, cut to length, for the story so far (D-146)."""
+    text = " ".join(extraction.synopsis.split())
+    if len(text) <= _SYNOPSIS_CHARS:
+        return text
+    return text[:_SYNOPSIS_CHARS].rsplit(" ", 1)[0] + "…"
+
+
+async def scene_told(
+    store: ProjectionQueries,
+    branch_id: str,
+    extraction: Extraction,
+    events: list[DomainEvent],
+    pc_actor_id: str,
+) -> SceneTold | None:
+    """The scene the narration ends in (D-145): the names the extractor gave, as the people and
+    places the world knows, those this beat made included. Someone with no name stays as the few
+    words the story has for them. Creates nothing."""
+    scene = extraction.scene
+    if scene is None:
+        return None
+    people: dict[str, list[str]] = {}
+    for a in await store.list_actors(branch_id):
+        if a.status != "dead":
+            people[a.actor_id] = [a.name, *a.aliases]
+    places = {p.place_id: p.name for p in await store.list_places(branch_id)}
+    for e in events:
+        if e.event_type == "ActorCreated":
+            people[e.payload["actor_id"]] = [e.payload["name"]]
+        elif e.event_type == "EntityAliasAdded" and e.payload["entity_id"] in people:
+            people[e.payload["entity_id"]].append(e.payload["alias"])
+        elif e.event_type == "PlaceCreated":
+            places[e.payload["place_id"]] = e.payload["name"]
+    parts = {i: [_name_parts(n) for n in names] for i, names in people.items()}
+    present: list[str] = []
+    others: list[str] = []
+    for raw in scene.present:
+        name = " ".join(raw.split())[:80]
+        key = canonical_name(name)
+        if not key or key in ("you", "player", "player character") or _is_placeholder(name):
+            continue
+        exact = [i for i, names in people.items() if key in map(canonical_name, names)]
+        known = exact[0] if exact else None
+        if known is None and not _not_a_person(name):
+            known = _partial_match(_name_parts(name), parts)
+        if known is None:
+            others.append(name)
+        elif known != pc_actor_id:
+            present.append(known)
+    where = " ".join(scene.place.split())[:120]
+    if _is_placeholder(where):
+        where = ""
+    at = next((i for i, n in places.items() if canonical_name(n) == canonical_name(where)), None)
+    if where and at is None:
+        at = _partial_match(_name_parts(where), {i: [_name_parts(n)] for i, n in places.items()})
+    return SceneTold(
+        place_id=at or "",
+        place=places[at] if at else where,
+        present=list(dict.fromkeys(present)),
+        others=list(dict.fromkeys(others))[:_MAX_OTHERS],
+    )
 
 
 _MAX_SUGGESTIONS = 4
@@ -544,8 +621,10 @@ def build_extractor_messages(
         )
         + ', "suggestions": [two to four short things the PLAYER CHARACTER might do next, each a '
         "few words starting with a verb, that fit where this narration LEAVES them: nothing "
-        "already done, nothing the narration just made impossible, nothing they no longer have]"
-        "}\n\n"
+        "already done, nothing the narration just made impossible, nothing they no longer have], "
+        '"synopsis": one sentence of what happened, '
+        '"scene": {"place": where the player character is at the end, "present": [who is there '
+        "with them]}}\n\n"
         "LAST CHECK before you answer: delete every claim that only describes THIS moment — what "
         "someone does, sees, hears or feels right now (a gesture, a sound, light, weather, a "
         "smell, a mood, a comparison). Keep a claim if it would still be true and worth knowing a "
@@ -601,8 +680,21 @@ def parse_extraction(raw: str) -> Extraction | None:
                 suggestions=[s for s in (data.get("suggestions") or []) if isinstance(s, str)][:8]
                 if isinstance(data.get("suggestions"), list)
                 else [],
+                synopsis=data["synopsis"] if isinstance(data.get("synopsis"), str) else "",
+                scene=_scene(data.get("scene")),
             )
     return None
+
+
+def _scene(raw: Any) -> ProposedScene | None:
+    """The scene as given; None when it isn't one, so an absent answer never reads as nobody."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("present"), list):
+        return None
+    place = raw.get("place")
+    return ProposedScene(
+        place=place if isinstance(place, str) else "",
+        present=[p for p in raw["present"] if isinstance(p, str)],
+    )
 
 
 def _salvage[M: BaseModel](data: dict[str, Any], key: str, model: type[M]) -> list[M]:

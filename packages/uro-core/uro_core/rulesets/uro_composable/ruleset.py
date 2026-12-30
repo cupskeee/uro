@@ -44,6 +44,7 @@ from uro_core.rulesets.base import (
     Holding,
     SpecProblem,
     ThreatScale,
+    best_and_worst,
     spec_problems,
 )
 from uro_core.rulesets.base import Sheet as SheetDict
@@ -822,6 +823,44 @@ class UroComposable:
             "complete": not left and not problems,
             "ratings": self._readings(sheet, left),
         }
+
+    def sheet_lines(self, sheet: SheetDict) -> list[str]:
+        """The character for the narrator (D-144): where each track stands, their best and worst
+        ratings, what they chose, the tags they wear, what is in use and packed, what was lent."""
+        s = load(self.d, sheet)
+        tags = {t.key: t.label or t.key for t in self.d.tags}
+        lines = [
+            f"{t.label or t.key}: {s.tracks[t.key].value} of {s.tracks[t.key].max}"
+            for t in self.d.tracks
+            if t.key in s.tracks
+        ]
+        lines += best_and_worst(
+            {r.label or r.key: s.ratings[r.key] for r in self.d.ratings if r.key in s.ratings}
+        )
+        chosen = [
+            o.label or o.key
+            for c in self.d.creation
+            if isinstance(c, D.PickChoice)
+            for o in self.d.lists.get(c.source, [])
+            if o.key in s.picks.get(c.name, [])
+        ]
+        if chosen:
+            lines.append("Chosen: " + ", ".join(chosen))
+        if s.tags:
+            lines.append("Marked: " + ", ".join(tags.get(t, t) for t in s.tags))
+
+        def things(carried: list[Carried]) -> str:
+            return ", ".join(c.name + (f" ({c.count})" if c.count > 1 else "") for c in carried)
+
+        used = [c for c in s.pack if c.slot]
+        packed = [c for c in s.pack if not c.slot]
+        if used:
+            lines.append("In use: " + things(used))
+        if packed:
+            lines.append("In their pack: " + things(packed))
+        if s.lent:
+            lines.append("In effect: " + ", ".join(x.name for x in s.lent))
+        return lines
 
     def sheet_reads(
         self, sheet: SheetDict, holdings: list[Holding] | None = None

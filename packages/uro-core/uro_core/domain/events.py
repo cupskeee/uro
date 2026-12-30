@@ -103,13 +103,23 @@ class NoticedCue(BaseModel):
     count: int | None = None
 
 
+class SceneTold(BaseModel):
+    """Where a beat's narration left the scene (D-145): the place, and who is there with the acting
+    character. Said by whoever read the narration, not worked out from whose name came up."""
+
+    place_id: str = ""  # a place the world knows, "" when the narration named none
+    place: str = ""  # as told
+    present: list[str] = Field(default_factory=list)  # actor ids
+    others: list[str] = Field(default_factory=list)  # people there with no name ("the ferryman")
+
+
 class BeatResolvedPayload(BaseModel):
     v: int = 1
     beat_id: str
     participant_id: str
     intent_text: str
     narration: str
-    # short recap for the chronicle; populated once a summarizer exists (docs/12)
+    # one sentence of what happened (D-146), what the narrator is told of beats past its window
     synopsis: str = ""
     # The live threads this beat brought into play (D-95): the KNOWN threads the extractor says
     # the narration developed, plus any it created or resolved. What the pacing director reads.
@@ -125,6 +135,7 @@ class BeatResolvedPayload(BaseModel):
     suggestions: list[str] = Field(default_factory=list)
     # What the beat went without because a model call failed (D-143): `extraction`, `recall`.
     degraded: list[str] = Field(default_factory=list)
+    scene: SceneTold | None = None  # None: not recorded (a fight's turn, an older beat)
 
 
 # --- Constructors (the only sanctioned way to mint these events) ---
@@ -182,6 +193,7 @@ def beat_resolved(
     cues: list[NoticedCue] | None = None,
     suggestions: list[str] | None = None,
     degraded: list[str] | None = None,
+    scene: SceneTold | None = None,
 ) -> DomainEvent:
     return DomainEvent(
         event_type="BeatResolved",
@@ -198,6 +210,7 @@ def beat_resolved(
             cues=cues or [],
             suggestions=suggestions or [],
             degraded=degraded or [],
+            scene=scene,
         ).model_dump(),
     )
 

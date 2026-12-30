@@ -21,6 +21,7 @@ from uro_core.domain.events import (
     CausedBy,
     DomainEvent,
     NoticedCue,
+    SceneTold,
     ThreadState,
     WorldTime,
     actor_created,
@@ -66,6 +67,8 @@ from uro_core.pipeline.extraction import (
     offered_suggestions,
     parse_extraction,
     run_gauntlet,
+    scene_told,
+    synopsis_of,
     touched_threads,
 )
 from uro_core.pipeline.mechanics import (
@@ -83,6 +86,7 @@ from uro_core.pipeline.pacing import (
     world_settings,
 )
 from uro_core.pipeline.plan import (
+    AskedPlan,
     BeatPlan,
     PlanMechanic,
     build_planner_messages,
@@ -91,6 +95,9 @@ from uro_core.pipeline.plan import (
 )
 from uro_core.pipeline.prompts import DEFAULT_ENV, PromptEnv
 from uro_core.pipeline.recall import (
+    STORY_LATEST,
+    STORY_OPENING,
+    CharacterCard,
     RecallBundle,
     assemble_recall,
     build_narrator_messages,
@@ -115,6 +122,7 @@ from uro_core.rulesets.base import (
     leaving_sheet,
     pending_choices,
     ruleset_contract_problem,
+    sheet_lines,
     standing,
     threat_scale,
     turn_acts,
@@ -129,7 +137,7 @@ logger = logging.getLogger(__name__)
 
 # The shapes the planner and extractor must return, for a provider that can enforce a schema
 # (Anthropic structured outputs). `parse_plan`/`parse_extraction` still validate every reply.
-_PLAN_SCHEMA = BeatPlan.model_json_schema()
+_PLAN_SCHEMA = AskedPlan.model_json_schema()
 _EXTRACTION_SCHEMA = Extraction.model_json_schema()
 _FOE_CHARS = 80  # of the words naming a foe the story showed (D-127)
 _EXCERPT = 500  # chars of an unusable LLM response kept in the warning log, for diagnosis
@@ -375,6 +383,17 @@ class _Context(BaseModel):
     waiting: EncounterWait | None = None
 
 
+class _Told(BaseModel):
+    """What reading the narration found (the extractor's answer, past the gauntlet)."""
+
+    events: list[DomainEvent] = Field(default_factory=list)
+    threads: list[str] = Field(default_factory=list)  # live plots it brought into play (D-95)
+    cues: list[NoticedCue] = Field(default_factory=list)
+    suggestions: list[str] = Field(default_factory=list)
+    synopsis: str = ""
+    scene: SceneTold | None = None
+
+
 def _sheets_relied_on(ctx: _Context, events: list[DomainEvent]) -> dict[str, dict[str, Any] | None]:
     """The sheets a beat read and now writes over, or takes into a fight that will (D-139)."""
     kept = {str(e.payload["actor_id"]) for e in events if e.event_type == "SheetUpdated"}
@@ -571,8 +590,53 @@ class Engine:
             recall.days_since_last_scene = await self._store.days_since_last_beat(branch_id)
         except Exception as exc:  # best-effort, like semantic recall
             logger.warning("couldn't read the days since the last scene: %s", exc)
-        if self._semantic_k <= 0:  # semantic recall off (review: the over-fetch let k=0 through)
-            return recall
+        try:  # the story before the window, a sentence a turn (D-146)
+            recall.story = await self._story_so_far(branch_id)
+        except Exception as exc:
+            logger.warning("couldn't read the story so far: %s", exc)
+        return recall
+
+    async def _story_so_far(self, branch_id: str) -> list[str]:
+        beats = await self._store.synopses(
+            branch_id, skip=self._recency, first=STORY_OPENING, last=STORY_LATEST
+        )
+        players = {b.pc_actor_id for b in beats if b.pc_actor_id}
+        if len(players) < 2:
+            return [b.synopsis for b in beats]
+        # at a table, "you" is whoever's turn it was
+        names = {a.actor_id: a.name for a in await self._store.list_actors(branch_id)}
+        return [
+            f"({names[b.pc_actor_id]}'s turn) {b.synopsis}"
+            if b.pc_actor_id in names
+            else b.synopsis
+            for b in beats
+        ]
+
+    async def _character_card(self, branch_id: str, pc_actor_id: str) -> CharacterCard | None:
+        """The acting character for the narrator (D-144). Best-effort: told without it."""
+        if self._bare or not pc_actor_id:
+            return None
+        try:
+            actor = await self._store.get_actor(branch_id, pc_actor_id)
+            if actor is None:
+                return None
+            sheet = await self._store.get_sheet(branch_id, pc_actor_id)
+            held = await self._store.holdings(branch_id, pc_actor_id)
+            return CharacterCard(
+                name=actor.name,
+                role=actor.role,
+                lines=sheet_lines(self._ruleset, sheet),
+                holds=[str(h["name"]) for h in held],
+            )
+        except Exception as exc:
+            logger.warning("couldn't read the character for the narrator: %s", exc)
+            return None
+
+    async def _add_memories(self, branch_id: str, intent_text: str, recall: RecallBundle) -> None:
+        """Semantic recall of older beats, into `recall`. The planner doesn't read them, so this
+        runs while it plans (D-147): neither waits on the other. Best-effort: never raises."""
+        if self._bare or self._semantic_k <= 0:  # off (review: the over-fetch let k=0 through)
+            return
         recent_texts = {b.narration for b in recall.recent_beats}
         try:
             vectors = await self._router.embed(
@@ -582,7 +646,7 @@ class Engine:
             if not vector or not any(
                 vector
             ):  # empty response or zero-norm (no words) → recall nothing
-                return recall
+                return
             # Over-fetch by the recency window: the nearest memories are often beats still IN the
             # window (dropped below), and fetching only k left 0-2 old memories mid-scene
             # (measured, D-75). Old memories are what semantic recall is for.
@@ -593,7 +657,7 @@ class Engine:
             logger.warning("semantic recall failed, using structured recall only: %s", exc)
             # (a model with no embeddings at all is a setting, not a turn gone wrong)
             recall.search_failed = isinstance(exc, ProviderError) and exc.transient
-            return recall
+            return
         # Drop recency-window overlaps and byte-identical dupes; semantic recall is for OLD beats.
         seen: set[str] = set()
         for hit in hits:
@@ -603,7 +667,6 @@ class Engine:
             recall.memories.append(hit.text)
             if len(recall.memories) == self._semantic_k:
                 break
-        return recall
 
     async def run_beat(
         self,
@@ -725,6 +788,10 @@ class Engine:
             events, traces = await self._fight_events(campaign, ctx, step, combatants)
             ctx.paced_thread = None
             ctx.mechanics_traces = traces
+            if ctx.recall.character is not None:  # how they stand in the fight, not before it
+                state, _, _ = replay_fight(self._ruleset, started, turns)
+                now = self._ruleset.sheets(state).get(ctx.pc_actor_id)
+                ctx.recall.character.lines = sheet_lines(self._ruleset, now)
             messages = build_narrator_messages(
                 ctx.recall,
                 intent_text,
@@ -810,6 +877,30 @@ class Engine:
             campaign.branch_id, intent_text, participant_id, campaign.world_id
         )
         pc_actor_id = await self._acting_pc(campaign, participant_id)
+        recall.character = await self._character_card(campaign.branch_id, pc_actor_id)
+        search = asyncio.create_task(self._add_memories(campaign.branch_id, intent_text, recall))
+        try:
+            ctx = await self._decided(
+                campaign, intent_text, recall, pc_actor_id, plan, action, modifiers, preview
+            )
+            await search
+        finally:
+            search.cancel()  # the turn was refused, or stopped: nobody waits for its memories
+        ctx.cue_days, ctx.cue_evidence, ctx.world_day = cue_days, cue_evidence, world_day
+        return ctx
+
+    async def _decided(
+        self,
+        campaign: Campaign,
+        intent_text: str,
+        recall: RecallBundle,
+        pc_actor_id: str,
+        plan: BeatPlan | None,
+        action: TurnChoice | None,
+        modifiers: dict[str, Any] | None,
+        preview: bool,
+    ) -> _Context:
+        """Plan [2] and mechanics [3], once what the engine knows is assembled."""
         # bare = a raw-transcript GM: no threads, no director
         paced = (
             None
@@ -827,9 +918,6 @@ class Engine:
             return _Context(
                 recall=recall,
                 pc_actor_id=pc_actor_id,
-                cue_days=cue_days,
-                cue_evidence=cue_evidence,
-                world_day=world_day,
                 paced_thread=paced,
             )
         fight = await self._fight_for(campaign, pc_actor_id, action)
@@ -837,7 +925,6 @@ class Engine:
             return _Context(
                 recall=recall,
                 pc_actor_id=pc_actor_id,
-                world_day=world_day,
                 fight=fight,
                 choice=action,
                 fight_opens=False,
@@ -865,9 +952,6 @@ class Engine:
             directives=plan.narration_directives,
             suggestions=plan.suggestions,
             pc_actor_id=pc_actor_id,
-            cue_days=cue_days,
-            cue_evidence=cue_evidence,
-            world_day=world_day,
             paced_thread=paced,
         )
 
@@ -1730,16 +1814,19 @@ class Engine:
                     caused_by=cause,
                 )
             ]
+            synopsis, scene = "", None
             if ctx.fight_ends and not self._bare:
                 # D-133: the beat that ends a fight leaves the player in free play again, so the
                 # one who reads the narration offers what to do next. Nothing else it reads is
                 # kept: a fight's state is the ruleset's events alone.
-                *_, offered = await self._extract(
+                told = await self._extract(
                     campaign.branch_id,
                     await self._known_to_extractor(campaign.branch_id, intent_text, narration, ctx),
                     narration,
+                    pc_actor_id=ctx.pc_actor_id,
                 )
-                ctx.suggestions = offered or ctx.suggestions
+                ctx.suggestions = told.suggestions or ctx.suggestions
+                synopsis, scene = told.synopsis, told.scene
             events: list[DomainEvent] = [
                 *(opening if ctx.fight_opens else []),
                 *check_events,  # before the fight, which started from these sheets
@@ -1753,25 +1840,28 @@ class Engine:
                     pc_actor_id=ctx.pc_actor_id,
                     suggestions=ctx.suggestions,
                     degraded=ctx.degraded,
+                    synopsis=synopsis,
+                    scene=scene,
                 ),
             ]
             extracted_n = 0
         else:
             # Free-roam: canonicalize prose through the extractor gauntlet. Bare mode records
             # only the transcript.
-            extracted, touched, cues, offered = (
-                ([], [], [], [])
+            told = (
+                _Told()
                 if self._bare
                 else await self._extract(
                     campaign.branch_id,
                     await self._known_to_extractor(campaign.branch_id, intent_text, narration, ctx),
                     narration,
+                    pc_actor_id=ctx.pc_actor_id,
                     lost=ctx.degraded,
                 )
             )
             # D-128: what to do next is offered by the one who read the narration, when it offered
             # any; the planner's guesses, made before the turn was told, are only the fallback.
-            ctx.suggestions = offered or ctx.suggestions
+            ctx.suggestions = told.suggestions or ctx.suggestions
             events = [
                 beat_resolved(
                     beat_id=beat_id,
@@ -1779,17 +1869,19 @@ class Engine:
                     intent_text=intent_text,
                     narration=narration,
                     suggestions=ctx.suggestions,
-                    threads=touched,
+                    threads=told.threads,
                     paced_thread=ctx.paced_thread.thread_id if ctx.paced_thread else "",
                     pc_actor_id=ctx.pc_actor_id,
                     # what the game asked to be told of, when a character was there to do it
-                    cues=cues if ctx.pc_actor_id else [],
+                    cues=told.cues if ctx.pc_actor_id else [],
                     degraded=ctx.degraded,
+                    synopsis=told.synopsis,
+                    scene=told.scene,
                 ),
                 *check_events,
-                *extracted,
+                *told.events,
             ]
-            extracted_n = len(extracted)
+            extracted_n = len(told.events)
         return events, extracted_n, beat_id
 
     async def _resolve_encounter(
@@ -2270,8 +2362,9 @@ class Engine:
         recall: RecallBundle,
         narration: str,
         *,
+        pc_actor_id: str = "",
         lost: list[str] | None = None,
-    ) -> tuple[list[DomainEvent], list[str], list[NoticedCue], list[str]]:
+    ) -> _Told:
         """Extract state from prose through the gauntlet. Up to 2 re-asks on unparseable
         output (docs/13, mirroring the planner); exhausting them → narration-only beat (state
         integrity is never sacrificed to keep prose, and prose is never lost to keep state).
@@ -2306,7 +2399,7 @@ class Engine:
                 logger.warning("extractor call failed; committing narration-only beat: %s", exc)
                 if lost is not None:
                     lost.append("extraction")
-                return [], [], [], []
+                return _Told()
             extraction = parse_extraction(raw)
             if extraction is not None:
                 policy = await self._store.get_extraction_policy()
@@ -2319,11 +2412,13 @@ class Engine:
                     threat_words=scale.words if scale else (),
                 )
                 touched = touched_threads(extraction, recall.active_threads, events)
-                return (
-                    events,
-                    touched,
-                    noticed_cues(extraction, declared),
-                    offered_suggestions(extraction),
+                return _Told(
+                    events=events,
+                    threads=touched,
+                    cues=noticed_cues(extraction, declared),
+                    suggestions=offered_suggestions(extraction),
+                    synopsis=synopsis_of(extraction),
+                    scene=await scene_told(self._store, branch_id, extraction, events, pc_actor_id),
                 )
             messages = [
                 *messages,
@@ -2343,4 +2438,4 @@ class Engine:
         )
         if lost is not None:
             lost.append("extraction")
-        return [], [], [], []
+        return _Told()

@@ -21,7 +21,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from uro_core.pipeline.prompts import DEFAULT_ENV, PromptEnv
-from uro_core.pipeline.recall import RecallBundle
+from uro_core.pipeline.recall import RecallBundle, scene_split
 from uro_core.providers.base import Message
 from uro_core.rulesets.base import Affordance
 
@@ -48,19 +48,46 @@ class ModeTransition(BaseModel):
     cause: str = ""
 
 
-class BeatPlan(BaseModel):
-    """Planner output (docs/13 BeatPlan v0, + `triggers` for deterministic D-21 enforcement)."""
+class AskedPlan(BaseModel):
+    """What the planner is asked for (D-147): what the rules need before anything is told, and no
+    more. Every word it writes is a wait before the story starts."""
 
     intent_class: IntentClass = "action"
     targets: list[str] = Field(default_factory=list)
-    speakers: list[str] = Field(default_factory=list)
     triggers: list[str] = Field(default_factory=list)  # trigger categories the intent falls into
     mechanics: list[PlanMechanic] = Field(default_factory=list)
+
+
+class BeatPlan(AskedPlan):
+    """Planner output (docs/13 BeatPlan v0, + `triggers` for deterministic D-21 enforcement). The
+    fields below are read from a plan a host supplies (B9); the model is no longer asked for them:
+    what to do next is offered by the one who reads the narration (D-128)."""
+
+    speakers: list[str] = Field(default_factory=list)
     # Advisory only — the pipeline decides the encounter transition from the invoked
     # `starts_encounter` affordance (mechanics-gated, D-21/D-26), NOT from this field.
     mode_transition: ModeTransition | None = None
     narration_directives: str = ""
     suggestions: list[str] = Field(default_factory=list)
+
+
+# What a trigger category looks like in play, for the ones several games share. Shown only with an
+# affordance THIS game has for it: naming `persuade` to a game without one got it invoked (D-147).
+_LOOKS_LIKE = {
+    "change_disposition": "talking a guard into standing down",
+    "violence": "swinging a blade at someone",
+    "danger": "climbing a sea wall, rowing through rising surf or forcing a lock",
+}
+
+
+def _examples(affordances: list[Affordance]) -> list[str]:
+    """One sentence for each shared trigger this game answers, with its own affordance's name."""
+    out = []
+    for trigger, looks in _LOOKS_LIKE.items():
+        first = next((a.id for a in affordances if trigger in a.trigger_categories), None)
+        if first is not None:
+            out.append(f"For example {looks} is `{trigger}`: invoke `{first}` or another with it.")
+    return out
 
 
 def build_planner_messages(
@@ -77,8 +104,18 @@ def build_planner_messages(
         f"{', STARTS AN ENCOUNTER' if a.starts_encounter else ''}): {a.description}"
         for a in affordances
     )
+    # D-145: who is there, as the last turn left it; without that, whoever was named lately
+    away = {a.actor_id for a in scene_split(recall.scene, recall.actors)[1]} if recall.scene else {}
     present = (
-        "\n".join(f"- {a.name} [{a.actor_id}] ({a.role})" for a in recall.actors)
+        "\n".join(
+            f"- {a.name} [{a.actor_id}] ({a.role})"
+            + (
+                " — NOT here, only spoken of"
+                if a.actor_id in away and a.actor_id != pc_actor_id
+                else ""
+            )
+            for a in recall.actors
+        )
         or "(no named NPCs on stage)"
     )
     # D-127: what was last told, so the planner knows who is in the scene beyond the named: the
@@ -103,11 +140,10 @@ def build_planner_messages(
         + ". Someone the story shows is there to be fought: never plan as if they were absent.\n\n"
         'Return JSON: {"intent_class": "dialogue|action|movement|examine|meta", '
         '"targets": [ids], "triggers": [categories], '
-        '"mechanics": [{"affordance","actor","target","context","foe","foe_threat"}], '
-        '"mode_transition": null or {"to":"encounter","cause":""}, '
-        '"narration_directives": "one line of pacing", "suggestions": ["..."]}'
+        '"mechanics": [{"affordance","actor","target","context","foe","foe_threat"}]}'
+        " (leave out what a mechanic has no use for)"
     )
-    system = (env or DEFAULT_ENV).render("planner.system.j2")
+    system = (env or DEFAULT_ENV).render("planner.system.j2", examples=_examples(affordances))
     return [Message(role="system", content=system), Message(role="user", content=user)]
 
 

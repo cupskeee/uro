@@ -188,6 +188,14 @@ class EventStore(Protocol):
         with reason `play`, which its beat already narrated). 0 when there's no beat yet."""
         ...
 
+    async def synopses(
+        self, branch_id: str, *, skip: int, first: int, last: int
+    ) -> list[BeatResolvedPayload]:
+        """The beats behind the newest `skip`, oldest first, that have a synopsis (D-146): the
+        `first` ones the story opened with and the `last` ones before the window. Their narration
+        is left out."""
+        ...
+
     async def beat_records(self, branch_id: str, limit: int) -> list[BeatRecord]:
         """The last `limit` beats, oldest first, each with what its commit said (D-115): checks,
         mode, what it created, the plots that moved until the next beat (`timeline/beats.py`)."""
