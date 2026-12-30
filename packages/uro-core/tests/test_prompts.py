@@ -50,7 +50,7 @@ def _remembering() -> RecallBundle:
 def test_recall_and_direction_sit_beside_the_intent() -> None:
     # D-78: the long run's narrator had the planted fact for 12/12 callbacks and used it for 8;
     # with what recall brings back (and the direction) moved next to the intent, under a header
-    # that asks for the specific detail, it used it in 88% of samples against 58% (docs/16).
+    # that asks for the specific detail, it used it in 88% of samples against 58%.
     msgs = build_narrator_messages(
         _remembering(), "I wonder whether anyone found my sign.", directives="Answer the sign."
     )

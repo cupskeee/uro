@@ -1,3 +1,4 @@
+import asyncio
 import os
 from collections.abc import AsyncIterator
 
@@ -6,29 +7,62 @@ import pytest
 import pytest_asyncio
 from uro_core.adapters.postgres.store import PostgresEventStore
 
-# Tests run against a DEDICATED `uro_test` database — NOT the `uro` DB the running instance
-# (`uro serve` and its clients) uses. Otherwise every `just test` run pollutes the worlds you browse
-# (the DB tests create worlds/campaigns and don't roll back). An explicit URO_DATABASE_URL (CI, or
-# an override) is used as-is — CI's DB is already a throwaway service container.
+# Each run gets a database of its own on the local server, made on first use and dropped at the end:
+# never the `uro` DB the running instance (`uro serve` and its clients) uses, never what an earlier
+# run left (tests make worlds and don't roll back, and a database that only grew made the suite 14
+# times slower), and never another run's when two go at once. An explicit URO_DATABASE_URL (CI, or
+# an override) is used as it is and left alone.
 _EXPLICIT = os.environ.get("URO_DATABASE_URL")
-_APP_DSN = "postgresql://uro:uro@localhost:5433/uro"  # only used to CREATE the test DB
-DSN = _EXPLICIT or "postgresql://uro:uro@localhost:5433/uro_test"
+_SERVER = "postgresql://uro:uro@localhost:5433"
+_PREFIX = "uro_test_"
+_NAME = f"{_PREFIX}{os.getpid()}"
+DSN = _EXPLICIT or f"{_SERVER}/{_NAME}"
 
 _ensured = False
 
 
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 async def _ensure_test_db() -> None:
-    """Create the dedicated `uro_test` DB if absent (local only; once per session)."""
+    """Make this run's database (local only; once per session), and drop those of runs that died."""
     global _ensured
     if _ensured or _EXPLICIT:
         return
-    admin = await asyncpg.connect(_APP_DSN)
+    admin = await asyncpg.connect(f"{_SERVER}/uro")
     try:
-        if not await admin.fetchval("SELECT 1 FROM pg_database WHERE datname = 'uro_test'"):
-            await admin.execute("CREATE DATABASE uro_test")
+        names = await admin.fetch(
+            "SELECT datname FROM pg_database WHERE starts_with(datname, $1)", _PREFIX
+        )
+        for name in (r["datname"] for r in names):
+            pid = name.removeprefix(_PREFIX)
+            if name == _NAME or (pid.isdigit() and not _alive(int(pid))):
+                await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        await admin.execute(f'CREATE DATABASE "{_NAME}"')
     finally:
         await admin.close()
     _ensured = True
+
+
+def pytest_sessionfinish() -> None:
+    if not _ensured:
+        return
+
+    async def _drop() -> None:
+        admin = await asyncpg.connect(f"{_SERVER}/uro")
+        try:
+            await admin.execute(f'DROP DATABASE IF EXISTS "{_NAME}" WITH (FORCE)')
+        finally:
+            await admin.close()
+
+    asyncio.run(_drop())
 
 
 @pytest_asyncio.fixture

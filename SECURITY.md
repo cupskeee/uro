@@ -33,6 +33,4 @@ Uro's trust boundaries are deliberate design surfaces — reports here are most 
 
 - Anything requiring valid credentials to abuse *your own* local deployment (it's local-first
   and content-agnostic by design).
-- The experimental / by-policy items and named deferrals documented in
-  [docs/16-honesty-ledger.md](docs/16-honesty-ledger.md) — these are known and disclosed.
 - Denial of service from adversarial LLM prompts against *your own* API keys.

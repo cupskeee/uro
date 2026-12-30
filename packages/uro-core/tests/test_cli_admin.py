@@ -174,7 +174,9 @@ def test_serve_opens_its_store_and_accepts_a_player(
         assert any(ws.receive_json()["type"] == "participant_joined" for _ in range(5))
 
 
-def test_serve_refuses_a_public_bind_without_a_token(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_serve_refuses_a_public_bind_without_a_token(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # D-94 review: the default 'local' token is a guessable name; on 0.0.0.0 (the container image's
     # bind) anyone who reached the port could play as player-1 with it.
     import uvicorn
@@ -188,7 +190,9 @@ def test_serve_refuses_a_public_bind_without_a_token(monkeypatch: pytest.MonkeyP
     assert code == 0 and served, out
 
 
-def test_an_admin_token_alone_opens_no_default_token(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_admin_token_alone_opens_no_default_token(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Found writing the client primer: `uro serve --admin-token dev=player-1` also enabled the
     # guessable default 'local' token, and two tokens for one player picked the party arbiter.
     import uvicorn

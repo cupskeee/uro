@@ -1,6 +1,6 @@
 # CLAUDE.md — working in this repo
 
-Uro Engine: a headless, game-agnostic AI-RPG **engine** PoC — a *world-state engine* (the persistent, versioned, forkable canonical record of a living world; games and platforms are consumers, not what Uro *is*). Python 3.12, `uv` workspace. Full design in `docs/` — read `docs/15-walkthroughs.md` for the map, `docs/10-roadmap.md` for status, `docs/16-honesty-ledger.md` for the honest proven/proxy/stub-only/deferred map, `docs/18-gap-findings.md` for the games-driven backlog, `docs/decisions.md` (D-1..D-42) for why things are the way they are. **The docs are authoritative; when code and docs disagree, fix one to match the other in the same commit.**
+Uro Engine: a headless, game-agnostic AI-RPG **engine** PoC — a *world-state engine* (the persistent, versioned, forkable canonical record of a living world; games and platforms are consumers, not what Uro *is*). Python 3.12, `uv` workspace. `docs/` holds the guides for using Uro (start at `docs/README.md`, `docs/15-walkthroughs.md` for the map); `docs/internal/` holds only what the code cites, `docs/internal/decisions.md` for why things are the way they are. `docs/notes/` is on the owner's machine only and ignored by git: vision (00), roadmap (10), open questions (11), the honesty ledger (16: proven/proxy/stub-only/deferred), latency (21) and the full decision log up to D-136. A `docs/NN` below means the file of that number in whichever folder has it. **The docs are authoritative; when code and docs disagree, fix one to match the other in the same commit.**
 
 ## Layout
 
@@ -20,7 +20,7 @@ uv run uro consistency <campaign>   # thesis proxy metric T2
 uv run uro provider add|bind|list   # D-47 DB-backed model-connection registry (what `uro serve` resolves)
 ```
 
-`just test` needs Postgres up; DB-requiring tests auto-skip if it's down, and run against a dedicated `uro_test` database (created on first run), never the instance's `uro` DB. **CI never makes live LLM calls** — provider-dependent tests use recorded/mock transports or the deterministic stub. Live-model runs: env-var keys (`OPENAI_API_KEY`) aren't visible to Claude's bash, but the DB model-connection registry's credentials are (they decrypt with the `URO_SECRET_KEY` the CLI loads from `.env`), so Claude can run a live pass itself when the owner asks: confirm with one `uro provider test`, say what it costs (the owner's ChatGPT/Codex subscription; cents of OpenAI), and restore any role binding it changes. Runbook in `docs/live-run.md`.
+`just test` needs Postgres up; DB-requiring tests auto-skip if it's down, and run against a database of the run's own (`uro_test_<pid>`, dropped at the end), never the instance's `uro` DB. **CI never makes live LLM calls** — provider-dependent tests use recorded/mock transports or the deterministic stub. Live-model runs: env-var keys (`OPENAI_API_KEY`) aren't visible to Claude's bash, but the DB model-connection registry's credentials are (they decrypt with the `URO_SECRET_KEY` the CLI loads from `.env`), so Claude can run a live pass itself when the owner asks: confirm with one `uro provider test`, say what it costs (the owner's ChatGPT/Codex subscription; cents of OpenAI), and restore any role binding it changes. Runbook in `docs/live-run.md`.
 
 ## Non-negotiable conventions
 
@@ -30,7 +30,7 @@ uv run uro provider add|bind|list   # D-47 DB-backed model-connection registry (
 - **Tests assert on committed events, not prose.** Structured output is validated (Pydantic); the extractor is fenced by schema + gauntlet.
 - **mypy is strict on the core ring** (`domain`/`timeline`/`pipeline`); adapters lenient. Line length 100.
 - **Commit messages: NO `Co-Authored-By` footer** (owner preference). Shells choke on backticks/`<>` in `-m` — write the message to a scratch file and `git commit -F`.
-- **Decisions append to `docs/decisions.md`** (never edit a past decision; a reversal is a new entry pointing at the old). Settled open-questions move out of `docs/11`.
+- **Decisions append to `docs/internal/decisions.md`** with the next number after a `git fetch` (never edit a past decision; a reversal is a new entry pointing at the old). Settled open-questions move out of `docs/11`.
 - **Versioning & releases (SemVer, single-versioned across the workspace):** `main` is the always-releasable trunk — develop on short-lived branches → PR → merge green, don't commit straight to `main`. User-visible changes add a `CHANGELOG.md` `[Unreleased]` entry. Cut a release by bumping the three `packages/*/pyproject.toml`, moving `[Unreleased]` under a `## [X.Y.Z]` section, `just release X.Y.Z`, then `git push --follow-tags` (triggers `release.yml`). Publishing to PyPI is a **separate owner-activated step** — the `publish` workflow (trusted publishing; needs a one-time PyPI pending-publisher setup, `docs/14` → "Publishing to PyPI"). **Never `push --force` `main`** (public history rewrite breaks every clone). Full process: `docs/14` → "Versioning & releases".
 
 ## How increments get built (the rhythm that's worked)

@@ -3329,7 +3329,7 @@ def provider_bind(
         "--reasoning-effort",
         help="how hard a reasoning model thinks: none|minimal|low|medium|high|xhigh (D-71; "
         "omit for the provider's default). `low` on the extractor cut its latency ~40% in replays "
-        "(docs/21); check a model accepts it with `uro provider test --reasoning-effort`.",
+        "(check a model accepts it with `uro provider test --reasoning-effort`).",
     ),
 ) -> None:
     """Bind an engine role to a connection + model. `default` backs any unbound role."""

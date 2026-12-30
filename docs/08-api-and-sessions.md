@@ -131,7 +131,7 @@ tampered bundle with `400` (`ExportError`) **before** any write, else re-instant
 → D-44; export bulk omniscient disclosure → D-45). **Telemetry + registry + world-scoped chronicle
 ship (BE-10):** `GET /usage[?stage=&world=&campaign=]` aggregates the `llm_calls` metering by engine
 stage and model (count, failed count, token sums, avg latency) — **operator-only** (D-44, it reveals
-model/token/latency cost); the engine only *exposes* metering, it never bills (docs/00). Since D-66
+model/token/latency cost); the engine only *exposes* metering, it never bills. Since D-66
 every call through the `ProviderRouter` is recorded with the tokens its adapter reported and the
 world and branch it served, so `?world=` / `?campaign=` filter it. `?campaign=` means the campaign's
 branch: every campaign on that branch shares one total. Calls metered before 0.7, and backfill and

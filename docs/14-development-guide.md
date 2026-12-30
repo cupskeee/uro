@@ -34,11 +34,11 @@ services:
 
 No SQLite mode (D-13): local *is* Postgres, identical to live.
 
-**The test suite runs against a DEDICATED `uro_test` database** (auto-created on the same server),
-NEVER the `uro` DB your `uro serve` (and any client on it) uses — so `just test` can't pollute the worlds you
-browse. (The DB tests create worlds/campaigns and don't roll back; keeping them in a throwaway DB is
-the isolation. Set `URO_DATABASE_URL` to override — CI points it at its own service container.)
-Reset the test DB any time with `dropdb -h localhost -p 5433 -U uro uro_test`.
+**Each test run gets a database of its own** (`uro_test_<pid>`, made on the same server and dropped
+when the run ends), NEVER the `uro` DB your `uro serve` (and any client on it) uses, so `just test`
+can't pollute the worlds you browse, starts empty every time, and can run beside another. A run that
+was killed leaves its database; the next run drops it. Set `URO_DATABASE_URL` to use a database of
+your choice instead, left as it is afterwards (CI points it at its own service container).
 
 ## Database access & migrations
 
@@ -52,7 +52,7 @@ Reset the test DB any time with `dropdb -h localhost -p 5433 -U uro uro_test`.
 - IDs: ULID everywhere (`python-ulid`). Wall-clock timestamps UTC; never conflate with `world_time`.
 - `ruff` for lint + format (line length 100); `mypy --strict` on `domain/`, `timeline/`, `pipeline/`; lenient on adapters.
 - Async end-to-end; no blocking I/O outside adapters.
-- Docs discipline (from `10`): behavior and its doc change in the same commit; new decisions append to `decisions.md`; settled OQs move out of `11`.
+- Docs discipline: behavior and its doc change in the same commit; a new decision goes at the bottom of `internal/decisions.md`. Plans and open questions stay out of the repo (`docs/notes/` is ignored).
 
 ## Configuration
 
@@ -71,7 +71,7 @@ extractor = "local:qwen3-14b"
 
 Secrets resolve via env or OS keychain (`04`); `uro.toml` holds *references*, exports never include either.
 
-> **Proposed (D-47, [docs/20](20-model-connections.md)):** move LLM provider config into an
+> **Proposed (D-47, [docs/20](internal/20-model-connections.md)):** move LLM provider config into an
 > instance-level, DB-backed registry configurable over the `uro-server` API (from `uro-cli` /
 > any API client), demoting `uro.toml [llm.roles]` + `--provider` to a bootstrap seed. Only `[llm.roles]`
 > is wired today — the `[database]`/`[server]`/`[llm.providers.*]` sections above are aspirational and

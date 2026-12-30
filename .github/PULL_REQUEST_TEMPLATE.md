@@ -15,5 +15,5 @@
 - [ ] Invariants respected: the hexagonal boundary holds (core ring imports only ports),
       state changes go through typed events + the projector, migrations are forward-only.
 - [ ] Any doc/code drift is reconciled **in this PR** (`docs/` is authoritative); a new
-      decision is appended to `docs/decisions.md` (past decisions are never edited).
+      decision is appended to `docs/internal/decisions.md` (past decisions are never edited).
 - [ ] No secrets, no live-LLM calls added to CI.

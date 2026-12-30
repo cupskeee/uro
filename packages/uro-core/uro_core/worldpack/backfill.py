@@ -4,7 +4,7 @@ When a pack grades `thin`/`insufficient`, the World service can offer to fill th
 with a generation pass — every generated element tagged `provenance="ai_backfill"` so authors
 review it and platforms show what the machine invented. Silent invention is never the default:
 backfill runs only when the operator asks. CI never calls a live model — a scripted provider
-drives the deterministic test; the live pass is the operator's (docs/10 thesis split).
+drives the deterministic test; the live pass is the operator's.
 
 Every rubric dimension has a filler (D-108), run in an order where each can build on the last:
 places, then who runs things, then people (placed and affiliated by name), then a conflict, the

@@ -4,10 +4,20 @@ All notable changes to Uro Engine are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/) (pre-1.0: `0.MINOR.PATCH`, where a MINOR bump is a
 notable or breaking change and a PATCH is a fix; see [docs/14](docs/14-development-guide.md)).
-The authoritative design history lives in [`docs/decisions.md`](docs/decisions.md); the honest
-capability map is [`docs/16-honesty-ledger.md`](docs/16-honesty-ledger.md).
+Why things are the way they are is in [`docs/internal/decisions.md`](docs/internal/decisions.md).
 
 ## [Unreleased]
+
+Run `uro db migrate` (031, three indexes).
+
+### Fixed
+- **Listing worlds no longer slows with everything else in the database.** A world's commits and
+  campaigns had no index, so `GET /worlds` read every commit once per world: 29 s at 31,000
+  worlds, now 0.3 s.
+
+### Changed
+- **The docs are the guides; the rest moved.** `docs/` keeps what using Uro needs, `docs/internal/`
+  what the code cites, and plans, open questions and the proven-features ledger left the repo.
 
 ## [0.27.0] - 2026-12-30
 
@@ -1502,7 +1512,7 @@ milestones** below (P1–P10) are the pre-1.0 history folded into this release.
   cross-entity compare and edge-count conditions; a `world` scope.
 - **`Engine.append_and_react`** — the one-call authored-commit path (commit + react).
 - Four games built **on** the engine as forcing functions, synthesized into an evidence-backed
-  backlog ([`docs/18-gap-findings.md`](docs/18-gap-findings.md)).
+  backlog ([`docs/18-gap-findings.md`](docs/internal/18-gap-findings.md)).
 - Backlog items: place-state recall (B4), cross-branch query surface (B5), a Chronicler
   ingestion receipt (B6), and an authed REST management surface (B3).
 
@@ -1528,7 +1538,7 @@ milestones** below (P1–P10) are the pre-1.0 history folded into this release.
   the `TurnArbiter` port.
 - **Phase 8 — Chronicler ingestion hardening (D-32):** `distill_outcome` is trust-scoped — an
   external bundle can't kill/loot/first-hand-witness a PC or a T2+ actor; idempotent replays.
-- Per-role model routing; the honesty ledger ([`docs/16`](docs/16-honesty-ledger.md)).
+- Per-role model routing; the honesty ledger (`docs/16`).
 
 ### Verified
 - The core thesis was validated live (with caveats) via an ablation run; the alien-ruleset and
@@ -1547,7 +1557,7 @@ milestones** below (P1–P10) are the pre-1.0 history folded into this release.
 
 ### Added
 - Initial design: re-scoped from a consumer *platform* to a headless *engine* (the engine/platform
-  boundary). Decisions D-1…D-15 (see [`docs/decisions.md`](docs/decisions.md)).
+  boundary). Decisions D-1…D-15 (see [`docs/decisions.md`](docs/internal/decisions.md)).
 
 [Unreleased]: https://github.com/cupskeee/uro/compare/v0.27.0...HEAD
 [0.27.0]: https://github.com/cupskeee/uro/compare/v0.26.0...v0.27.0

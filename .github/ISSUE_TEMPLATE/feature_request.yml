@@ -6,9 +6,8 @@ body:
     attributes:
       value: |
         Uro is a **proof-of-concept engine** with a deliberately scoped design. Before proposing,
-        it's worth skimming [docs/11-open-questions.md](https://github.com/cupskeee/uro/blob/main/docs/11-open-questions.md)
-        (the deliberately-unresolved areas), [docs/18-gap-findings.md](https://github.com/cupskeee/uro/blob/main/docs/18-gap-findings.md)
-        (the evidence-backed backlog), and [docs/decisions.md](https://github.com/cupskeee/uro/blob/main/docs/decisions.md)
+        it's worth skimming [the gap findings](https://github.com/cupskeee/uro/blob/main/docs/internal/18-gap-findings.md)
+        (the evidence-backed backlog) and [the decisions](https://github.com/cupskeee/uro/blob/main/docs/internal/decisions.md)
         (many "why not X" answers already live here).
   - type: textarea
     id: problem
@@ -34,5 +33,5 @@ body:
     attributes:
       label: Before submitting
       options:
-        - label: I checked docs/11, docs/18, and docs/decisions.md, and this isn't already answered or tracked.
+        - label: I checked the gap findings and the decisions, and this isn't already answered or tracked.
           required: true

@@ -993,7 +993,7 @@ def create_app(
     @app.get("/usage", **_out(S.Usage))
     async def usage(request: Request) -> dict[str, Any]:
         """LLM-call telemetry aggregated by stage (BE-10, docs/07). OPERATOR-only (D-44): it reveals
-        model/token/latency cost. The engine EXPOSES metering (docs/00) — it never bills/caps.
+        model/token/latency cost. The engine EXPOSES metering — it never bills/caps.
         `?stage=` scopes to one engine role; `?world=` / `?campaign=` to the calls that served it
         (D-66; calls metered before 0.7 carry no world and appear only in the unfiltered total)."""
         _require_operator(request)
@@ -1747,7 +1747,7 @@ def create_app(
         """AI-fill an uploaded thin pack's gaps, PREVIEW-only (BE-7, `uro world backfill`) — return
         the augmented seeds (each tagged `provenance=ai_backfill`) + before/after grade, committing
         NOTHING. **OPERATOR-only (D-44):** it makes a live, uncapped LLM call (the engine exposes
-        cost, never caps it — docs/00), so a plain player token can't burn model budget. Like
+        cost, never caps it), so a plain player token can't burn model budget. Like
         `/worlds/validate` this is pack-UPLOAD-shaped, not `/worlds/{w}/`: backfill needs the pack's
         manifest/lore (sufficiency gaps), which a stored world doesn't persist. Committing the
         seeds is `POST /worlds/create?backfill=true` (or `uro world create --backfill`). Every gap

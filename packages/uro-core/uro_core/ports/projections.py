@@ -199,7 +199,7 @@ class ProjectionQueries(Protocol):
     async def beliefs_of(self, branch_id: str, actor_id: str) -> list[BeliefView]: ...
 
     async def fact_consistency(self, branch_id: str) -> tuple[int, int]:
-        """Thesis PROXY metric T2 (docs/10): (survived, total) narrator-asserted claims.
+        """Thesis PROXY metric T2: (survived, total) narrator-asserted claims.
 
         A narrator claim that survives as `truth=true` counts; one downgraded to `unknown`
         (the extractor flagged it as contradicting a recalled claim) does not. A narrator fact a
