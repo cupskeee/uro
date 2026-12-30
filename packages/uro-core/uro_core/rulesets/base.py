@@ -22,11 +22,15 @@ itself; `config_schema()` publishes what it accepts. The port never reads them.
 from __future__ import annotations
 
 import inspect
+import json
+import logging
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from uro_core.rulesets.rng import Rng
+
+logger = logging.getLogger(__name__)
 
 # The ruleset port's version (D-65). A ruleset declares the version it was written against as
 # `api_version`; the registry refuses one that doesn't match, so a plugin built for an older or
@@ -275,6 +279,52 @@ def creation_guidance(ruleset: Any, spec: CharSpec) -> dict[str, Any] | None:
     except (CharSpecError, ValidationError, ValueError, TypeError, KeyError):
         return None
     return dict(guidance) if guidance is not None else None
+
+
+def turn_acts(ruleset: Any, state: EncounterState, actor_id: str) -> dict[str, int] | None:
+    """How many acts the fighter a fight waits on has in this turn (D-135), through the ruleset's
+    optional `turn_acts(state, actor_id)`: `{"left": n, "of": m}`, so a client can say "2 moves
+    this turn" without knowing what gives a turn its acts. None for a ruleset without the hook
+    (a turn is then one action) or a state it can't read."""
+    fn = getattr(ruleset, "turn_acts", None)
+    if not callable(fn):
+        return None
+    try:
+        acts = fn(state, actor_id)
+    except (ValidationError, ValueError, TypeError, KeyError):
+        return None
+    if not isinstance(acts, dict):
+        return None
+    left, of = acts.get("left"), acts.get("of")
+    if not isinstance(left, int) or not isinstance(of, int) or not 0 < left <= of:
+        return None
+    return {"left": left, "of": of}
+
+
+# The most a ruleset's `fight_view` may weigh as JSON: it rides every turn's frame to every seat.
+FIGHT_VIEW_MAX = 32_768
+
+
+def fight_view(ruleset: Any, state: EncounterState) -> dict[str, Any] | None:
+    """What a fight looks like now (D-136), through the ruleset's optional `fight_view(state)`:
+    where everyone stands, the ground, a clock, whatever its game has. The engine reads none of
+    it and hands it to every seat at the table, so it holds only what every player may see.
+    None for a ruleset without the hook, or for a view that isn't a JSON object of at most
+    `FIGHT_VIEW_MAX` bytes: a picture that can't be sent never stops the fight."""
+    fn = getattr(ruleset, "fight_view", None)
+    if not callable(fn):
+        return None
+    try:
+        view = fn(state)
+        if not isinstance(view, dict):
+            return None
+        raw = json.dumps(view, allow_nan=False)
+    except Exception as exc:  # whatever a plugin's picture trips on, the fight goes on
+        logger.warning("ruleset fight_view failed; sending none: %s", type(exc).__name__)
+        return None
+    if not view or len(raw.encode()) > FIGHT_VIEW_MAX:
+        return None
+    return dict(json.loads(raw))  # a copy, in the shapes a client will read
 
 
 def sheet_reads(

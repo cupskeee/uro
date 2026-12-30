@@ -109,11 +109,13 @@ from uro_core.rulesets.base import (
     ThreatScale,
     build_character,
     cues_of,
+    fight_view,
     leaving_sheet,
     pending_choices,
     ruleset_contract_problem,
     standing,
     threat_scale,
+    turn_acts,
 )
 from uro_core.rulesets.rng import Rng
 from uro_core.timeline.beats import fight_checks
@@ -188,6 +190,11 @@ class EncounterWait(BaseModel):
     # D-114: the participant who plays that character, so a table with several characters in
     # one fight knows whose move it is (None when nobody is seated on it)
     participant_id: str | None = None
+    # D-135: the acts that character has in this turn, when the ruleset says ({left, of})
+    acts: dict[str, int] | None = None
+    # D-136: what the fight looks like now (who stands where), in the ruleset's own terms, unread
+    # by the engine and safe for every seat
+    view: dict[str, Any] | None = None
 
 
 class ThreadChange(BaseModel):
@@ -864,6 +871,8 @@ class Engine:
                     actor_id=current,
                     legal_actions=self._ruleset.legal_actions(state, current),
                     participant_id=await self._player_of(campaign, current),
+                    acts=turn_acts(self._ruleset, state, current),
+                    view=fight_view(self._ruleset, state),
                 )
         return None
 
@@ -1029,6 +1038,8 @@ class Engine:
                 actor_id=step.waiting_on,
                 legal_actions=step.legal_actions,
                 participant_id=await self._player_of(campaign, step.waiting_on),
+                acts=step.acts,
+                view=step.view,
             )
         names = {a.actor_id: a.name for a in await self._store.list_actors(campaign.branch_id)}
         names |= ctx.made_names  # a foe this beat made isn't in the store until it commits

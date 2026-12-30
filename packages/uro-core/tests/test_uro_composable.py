@@ -33,21 +33,25 @@ from uro_core.providers.router import ProviderRouter
 from uro_core.rulesets import registry
 from uro_core.rulesets.base import (
     Action,
+    ActionSpec,
     CharSpec,
     CharSpecError,
     CheckRequest,
     Combatant,
+    Effect,
     EncounterCtx,
     Holding,
     answer_choice,
     build_character,
     creation_guidance,
     cues_of,
+    fight_view,
     join_encounter,
     pending_choices,
     spec_schema_of,
     standing,
     starting_holdings,
+    turn_acts,
 )
 from uro_core.rulesets.rng import Rng
 from uro_core.rulesets.uro_composable.resolvers import D20, Pool, TwoD6, odds
@@ -1194,6 +1198,15 @@ def test_a_turn_has_as_many_acts_as_the_game_and_what_is_in_use_give() -> None:
     assert acts_of(hero) == 2  # the game's two; the boots are packed away
     worn = _manage(game, hero, do="ready", thing=_thing(hero, "quick boots")["id"], slot="hand")
     assert acts_of(worn) == 3
+    # D-135: the turn says how many it has and how many are left, to whoever asks
+    state = _fight(game, worn)
+    while game.current_actor(state) != "a:hero":
+        state, _ = game.resolve_action(state, game.npc_action(state, "a:foe", Rng(1)), Rng(1))
+    assert turn_acts(game, state, "a:hero") == {"left": 3, "of": 3}
+    assert turn_acts(game, state, "a:foe") == {"left": 2, "of": 2}  # not its turn: all of them
+    state, _ = game.resolve_action(state, strike, Rng(1))
+    assert turn_acts(game, state, "a:hero") == {"left": 2, "of": 3}
+    assert turn_acts(object(), state, "a:hero") is None  # a ruleset that says nothing
     assert acts_of(worn, Action(kind="hold", actor_id="a:hero")) == 1  # holding passes the turn
     one = _game(_WARES)  # a game that says nothing: one act a turn, as before
     state = _fight(one, _sheet(one, _HERO))
@@ -1950,3 +1963,131 @@ def test_in_a_round_where_all_commit_each_roll_is_its_own_fighters_to_see() -> N
     assert {e.actor_id for e in rolls} == {"a:hero", "a:foe"}
     # the runner shows a turn the first view that is nobody's or its actor's: never another's
     assert all(e.viewer == e.actor_id for e in rolls)
+
+
+async def test_a_fight_that_waits_says_how_many_acts_the_turn_has(
+    store: PostgresEventStore,
+) -> None:
+    c = await _campaign(store, _THINGS, spec=_HERO, encounters="turns")  # the game's two acts
+    game = await registry.resolve_for_campaign(store, c)
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Narrator()), ruleset=game)
+    await store.append_beat(
+        c.branch_id, [actor_created(actor_id="a:brute", name="Brute", threat="strong")]
+    )
+    attack = BeatPlan(
+        triggers=["violence"], mechanics=[PlanMechanic(affordance="strike.str", target="a:brute")]
+    )
+    wait = (await engine.run_beat(c, "p1", "I attack the brute", plan=attack)).encounter
+    assert wait is not None and wait.acts is not None and wait.acts["of"] == 2
+    status = await engine.fight_status(c)
+    assert status is not None and status.acts == wait.acts  # on load too
+    seen = {wait.acts["left"]}
+    for _ in range(8):  # hold passes the turn: each new turn of theirs begins with both acts
+        if wait is None:
+            break
+        if wait.acts["left"] == 2:
+            strike = next(a for a in wait.legal_actions if a.kind == "strike.str")
+            choice = TurnChoice(kind=strike.kind, target_id=strike.targets[0])
+            after = (await engine.run_beat(c, "p1", "strike", action=choice)).encounter
+            if after is not None:
+                assert after.acts == {"left": 1, "of": 2}  # one taken, the turn goes on
+                seen.add(1)
+            break
+        wait = (await engine.run_beat(c, "p1", "hold", action=TurnChoice(kind="hold"))).encounter
+    assert 2 in seen
+
+
+# --- D-136: a fight's own view, for a game where it matters who stands where ---
+
+
+def _field_game() -> Any:
+    """Classic six on a line of five squares: a strike needs its target one square away, and
+    `move` takes a square. The places live in the ruleset's own fight state."""
+    base = _game(CLASSIC)
+
+    class _Field(type(base)):  # type: ignore[misc]
+        def start_encounter(self, ctx: EncounterCtx, rng: Rng) -> Any:
+            st = super().start_encounter(ctx, rng)
+            st.places = {c.actor_id: 0 if c.is_pc else 3 for c in ctx.combatants}
+            return st
+
+        def legal_actions(self, state: Any, actor_id: str) -> list[Any]:
+            at = state.places
+            near = [a for a in at if a != actor_id and abs(at[a] - at[actor_id]) <= 1]
+            specs = []
+            for spec in super().legal_actions(state, actor_id):
+                if spec.targets:
+                    spec.targets = [t for t in spec.targets if t in near]
+                    if not spec.targets:
+                        continue
+                specs.append(spec)
+            free = [str(n) for n in range(5) if n not in at.values()]
+            return [*specs, ActionSpec(kind="move", targets=free)]
+
+        def resolve_action(self, state: Any, action: Action, rng: Rng) -> Any:
+            if action.kind != "move":
+                return super().resolve_action(state, action, rng)
+            held = action.model_copy(update={"kind": "hold", "target_id": None})
+            st, _ = super().resolve_action(state, held, rng)
+            st.places = {**state.places, action.actor_id: int(action.target_id or 0)}
+            moved = Effect(
+                kind="moved",
+                actor_id=action.actor_id,
+                trace=f"{action.actor_id} moves to square {action.target_id}",
+            )
+            return st, [moved]
+
+        def npc_action(self, state: Any, actor_id: str, rng: Rng) -> Action:
+            return Action(kind="hold", actor_id=actor_id)
+
+        def fight_view(self, state: Any) -> dict[str, Any]:
+            return {"squares": 5, "at": dict(state.places)}
+
+    game = base
+    game.__class__ = _Field
+    return game
+
+
+def test_a_fights_view_is_a_small_json_object_or_nothing() -> None:
+    state = _fight(_game(CLASSIC), _sheet(_game(CLASSIC), _HERO))
+    assert fight_view(_game(CLASSIC), state) is None  # a ruleset that has none
+
+    class _Says:
+        def __init__(self, view: Any) -> None:
+            self._view = view
+
+        def fight_view(self, state: Any) -> Any:
+            if isinstance(self._view, Exception):
+                raise self._view
+            return self._view
+
+    assert fight_view(_Says({"at": {"a:hero": (1, 2)}}), state) == {"at": {"a:hero": [1, 2]}}
+    for bad in (None, {}, [1], "a map", {"x": object()}, {"x": float("nan")}, {"x": "y" * 40_000},
+                KeyError("gone"), AttributeError("no such square")):  # fmt: skip
+        assert fight_view(_Says(bad), state) is None
+
+
+async def test_a_game_that_keeps_places_shows_them_and_rules_by_them_through_the_engine(
+    store: PostgresEventStore,
+) -> None:
+    c = await _campaign(store, CLASSIC, spec=_HERO, encounters="turns")
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Narrator()), ruleset=_field_game())
+    await store.append_beat(
+        c.branch_id, [actor_created(actor_id="a:brute", name="Brute", threat="strong")]
+    )
+    attack = BeatPlan(
+        triggers=["violence"], mechanics=[PlanMechanic(affordance="strike.str", target="a:brute")]
+    )
+    wait = (await engine.run_beat(c, "p1", "I go for the brute", plan=attack)).encounter
+    assert wait is not None and wait.view is not None
+    hero = wait.actor_id
+    assert wait.view == {"squares": 5, "at": {hero: 0, "a:brute": 3}}
+    assert all(not a.kind.startswith("strike") for a in wait.legal_actions)  # out of reach
+    status = await engine.fight_status(c)
+    assert status is not None and status.view == wait.view  # on load too
+    # a square is a target like any other: moving there is a turn, and it survives the replay
+    move = TurnChoice(kind="move", target_id="2")
+    beat = await engine.run_beat(c, "p1", "I close in", action=move)
+    wait = beat.encounter
+    assert wait is not None and wait.view == {"squares": 5, "at": {hero: 2, "a:brute": 3}}
+    assert any(a.kind == "strike.str" and a.targets == ["a:brute"] for a in wait.legal_actions)

@@ -61,7 +61,7 @@ carry what the actor holds (`Holding`: item id, name, opaque data from a pack's 
 starting gear); a ruleset may ignore them. `Effect.player_view` does the same for an action in a fight (D-118):
 set on the effect of the action being resolved, it reaches the acting character's own player
 among the beat's checks; a ruleset that resolves a round at once names whose roll each is in
-`Effect.viewer` (D-119). `sheet_reads(sheet[, holdings])` (optional, D-119) says how a sheet reads to its
+`Effect.viewer` (D-119). `turn_acts(state, actor_id)` (optional, D-135) says how many acts a fighter has in its turn and how many are left (`{left, of}`); it reaches a client on the waiting fight as `acts`. `fight_view(state)` (optional, D-136) returns what the fight looks like now as a JSON object (at most 32 KiB): keep places in your fight state, offer moving as a legal action whose targets are squares or zones, and return who stands where; it reaches every seat on the waiting fight as `view`, so put in it only what every player may see. `sheet_reads(sheet[, holdings])` (optional, D-119) says how a sheet reads to its
 player where the ruleset keeps a value one way and says it another (a step read as "+3"); it
 reaches the player's own character read as `reads`. A ruleset whose hook takes the holdings is
 given them (D-132): `uro-composable` then adds `with` to a rating a standing modifier changes
