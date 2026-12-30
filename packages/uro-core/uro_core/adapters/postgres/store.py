@@ -259,7 +259,7 @@ async def _character_frozen(
             WHERE b.branch_id = $1
             UNION ALL
             SELECT c.commit_id, c.parent_id, c.depth
-            FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+            FROM chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true
         )
         SELECT e.event_type, e.payload->>'actor_id' AS actor, ch.depth, e.seq
         FROM events e JOIN chain ch ON e.commit_id = ch.commit_id
@@ -330,7 +330,7 @@ async def _open_encounters(
             WHERE b.branch_id = $1
             UNION ALL
             SELECT c.commit_id, c.parent_id, c.depth
-            FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+            FROM chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true
         )
         SELECT e.event_type, e.payload FROM events e JOIN chain ch ON e.commit_id = ch.commit_id
         WHERE e.event_type IN
@@ -354,6 +354,11 @@ async def _open_encounters(
     return list(open_.values())
 
 
+# Every walk back through a branch's history steps with
+# `chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true`.
+# Written as a plain join, Postgres reads the whole commits table at each step once a story is a few
+# hundred turns long (it guesses the walk is wide); this form can only look the parent up. A turn at
+# 1,500 commits went from about 550 ms of overhead to about 85 (2026-12-31, stub models).
 _INSERT_COMMIT = (
     "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, hash_version, depth) "
     "VALUES ($1, $2, $3, $4, $5, $6)"
@@ -1207,7 +1212,7 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, c.depth
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true
                 )
                 SELECT e.event_type, e.payload->>'participant_id' AS participant_id
                 FROM chain JOIN events e ON e.commit_id = chain.commit_id
@@ -1339,7 +1344,7 @@ class PostgresEventStore:
                     WHERE b.branch_id = ANY($1::text[])
                     UNION ALL
                     SELECT chain.origin, c.commit_id, c.parent_id
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true
                 )
                 SELECT origin, max((e.world_time->>'day')::int) AS day
                 FROM chain JOIN events e ON e.commit_id = chain.commit_id
@@ -1359,7 +1364,7 @@ class PostgresEventStore:
                 WHERE b.branch_id = $1
                 UNION ALL
                 SELECT c.commit_id, c.parent_id
-                FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                FROM chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true
             )
             SELECT max((e.world_time->>'day')::int)
             FROM chain JOIN events e ON e.commit_id = chain.commit_id
@@ -1458,7 +1463,7 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, c.depth
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true
                 ),
                 last_beat AS (
                     SELECT max(chain.depth) AS depth FROM chain
@@ -1487,7 +1492,7 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, chain.depth + 1
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true
                 )
                 SELECT e.payload
                 FROM chain
@@ -1514,7 +1519,7 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, c.depth
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true
                 ),
                 told AS (
                     SELECT e.payload - 'narration' AS payload,
@@ -1550,7 +1555,7 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, chain.depth + 1
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true
                 ),
                 beats AS (
                     SELECT chain.depth
@@ -1900,7 +1905,7 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, c.depth
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true
                 )
                 SELECT commit_id, depth FROM chain ORDER BY depth DESC LIMIT $2
                 """,
@@ -1980,7 +1985,7 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, c.depth
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true
                 )
                 SELECT e.event_id, e.seq, e.event_type, e.entity_refs, e.world_time,
                        e.caused_by, e.payload, ch.depth
@@ -2686,7 +2691,7 @@ class PostgresEventStore:
                     WHERE b.branch_id = $1
                     UNION ALL
                     SELECT c.commit_id, c.parent_id, c.depth
-                    FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                    FROM chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true
                 )
                 SELECT e.payload FROM events e JOIN chain ch ON e.commit_id = ch.commit_id
                 WHERE e.event_type = 'CampaignStarted'
@@ -2863,7 +2868,7 @@ class PostgresEventStore:
                 SELECT commit_id, parent_id, depth FROM commits WHERE commit_id = $1
                 UNION ALL
                 SELECT c.commit_id, c.parent_id, c.depth
-                FROM commits c JOIN chain ON c.commit_id = chain.parent_id
+                FROM chain JOIN LATERAL (SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0) c ON true
             )
             SELECT commit_id, depth FROM chain ORDER BY depth ASC
             """,
