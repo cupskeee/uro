@@ -41,7 +41,7 @@ from uro_core.domain.events import (
     world_genesis,
 )
 from uro_core.domain.extraction_policy import ExtractionPolicy
-from uro_core.domain.hashing import compute_commit_hash
+from uro_core.domain.hashing import HASH_VERSION, compute_commit_hash
 from uro_core.domain.ids import new_id
 from uro_core.domain.provenance import check_provenance, provenance_problem
 from uro_core.errors import ExportError
@@ -55,9 +55,11 @@ from uro_core.export import (
     WorldBundle,
     chain_hashes,
     stamp_chain,
+    to_domain_event,
     verify_bundle,
 )
 from uro_core.metering import LLMCall
+from uro_core.pipeline.prompts import template_problem
 from uro_core.ports.model_registry import ModelConnection, ProviderCredential, RoleBinding
 from uro_core.ports.outbox import OutboxMessage
 from uro_core.ports.tokens import TokenInfo
@@ -73,6 +75,7 @@ from uro_core.timeline.models import (
     Commit,
     EdgeView,
     FactionView,
+    LogCheck,
     LineageEntry,
     Marker,
     MemoryHit,
@@ -449,6 +452,10 @@ class PostgresEventStore:
             from uro_core.pipeline.pacing import settings_from
 
             settings_from(pacing)
+        for template, source in (prompt_overrides or {}).items():
+            bad = template_problem(template, source)
+            if bad is not None:
+                raise ValueError(bad)
         if ruleset_id or ruleset_config:
             # Same rule for the ruleset (D-62): an unknown id or a bad `[ruleset.config]` fails
             # here, not at the first campaign or beat.
@@ -487,11 +494,12 @@ class PostgresEventStore:
             commit_id = new_id()
             commit_hash = compute_commit_hash(None, genesis)
             await conn.execute(
-                "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, depth) "
-                "VALUES ($1, $2, NULL, $3, 0)",
+                "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, hash_version, depth) "
+                "VALUES ($1, $2, NULL, $3, $4, 0)",
                 commit_id,
                 world_id,
                 commit_hash,
+                HASH_VERSION,
             )
             await self._insert_events(conn, commit_id, genesis)
             branch_id = new_id()
@@ -647,6 +655,35 @@ class PostgresEventStore:
         stamp_chain(bundle)  # self-consistent chain over the exported events
         return bundle
 
+    async def verify_world(self, world_id: str) -> LogCheck:
+        """Recompute every commit's hash from its stored events and its parent's stored hash
+        (D-138). Commits made before then can't be recomputed: counted, not judged."""
+        check = LogCheck()
+        async with self.pool.acquire() as conn, conn.transaction():
+            if await conn.fetchval("SELECT 1 FROM worlds WHERE world_id = $1", world_id) is None:
+                raise ValueError(f"no such world: {world_id}")
+            commits = await conn.fetch(
+                "SELECT c.commit_id, c.commit_hash, c.hash_version, p.commit_hash AS parent_hash "
+                "FROM commits c LEFT JOIN commits p ON p.commit_id = c.parent_id "
+                "WHERE c.world_id = $1 ORDER BY c.depth, c.commit_id",
+                world_id,
+            )
+            for c in commits:
+                if c["hash_version"] < HASH_VERSION:
+                    check.unverifiable += 1
+                    continue
+                rows = await conn.fetch(
+                    "SELECT event_id, seq, event_type, entity_refs, world_time, caused_by, payload "
+                    "FROM events WHERE commit_id = $1 ORDER BY seq ASC",
+                    c["commit_id"],
+                )
+                events = [to_domain_event(_bundle_event(e)) for e in rows]
+                if compute_commit_hash(c["parent_hash"], events) == c["commit_hash"]:
+                    check.verified += 1
+                else:
+                    check.altered.append(c["commit_id"])
+        return check
+
     async def import_world(self, bundle: WorldBundle) -> World:
         """Verify a bundle's hash chain, then instantiate it as a FRESH world (structural ids
         remapped so a same-store re-import is collision-safe). Projections are rebuilt by replay and
@@ -659,6 +696,10 @@ class PostgresEventStore:
                 if problem is not None:
                     raise ExportError(f"bundle refused: {problem}")
                 if e.event_type == "WorldGenesis":  # checked like create_world does (D-95 review)
+                    for name, source in (e.payload.get("prompt_overrides") or {}).items():
+                        bad = template_problem(name, source)
+                        if bad is not None:
+                            raise ExportError(f"bundle refused: {bad}")
                     from uro_core.pipeline.pacing import settings_from
 
                     try:
@@ -696,12 +737,13 @@ class PostgresEventStore:
             )
             for c in sorted(remapped, key=lambda c: c.depth):
                 await conn.execute(
-                    "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, depth) "
-                    "VALUES ($1, $2, $3, $4, $5)",
+                    "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, hash_version, depth) "
+                    "VALUES ($1, $2, $3, $4, $5, $6)",
                     c.commit_id,
                     world_id,
                     c.parent_id,
                     hashes[c.commit_id],
+                    HASH_VERSION,
                     c.depth,
                 )
                 for e in c.events:
@@ -1316,12 +1358,13 @@ class PostgresEventStore:
         commit_hash = compute_commit_hash(parent_hash, events)
         depth = parent_depth + 1
         await conn.execute(
-            "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, depth) "
-            "VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO commits (commit_id, world_id, parent_id, commit_hash, hash_version, depth) "
+            "VALUES ($1, $2, $3, $4, $5, $6)",
             commit_id,
             branch["world_id"],
             parent_id,
             commit_hash,
+            HASH_VERSION,
             depth,
         )
         await self._insert_events(conn, commit_id, events)

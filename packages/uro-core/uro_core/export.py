@@ -12,20 +12,20 @@ corruption and naive edits (change one event and the recompute diverges). It is 
 AUTHENTICITY: a forger who recomputes the whole chain produces a self-consistent bundle. Binding
 it to a signed root (an author key) is the export-pack hardening left for later.
 
-Note: because payloads round-trip through JSONB (which does not preserve key order), the bundle
-re-derives its chain over the stored events at export time rather than copying the world's in-DB
-commit hashes — so it is internally verifiable end-to-end (export→import).
+Note: the bundle derives its chain over the stored events at export time rather than copying the
+world's in-database commit hashes, since commits made before D-138 have hashes nothing can recompute.
+A bundle of `v` 1 was hashed the older way and is still checked that way.
 """
 
 from __future__ import annotations
 
 import hashlib
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from uro_core.domain.events import CausedBy, DomainEvent, WorldTime
-from uro_core.domain.hashing import compute_commit_hash
+from uro_core.domain.hashing import HASH_VERSION, compute_commit_hash
 from uro_core.errors import ExportError
 
 
@@ -75,7 +75,7 @@ class BundleMemory(BaseModel):
 
 
 class WorldBundle(BaseModel):
-    v: int = 1
+    v: Literal[1, 2] = 2  # how its chain is hashed (`domain.hashing`); 1 before D-138
     world_name: str
     commits: list[BundleCommit] = Field(default_factory=list)
     branches: list[BundleBranch] = Field(default_factory=list)
@@ -99,13 +99,13 @@ def to_domain_event(e: BundleEvent) -> DomainEvent:
     )
 
 
-def chain_hashes(commits: list[BundleCommit]) -> dict[str, str]:
+def chain_hashes(commits: list[BundleCommit], *, version: int = HASH_VERSION) -> dict[str, str]:
     """Compute each commit's hash genesis→head (by depth), chaining parent→child."""
     hashes: dict[str, str] = {}
     for c in sorted(commits, key=lambda c: c.depth):
         parent_hash = hashes[c.parent_id] if c.parent_id and c.parent_id in hashes else None
         events = [to_domain_event(e) for e in sorted(c.events, key=lambda e: e.seq)]
-        hashes[c.commit_id] = compute_commit_hash(parent_hash, events)
+        hashes[c.commit_id] = compute_commit_hash(parent_hash, events, version=version)
     return hashes
 
 
@@ -125,6 +125,7 @@ def _manifest_digest(bundle: WorldBundle) -> str:
 
 def stamp_chain(bundle: WorldBundle) -> None:
     """Fill in each commit's `commit_hash` + the manifest_hash from the recomputed chain."""
+    bundle.v = 2
     hashes = chain_hashes(bundle.commits)
     for c in bundle.commits:
         c.commit_hash = hashes[c.commit_id]
@@ -133,7 +134,7 @@ def stamp_chain(bundle: WorldBundle) -> None:
 
 def verify_bundle(bundle: WorldBundle) -> None:
     """Recompute the chain + manifest digest; raise ExportError on the first mismatch."""
-    hashes = chain_hashes(bundle.commits)
+    hashes = chain_hashes(bundle.commits, version=bundle.v)
     for c in bundle.commits:
         if hashes[c.commit_id] != c.commit_hash:
             raise ExportError(

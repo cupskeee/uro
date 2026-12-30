@@ -617,6 +617,29 @@ def world_export(
     _run_async(_run)
 
 
+@world_app.command("verify")
+def world_verify(world: str) -> None:
+    """Recompute a world's commit hashes from its stored events, and say which don't match. The
+    chain has no key: it shows corruption and careless edits, not a forger. Exits 1 on a mismatch."""
+
+    async def _run() -> None:
+        store = build_store()
+        await connect_store(store)
+        try:
+            w = await _world_or_exit(store, world)
+            check = await store.verify_world(w.world_id)
+        finally:
+            await store.close()
+        typer.echo(f"{w.name!r}: {check.verified} commit(s) verified")
+        if check.unverifiable:
+            typer.echo(f"{check.unverifiable} made before hashes could be checked: not judged")
+        if check.altered:
+            typer.echo(f"error: {len(check.altered)} altered: {', '.join(check.altered)}", err=True)
+            raise typer.Exit(1)
+
+    _run_async(_run)
+
+
 @world_app.command("import")
 def world_import(path: str) -> None:
     """Import a world bundle (docs/08): verify its hash chain, then instantiate it as a fresh

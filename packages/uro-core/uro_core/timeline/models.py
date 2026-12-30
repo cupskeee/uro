@@ -49,6 +49,15 @@ class Commit(BaseModel):
     depth: int = 0  # generation from genesis (genesis = 0)
 
 
+class LogCheck(BaseModel):
+    """What recomputing a world's commit hashes found (D-138). `unverifiable` commits were made
+    before their hashes could be recomputed: nothing is known of them either way."""
+
+    verified: int = 0
+    unverifiable: int = 0
+    altered: list[str] = Field(default_factory=list)  # commits whose events aren't what was hashed
+
+
 class Marker(BaseModel):
     """A named, immutable ref to a commit (docs/03) — a tag, not an event."""
 

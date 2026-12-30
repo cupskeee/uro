@@ -13,6 +13,7 @@ from uro_core.adapters.postgres.store import PostgresEventStore
 # times slower), and never another run's when two go at once. An explicit URO_DATABASE_URL (CI, or
 # an override) is used as it is and left alone.
 _EXPLICIT = os.environ.get("URO_DATABASE_URL")
+_REQUIRED = bool(_EXPLICIT or os.environ.get("CI"))
 _SERVER = "postgresql://uro:uro@localhost:5433"
 _PREFIX = "uro_test_"
 _NAME = f"{_PREFIX}{os.getpid()}"
@@ -73,6 +74,8 @@ async def store() -> AsyncIterator[PostgresEventStore]:
         await _ensure_test_db()
         await s.connect()
     except (OSError, asyncpg.PostgresError) as exc:  # pragma: no cover - env dependent
+        if _REQUIRED:  # CI, or a database asked for by name: half a suite must not read as green
+            pytest.fail(f"Postgres unavailable at {DSN} ({exc})")
         pytest.skip(f"Postgres unavailable at {DSN} ({exc})")
     try:
         await s.migrate()

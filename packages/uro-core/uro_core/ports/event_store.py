@@ -23,6 +23,7 @@ from uro_core.timeline.models import (
     Campaign,
     Commit,
     LineageEntry,
+    LogCheck,
     Marker,
     World,
 )
@@ -229,6 +230,11 @@ class EventStore(Protocol):
 
     async def create_marker(self, world_id: str, name: str, branch_id: str) -> Marker:
         """Name a branch's current head (docs/03) and snapshot it as a fork root."""
+        ...
+
+    async def verify_world(self, world_id: str) -> LogCheck:
+        """Recompute the world's commit hashes from its stored events (D-138). ValueError for an
+        unknown world."""
         ...
 
     async def list_markers(self, world_id: str) -> list[Marker]: ...
