@@ -62,13 +62,12 @@ role (skipped-with-warning if its key is missing), an explicit override that can
 — you named it, so a silent fallback would mislead. (A bare model with a colon in its own name,
 e.g. an Ollama tag `llama3.1:8b`, must use the full form `local:llama3.1:8b`.)
 
-**Live-validated cost split (2026-07-09, docs/16):** the planner needs a strong model — on
+**Live-validated cost split (2026-07-09):** the planner needs a strong model — on
 gpt-4o-mini it fired a PbtA encounter only ~half the time; on gpt-4o it fires reliably, produces
 the full graded outcome spectrum, and its narration tracks the mechanics. The extractor and
 embedder are high-volume and fine on a cheap model. So the recommended split is a **strong
 planner/narrator + cheap extractor/embedder**, e.g. `uro play <c> --provider openai
---role-model planner=gpt-4o --role-model narrator=gpt-4o` (extractor stays gpt-4o-mini). This is
-exactly what `scripts/postpoc_validate.sh` now does.
+--role-model planner=gpt-4o --role-model narrator=gpt-4o` (extractor stays gpt-4o-mini).
 
 ## Capability probes
 

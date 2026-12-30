@@ -24,6 +24,7 @@ Run it against a local Postgres (docker compose up -d; host port 5433):
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -40,7 +41,7 @@ from uro_core.providers.adapters.stub import hashing_embedding
 from uro_core.providers.base import CompletionRequest
 from uro_core.providers.router import ProviderRouter
 
-DSN = "postgresql://uro:uro@localhost:5433/uro"
+DSN = os.environ.get("URO_DATABASE_URL", "postgresql://uro:uro@localhost:5433/uro")
 
 
 # --- 1. A provider is just three async methods (docs/04). Here it serves canned narration +

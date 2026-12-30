@@ -4,7 +4,7 @@ N loops, each a real `fork_branch(world_id, "origin", "loop-NNNN")` + a full 7-s
 committed Fall. Every loop does IDENTICAL work, so any change in latency as N grows is a
 property of the SUBSTRATE, not of the game.
 
-Three hypotheses, and what actually happened (URO_INTEGRATION item 12: "untested at the scale of
+Three hypotheses, and what actually happened ("untested at the scale of
 hundreds/thousands of forks"). All three results are recorded honestly, including the one that
 refuted its own hypothesis:
 

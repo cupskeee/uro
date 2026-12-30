@@ -1,6 +1,6 @@
 """IRONWAKE's Reaction-Layer rule pack — and the rules the grammar REFUSED (stress goal 8).
 
-The pack below is everything the declarative grammar (URO_INTEGRATION.md, docs/17) could carry
+The pack below is everything the declarative grammar (docs/17) could carry
 for this game: an event-triggered thread ratchet (deaths stir the war, step by step), a
 loot-triggered war resolution, and downtime agendas (war rumors on a cadence, the war edge).
 

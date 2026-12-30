@@ -8,6 +8,10 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
 
 ## [Unreleased]
 
+### Changed
+- `examples/hello_uro` uses `URO_DATABASE_URL` when it is set, instead of always the local `uro`.
+- Two of the four example games, the one-off scripts and the live-run notes left the repo.
+
 ## [0.27.1] - 2026-12-30
 
 Run `uro db migrate` (031, three indexes).

@@ -108,7 +108,7 @@ async def test_a_heat_meter_rises_on_every_failed_check(store: PostgresEventStor
 
 
 async def test_ashfall_talks_about_a_failed_check(store: PostgresEventStore) -> None:
-    # The example pack's rule for the live pass (docs/live-run.md section 9): a failed check commits
+    # The example pack's rule for the live pass: a failed check commits
     # a rumor about the Brinehouse, and a later scene there recalls it for the narrator.
     from pathlib import Path
 

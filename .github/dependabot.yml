@@ -1,20 +1,22 @@
 # Dependabot version updates (routine bumps). Security ALERTS + fixes are enabled separately
-# in repo settings and need no config. Grouped + weekly to avoid PR spam.
+# in repo settings and need no config. Grouped + monthly to avoid PR spam.
 version: 2
 updates:
-  # GitHub Actions pinned in ci.yml / release.yml / labeler.yml.
+  # GitHub Actions pinned in the workflows.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
     groups:
       actions:
         patterns: ["*"]
-  # Python dependencies across the uv workspace.
+  # Python dependencies: only uv.lock moves (what CI and the image run on). The `>=` floors in the
+  # packages are what someone installing Uro must have, so they rise by hand, when code needs it.
   - package-ecosystem: "uv"
     directory: "/"
+    versioning-strategy: "lockfile-only"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
     groups:
       python:
         patterns: ["*"]
