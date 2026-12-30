@@ -25,9 +25,12 @@ Uro's trust boundaries are deliberate design surfaces — reports here are most 
 - **Chronicler ingestion (`distill_outcome`)** — an external outcome bundle must not be able to
   kill, loot, or first-hand-witness a PC or a protected (T2+) actor, forge item ownership, or
   double-apply on replay.
+- **Pack templates** — a pack's `prompts/*.j2` render in Jinja's sandbox (D-137); a template must not
+  reach anything but the values it is given.
 - **The reaction layer** — a pack ships *declarative data*, never code; a rule must not be able
   to express a mechanical/lethal/canon action or escape its declared scope.
-- **Server auth** — the WebSocket play channel and the outcome/management endpoints are token-gated.
+- **Server auth** — the WebSocket play channel and the outcome/management endpoints are token-gated,
+  and a player's token must reach only campaigns they have a character in (D-141).
 
 ## Out of scope
 

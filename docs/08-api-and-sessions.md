@@ -126,7 +126,7 @@ the campaign's ruleset engine from that pin). Bad **input** is `400` (a malforme
 a non-int `?limit=`, `days<=0`), an unknown campaign/world `404`. **World export/import ship over
 HTTP (BE-8):** `GET …/export` returns the whole world as a portable, SHA-256 hash-chained
 `WorldBundle` JSON (the `.uwp` content); `POST /worlds/import` recomputes that chain and rejects a
-tampered bundle with `400` (`ExportError`) **before** any write, else re-instantiates a fresh world
+tampered bundle with `400` (`ExportError`; the chain has no key, so it catches damage and careless edits, not a forger) **before** any write, else re-instantiates a fresh world
 (remapped ids, projections rebuilt by replay). Both are **operator-only** (import a structural write
 → D-44; export bulk omniscient disclosure → D-45). **Telemetry + registry + world-scoped chronicle
 ship (BE-10):** `GET /usage[?stage=&world=&campaign=]` aggregates the `llm_calls` metering by engine
@@ -169,18 +169,22 @@ operator-only and pack-upload-shaped, through the same core path as `uro world c
 vocabulary) from the manifest the world keeps on its `WorldGenesis` (D-104), so it needs no upload;
 a world made before worlds kept their manifest still takes its pack, which must be the one it was
 created from (its name must match), else another world's history would be seeded here. Still **CLI-only /
-scaffolded**: the SSE `POST …/beats` (play is WS). **Authority:** the timeline summary reads (`/branches`, `/log`) are plain any-authed reads; the
+scaffolded**: the SSE `POST …/beats` (play is WS). **Authority:** `/branches` is a plain any-authed read, and `/log` (whose lines are players' own words) is for an operator or who plays on that branch (D-141); the
 *structural writes* — `POST …/branches` (fork) and `POST …/markers` — are **operator-only** (D-44;
 require an `--admin-token`, a plain player token → 403), via `_require_operator` on the same
 `is_admin` choke point as D-39's self-or-admin scoping. The **raw event log** (`GET …/events`,
 `GET …/commits/{id}`) is ALSO operator-only, but for a different reason (**D-45**): the raw log
 carries omniscient truth — `ClaimRecorded` truth-values, hidden beliefs, `caused_by` — that the
 non-omniscient player reads deliberately never expose, so it is a GM/operator observability surface.
-The **dry-run** (`POST …/dry-run`) is any-authed — the non-committing twin of a play beat — and is
+The **dry-run** (`POST …/dry-run`) is for who may play the campaign, rolls dice of its own (never the
+ones the next beat will, D-140), and is
 **intent-only** (no client `plan=`, D-37: a network-supplied plan would first have to route through
-the D-32 protection ceiling, so this path never accepts one). Otherwise authority is coarse — a
-valid token authorizes the call and the acting `participant` is taken from the body (finer
-endpoint→campaign authority is deferred, docs/18 P3).
+the D-32 protection ceiling, so this path never accepts one). **A campaign is for who plays in it (D-141):** `/state`,
+`/chronicle`, `/roster`, `/pacing`, `/consistency`, `/codex`, `/encounter`, `/dry-run` and the play
+socket take an operator, a token minted for that campaign, or a participant who has (or had, before
+it ended) a character in it; anyone else gets a 403, or close code 4403. `GET /campaigns/{c}`, `join`
+and the character preview come before a seat, so any token but one minted for another campaign may
+use them. `POST …/outcome` is operator-only.
 
 **Holistic-review hardening (D-46).** A system-wide cross-phase review of the whole BE-1…BE-11
 surface tightened three seams. **Authority:** `POST /worlds` (create) and `POST
@@ -197,11 +201,18 @@ read; `beat_failed` broadcasts a generic reason (the raw exception is logged, no
 upload caps decompressed size (zip-bomb); `?limit<0` and a non-int `seed` are `400`; `/roster` `404`s
 an unknown campaign.
 
+### Refusals (D-142)
+
+Every refused request has `error: {status, message, problems: [{loc, message}]}`, whatever went
+wrong; read that. `detail` beside it is what each route has always sent (a string, or `{message,
+problems}` for a refused character). A JSON body with a key the route doesn't list is a 400 that
+names it and suggests the nearest.
+
 ### Inputs in the OpenAPI (D-111)
 
 `/openapi.json` also says what each route takes (`uro_server/inputs.py`): every query parameter
 (with its default), a model for every JSON body, and the two ways to send a token (`Authorization:
-Bearer …` or `?token=`; every route but `/healthz`). The declarations document and don't validate:
+Bearer …` or `?token=`; every route but `/healthz`). The declarations refuse an unknown key (D-142) and otherwise document:
 handlers still read their own inputs and answer a bad one with a 400 naming the field. A test parses
 every handler and fails if one reads a query parameter or body field the declarations lack. A body
 model that would share a component name with a different response shape is published as
@@ -228,7 +239,7 @@ their contract.
 
 Every frame is a JSON object with a `type`. There is **no** universal envelope: a frame carries only its `type` + the fields listed below. The channel is already scoped to one campaign by the connection URL, so frames do **not** repeat `campaign_id`; `participant_id` names the actor of the frame (absent only where there is none, e.g. `vote_decided`).
 
-**client→server** (any other `type` is silently ignored):
+**client→server** (anything else, or a frame that isn't a JSON object, gets an `error` frame, D-140). A text is at most 8,000 characters. A browser page may connect from the server's own origin or a `--cors-origin` (D-141):
 
 | frame | fields | effect |
 |---|---|---|
@@ -246,7 +257,7 @@ Every frame is a JSON object with a `type`. There is **no** universal envelope: 
 | `beat_narrated` | `participant_id`, `intent`, `intent_id`† *(D-71: the narration is complete; the beat is being extracted and normally commits next (`beat_committed`), or ends in `beat_failed` if extraction or the commit fails. `uro connect` frees its prompt here. Not sent for an empty narration, which fails the beat.)* |
 | `narration_chunk` | `participant_id`, `text` |
 | `beat_checks` | `participant_id`, `intent`, `mode`, `checks[]`, `intent_id`† *(D-100: what the rules decided — each check's outcome, and `mode: encounter` for a fight — sent BEFORE the narration, since checks and fights resolve before the narrator speaks; only when a beat has a check or a fight; provisional until `beat_committed` — a `beat_failed` after it means nothing took effect)* |
-| `beat_committed` | `participant_id`, `intent`, `narration`, `commit_id` *(D-67)*, `intent_id`†; and *(D-98)* `checks[]` (`{actor_id, affordance, outcome}` per free-roam check: the ruleset's grade, never its trace, which may carry sheet values a player isn't shown, D-46), `suggestions[]` (the acting player's next-action hints from the planner, D-23; empty without a ruleset), `mode` (`encounter` when a fight resolved in the beat, else `freeroam`), `world_day` (the in-fiction day once the beat and any day it passed are committed), `threads_changed[]` (`{thread_id, stakes, from_state, to_state}`: plots whose state moved during the beat — by its narration, the world's rules reacting, or the days it passed; `from_state` empty for one its reactions created; a before/after read of the branch, so on a branch other writers share it can include their concurrent changes; D-103), *(D-122)* `cues[]` (`{key, text, count}`: the bound ruleset's own cues the narration showed happening to the acting character; a report, nothing was changed for one), `created[]` (`{kind: actor\|place\|faction\|thread, id, name}` the beat made — scene-safe like the `state` sections; never claims, whose truth is operator-only, D-45); *(D-112)* a check's `player_view` (the part of it the ruleset says a player may see: the acting character's own dice, modifier and band) on the acting player's own checks only, absent when the ruleset declares none, also on `beat_checks`; and `encounter` (`{encounter_id, actor_id, participant_id, legal_actions: [{kind, targets}]}`, the fight now waiting on that character's choice and whose player that is (D-114), or null); *(D-113)* `choices[]` (`{id, prompt, options}`: choices the ruleset left on the acting player's character) |
+| `beat_committed` | `participant_id`, `intent`, `narration`, `commit_id` *(D-67)*, `intent_id`†; and *(D-98)* `checks[]` (`{actor_id, affordance, outcome}` per free-roam check: the ruleset's grade, never its trace, which may carry sheet values a player isn't shown, D-46), `suggestions[]` (the acting player's next-action hints from the planner, D-23; empty without a ruleset), `mode` (`encounter` when a fight resolved in the beat, else `freeroam`), `world_day` (the in-fiction day once the beat and any day it passed are committed), `threads_changed[]` (`{thread_id, stakes, from_state, to_state}`: plots whose state moved during the beat — by its narration, the world's rules reacting, or the days it passed; `from_state` empty for one its reactions created; a before/after read of the branch, so on a branch other writers share it can include their concurrent changes; D-103), *(D-122)* `cues[]` (`{key, text, count}`: the bound ruleset's own cues the narration showed happening to the acting character; a report, nothing was changed for one), `created[]` (`{kind: actor\|place\|faction\|thread, id, name}` the beat made — scene-safe like the `state` sections; never claims, whose truth is operator-only, D-45); *(D-112)* a check's `player_view` (the part of it the ruleset says a player may see: the acting character's own dice, modifier and band) on the acting player's own checks only, absent when the ruleset declares none, also on `beat_checks`; and `encounter` (`{encounter_id, actor_id, participant_id, legal_actions: [{kind, targets}]}`, the fight now waiting on that character's choice and whose player that is (D-114), or null); *(D-113)* `choices[]` (`{id, prompt, options}`: choices the ruleset left on the acting player's character); *(D-143)* `degraded[]` (what the turn went without because a model call failed: `extraction`, what the story established wasn't recorded; `recall`, older memories weren't searched; normally empty) |
 
 A waiting fight may also carry `acts: {left, of}` (D-135): how many acts the one waited on has in this turn and how many are left, when the ruleset says (`uro-composable` does), and `view` (D-136): the fight in the ruleset's own terms (who stands where), a JSON object the engine doesn't read, sent to every seat; no built-in sends one. In a fight, `legal_actions` may also list `use:<thing id>` and `end:<lent id>` for a `uro-composable` game with a pack (D-124, D-126): a carried thing used as a move (the turn's result is `used`, or `out` when it puts its target out) and something lent until ended being ended (`ended`; it and a use that only lends until ended take no act). An attack on someone the story showed but nobody tracks opens a fight against a foe the engine makes in that beat (D-127): an actor with `provenance: "foe"`, in the beat's `created`.
 | `encounter_action_refused` | `participant_id`, `reason`, `legal_actions[]`, `waiting_on` (the character whose move it is, when that is another's; else null), `intent_id`† *(D-112: a fighting character's free-text intent, an action that isn't legal or not its turn, or an action with no fight; nothing commits. The table's turn isn't passed on, except (D-114) when its holder is refused because their fight waits on someone else; since D-115 the server also moves the table's turn on by itself, after any beat or departure, while its holder's fight waits on another player)* |
@@ -255,7 +266,8 @@ A waiting fight may also carry `acts: {left, of}` (D-135): how many acts the one
 | `choice_answered` / `choice_refused` | `participant_id`, `choice_id`, `choices[]` (those left) / `reason`, `problems[]`, `intent_id`† *(D-113)* |
 | `not_your_turn` | `participant_id`, `text` *(round-robin, D-31)*, `intent_id`† |
 | `proposal_opened` | `participant_id`, `text` *(a QUEUED non-holder intent, D-38)*, `intent_id`† |
-| `intent_rejected` | `participant_id`, `text`, `intent_id`† |
+| `intent_rejected` | `participant_id`, `text`, `reason` when there is one (empty, too long, modifiers from a player), `intent_id`† |
+| `error` | `reason`, `intent_id`† *(D-140: to the sender alone: a frame that couldn't be read or taken)* |
 | `table_talk` | `participant_id`, `text` |
 | `vote_tally` | `participant_id`, `choice`, `tally` *(D-38)* |
 | `vote_decided` | `choice` |
@@ -265,7 +277,7 @@ A waiting fight may also carry `acts: {left, of}` (D-135): how many acts the one
 
 † `intent_id` echoes the `id` the client sent with that intent (absent if it sent none), so a client can tell its own outcome from another player's identical text.
 
-**Deliberately NOT emitted yet (a future GROW, not drift).** Since D-98 the beat's mode, check results and suggestions ride `beat_committed` (above). Since D-100 the check outcomes also arrive before the narration (`beat_checks`). Still not sent: a `scene_update` (the engine keeps no scene: `SceneEntered` is reserved, D-87), and a `beat_committed` `beat_id` (for deep-linking a committed beat). A fight turn's choice rides `intent` as its `action` (D-112), not a separate `encounter_action` frame; `pin_actor` waits on PC-anchored recall. Each is a deliberate transport extension, tracked for when its engine state exists.
+**Deliberately NOT emitted yet (a future GROW, not drift).** Since D-98 the beat's mode, check results and suggestions ride `beat_committed` (above). Since D-100 the check outcomes also arrive before the narration (`beat_checks`). Still not sent: a `scene_update` (each chronicle beat carries the `scene` it ended in, D-145; `SceneEntered` is reserved), and a `beat_committed` `beat_id` (for deep-linking a committed beat). A fight turn's choice rides `intent` as its `action` (D-112), not a separate `encounter_action` frame; `pin_actor` waits on PC-anchored recall. Each is a deliberate transport extension, tracked for when its engine state exists.
 
 Beat results may carry `suggestions[]` — 2–4 next-action hints at no extra LLM call, except on the beat that ends a fight, which runs the extractor for them alone (D-133: one more extractor run, with its usual re-asks; the turns inside a fight carry none, nor does the turn of a character who leaves a fight that goes on). Since D-128 they are written by the extractor after the narration when it offers any (so they fit where the telling leaves the character; not promised to map to an affordance), else the planner's (D-23); each chronicle beat carries the ones offered with it, so a reload has them. **Free-text intent is canonical**; suggestions are hints clients may ignore entirely (the CLI renders them dimmed), never a constrained choice list. Since D-98 they ride `beat_committed`, which every seat receives; they belong to the acting `participant_id` (`uro connect` offers them only under the player's own beats, `uro play` under every beat).
 

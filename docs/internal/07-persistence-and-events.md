@@ -31,7 +31,8 @@ CREATE TABLE commits (
   commit_id   TEXT PRIMARY KEY,
   world_id    TEXT NOT NULL,
   parent_id   TEXT REFERENCES commits(commit_id),   -- NULL = world genesis
-  commit_hash TEXT NOT NULL,             -- h(parent_hash, canonical(events))
+  commit_hash TEXT NOT NULL,             -- h(parent_hash, canonical(events)); `uro world verify`
+  hash_version SMALLINT NOT NULL,        -- 2 since D-138; 1 can't be recomputed
   created_at  TIMESTAMPTZ NOT NULL
 );
 
