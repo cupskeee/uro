@@ -13,7 +13,8 @@ from __future__ import annotations
 
 from importlib import resources
 
-from jinja2 import Environment, StrictUndefined
+from jinja2 import StrictUndefined, TemplateSyntaxError
+from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 # Template-API version (docs/09). RESERVED, not yet enforced: the intent is that a pack pins
 # against this so an engine upgrade fails loudly on a contract change, but the manifest carries
@@ -37,6 +38,26 @@ def addendum_of(name: str) -> str:
     return name.removesuffix(".j2") + APPEND_SUFFIX
 
 
+def _environment() -> ImmutableSandboxedEnvironment:
+    """Pack templates come from strangers (an uploaded pack, an imported bundle), so they render in
+    Jinja's sandbox (D-137): no reaching Python's internals from a value, no changing one."""
+    return ImmutableSandboxedEnvironment(
+        autoescape=False, keep_trailing_newline=False, undefined=StrictUndefined
+    )
+
+
+def template_problem(name: str, source: object) -> str | None:
+    """Why a pack's template can't be used, or None: it must be text that compiles. Checked where a
+    template enters (a pack parsed, a world made, a bundle imported), not at its first beat."""
+    if not isinstance(source, str):
+        return f"prompts/{name} is not text"
+    try:
+        _environment().from_string(source)
+    except TemplateSyntaxError as exc:
+        return f"prompts/{name} is not a valid template: {exc.message} (line {exc.lineno})"
+    return None
+
+
 class PromptEnv:
     """Renders a named template — a pack override if present, else the bundled default."""
 
@@ -45,9 +66,7 @@ class PromptEnv:
         self._defaults: dict[str, str] = {}
         # StrictUndefined: a template (esp. a pack override) referencing an uninjected/misnamed
         # variable raises loudly instead of silently rendering empty (docs/13 fail-loudly intent).
-        self._env = Environment(
-            autoescape=False, keep_trailing_newline=False, undefined=StrictUndefined
-        )
+        self._env = _environment()
 
     def _source(self, name: str) -> str:
         if name in self._overrides:

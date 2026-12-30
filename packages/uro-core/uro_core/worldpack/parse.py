@@ -177,11 +177,14 @@ def _prompts(directory: Path) -> dict[str, str]:
     """A pack's prompt files: overrides by template name, and addenda (`<template>.append.j2`,
     D-106). An addendum to a template the engine doesn't ship would never render, so it's refused
     by name, not kept and silently ignored."""
-    from uro_core.pipeline.prompts import APPEND_SUFFIX, default_templates
+    from uro_core.pipeline.prompts import APPEND_SUFFIX, default_templates, template_problem
 
     files = _read_dir(directory, ".j2")
     known = default_templates()
-    for name in files:
+    for name, source in files.items():
+        problem = template_problem(name, source)
+        if problem is not None:
+            raise PackError(problem)
         if name.endswith(APPEND_SUFFIX):
             base = name.removesuffix(APPEND_SUFFIX) + ".j2"
             if base not in known:
@@ -189,6 +192,11 @@ def _prompts(directory: Path) -> dict[str, str]:
                     f"prompts/{name} adds to {base}, which the engine doesn't have "
                     f"(its templates: {', '.join(sorted(known))})"
                 )
+        elif name not in known:  # misspelt, it would be kept and never rendered
+            raise PackError(
+                f"prompts/{name} replaces no template the engine has "
+                f"(its templates: {', '.join(sorted(known))})"
+            )
     return files
 
 
