@@ -33,16 +33,19 @@ from uro_core.providers.router import ProviderRouter
 from uro_core.rulesets import registry
 from uro_core.rulesets.base import (
     Action,
+    ActionSpec,
     CharSpec,
     CharSpecError,
     CheckRequest,
     Combatant,
+    Effect,
     EncounterCtx,
     Holding,
     answer_choice,
     build_character,
     creation_guidance,
     cues_of,
+    fight_view,
     join_encounter,
     pending_choices,
     spec_schema_of,
@@ -1992,3 +1995,99 @@ async def test_a_fight_that_waits_says_how_many_acts_the_turn_has(
             break
         wait = (await engine.run_beat(c, "p1", "hold", action=TurnChoice(kind="hold"))).encounter
     assert 2 in seen
+
+
+# --- D-136: a fight's own view, for a game where it matters who stands where ---
+
+
+def _field_game() -> Any:
+    """Classic six on a line of five squares: a strike needs its target one square away, and
+    `move` takes a square. The places live in the ruleset's own fight state."""
+    base = _game(CLASSIC)
+
+    class _Field(type(base)):  # type: ignore[misc]
+        def start_encounter(self, ctx: EncounterCtx, rng: Rng) -> Any:
+            st = super().start_encounter(ctx, rng)
+            st.places = {c.actor_id: 0 if c.is_pc else 3 for c in ctx.combatants}
+            return st
+
+        def legal_actions(self, state: Any, actor_id: str) -> list[Any]:
+            at = state.places
+            near = [a for a in at if a != actor_id and abs(at[a] - at[actor_id]) <= 1]
+            specs = []
+            for spec in super().legal_actions(state, actor_id):
+                if spec.targets:
+                    spec.targets = [t for t in spec.targets if t in near]
+                    if not spec.targets:
+                        continue
+                specs.append(spec)
+            free = [str(n) for n in range(5) if n not in at.values()]
+            return [*specs, ActionSpec(kind="move", targets=free)]
+
+        def resolve_action(self, state: Any, action: Action, rng: Rng) -> Any:
+            if action.kind != "move":
+                return super().resolve_action(state, action, rng)
+            held = action.model_copy(update={"kind": "hold", "target_id": None})
+            st, _ = super().resolve_action(state, held, rng)
+            st.places = {**state.places, action.actor_id: int(action.target_id or 0)}
+            moved = Effect(
+                kind="moved",
+                actor_id=action.actor_id,
+                trace=f"{action.actor_id} moves to square {action.target_id}",
+            )
+            return st, [moved]
+
+        def npc_action(self, state: Any, actor_id: str, rng: Rng) -> Action:
+            return Action(kind="hold", actor_id=actor_id)
+
+        def fight_view(self, state: Any) -> dict[str, Any]:
+            return {"squares": 5, "at": dict(state.places)}
+
+    game = base
+    game.__class__ = _Field
+    return game
+
+
+def test_a_fights_view_is_a_small_json_object_or_nothing() -> None:
+    state = _fight(_game(CLASSIC), _sheet(_game(CLASSIC), _HERO))
+    assert fight_view(_game(CLASSIC), state) is None  # a ruleset that has none
+
+    class _Says:
+        def __init__(self, view: Any) -> None:
+            self._view = view
+
+        def fight_view(self, state: Any) -> Any:
+            if isinstance(self._view, Exception):
+                raise self._view
+            return self._view
+
+    assert fight_view(_Says({"at": {"a:hero": (1, 2)}}), state) == {"at": {"a:hero": [1, 2]}}
+    for bad in (None, {}, [1], "a map", {"x": object()}, {"x": float("nan")}, {"x": "y" * 40_000},
+                KeyError("gone"), AttributeError("no such square")):  # fmt: skip
+        assert fight_view(_Says(bad), state) is None
+
+
+async def test_a_game_that_keeps_places_shows_them_and_rules_by_them_through_the_engine(
+    store: PostgresEventStore,
+) -> None:
+    c = await _campaign(store, CLASSIC, spec=_HERO, encounters="turns")
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Narrator()), ruleset=_field_game())
+    await store.append_beat(
+        c.branch_id, [actor_created(actor_id="a:brute", name="Brute", threat="strong")]
+    )
+    attack = BeatPlan(
+        triggers=["violence"], mechanics=[PlanMechanic(affordance="strike.str", target="a:brute")]
+    )
+    wait = (await engine.run_beat(c, "p1", "I go for the brute", plan=attack)).encounter
+    assert wait is not None and wait.view is not None
+    hero = wait.actor_id
+    assert wait.view == {"squares": 5, "at": {hero: 0, "a:brute": 3}}
+    assert all(not a.kind.startswith("strike") for a in wait.legal_actions)  # out of reach
+    status = await engine.fight_status(c)
+    assert status is not None and status.view == wait.view  # on load too
+    # a square is a target like any other: moving there is a turn, and it survives the replay
+    move = TurnChoice(kind="move", target_id="2")
+    beat = await engine.run_beat(c, "p1", "I close in", action=move)
+    wait = beat.encounter
+    assert wait is not None and wait.view == {"squares": 5, "at": {hero: 2, "a:brute": 3}}
+    assert any(a.kind == "strike.str" and a.targets == ["a:brute"] for a in wait.legal_actions)

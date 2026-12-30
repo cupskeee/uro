@@ -600,6 +600,7 @@ class EncounterWaitOut(Out):
     legal_actions: list[ActionSpecOut]
     participant_id: str | None = None  # D-114: who plays that character
     acts: dict[str, int] | None = None  # D-135: {left, of} in this turn, when the ruleset says
+    view: dict[str, Any] | None = None  # D-136: the fight in the ruleset's own terms
 
 
 class FightAbandoned(Out):

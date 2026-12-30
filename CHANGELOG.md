@@ -9,11 +9,21 @@ capability map is [`docs/16-honesty-ledger.md`](docs/16-honesty-ledger.md).
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-30
+
+No migration.
+
 ### Added
 - **A fight that waits says how many acts the turn has (D-135).** `acts: {left, of}` on the
   waiting fight (`beat_committed.encounter`, `GET /campaigns/{c}/encounter`), from the ruleset's
   optional `turn_acts(state, actor_id)`; `uro-composable` answers it. Absent for a ruleset
   that says nothing.
+- **A fight may show its own picture (D-136).** `view` on the waiting fight, from the ruleset's
+  optional `fight_view(state)`: where everyone stands, or whatever its game has, as a JSON
+  object of at most 32 KiB that the engine doesn't read. No built-in ruleset has one yet.
+
+### Changed
+- Dependencies: `uvicorn[standard]` 0.54 and eleven others (#168, #203).
 
 ## [0.26.0] - 2026-12-01
 
@@ -1539,7 +1549,8 @@ milestones** below (P1–P10) are the pre-1.0 history folded into this release.
 - Initial design: re-scoped from a consumer *platform* to a headless *engine* (the engine/platform
   boundary). Decisions D-1…D-15 (see [`docs/decisions.md`](docs/decisions.md)).
 
-[Unreleased]: https://github.com/cupskeee/uro/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/cupskeee/uro/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/cupskeee/uro/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/cupskeee/uro/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/cupskeee/uro/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/cupskeee/uro/compare/v0.23.0...v0.24.0
