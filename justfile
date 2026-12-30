@@ -16,6 +16,7 @@ test:
     uv run mypy
     uv run lint-imports
     uv run pytest
+    uv run pytest examples/games
 
 # Auto-fix formatting and lint.
 fmt:

@@ -17,7 +17,7 @@ rules:
       thread: "t:saltborn-ritual"
 
   # A failed check gets talked about at the Brinehouse: a rumor (testimony, never canon) the next
-  # scene there can bring up. Exercises a reaction during live play (docs/live-run.md section 9).
+  # scene there can bring up. Exercises a reaction during live play.
   - id: failures-get-talked-about
     trigger:
       event: CheckResolved

@@ -1,0 +1,67 @@
+{
+  "world_id": "01MB3TBNQ86GXJDGF5YS30BWBJ",
+  "branch_id": "01MB3TBNQMJSW3P3MDYDM2C2SY",
+  "campaign_id": "01MB3TBNR0H9NBVK6TPYCSRXKX",
+  "ruleset_id": "uro-basic",
+  "server": {
+    "host": "127.0.0.1",
+    "port": 56033
+  },
+  "run_tag": "clean",
+  "crew": [
+    {
+      "role": "cracksman",
+      "token": "crew-cracksman",
+      "participant_id": "player-1",
+      "actor_id": "a:vesna",
+      "name": "Vesna"
+    },
+    {
+      "role": "face",
+      "token": "crew-face",
+      "participant_id": "player-2",
+      "actor_id": "a:doran",
+      "name": "Doran"
+    },
+    {
+      "role": "ghost",
+      "token": "crew-ghost",
+      "participant_id": "player-3",
+      "actor_id": "a:sable",
+      "name": "Sable"
+    },
+    {
+      "role": "muscle",
+      "token": "crew-muscle",
+      "participant_id": "player-4",
+      "actor_id": "a:brakk",
+      "name": "Brakk"
+    }
+  ],
+  "places": [
+    "p:outer-gate",
+    "p:gallery",
+    "p:security-hub",
+    "p:antechamber",
+    "p:seventh-vault"
+  ],
+  "threads": {
+    "t:alarm": {
+      "states": {
+        "dormant": "calm",
+        "offered": "suspicious",
+        "active": "alerted",
+        "dead": "lockdown"
+      }
+    },
+    "t:score": {
+      "states": {
+        "dormant": "pending",
+        "active": "prize-taken",
+        "resolved": "escaped",
+        "dead": "betrayed"
+      }
+    }
+  },
+  "prize": "i:prize"
+}

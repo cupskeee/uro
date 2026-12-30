@@ -119,7 +119,7 @@ def test_settings_are_validated() -> None:
 
 
 def test_the_line_names_the_plot_and_leaves_the_action_first() -> None:
-    # the default template is the A/B's wording, byte for byte (scripts/pacing_ab.py LINE)
+    # the default template is the A/B's wording, byte for byte
     assert pacing_line("The salt wagons have stopped coming.") == (
         "A PLOT TO KEEP ALIVE: The salt wagons have stopped coming. If it can fit the player's "
         "action, let this scene touch it: a reminder, a person, a clue or a consequence tied to "

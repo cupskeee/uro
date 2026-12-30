@@ -14,7 +14,7 @@
 
 **Uro is a world-state engine for AI games.** Think an event-sourced save-game with Git-style branching for your world's canon — and an LLM game master writing scenes on top of it. Every change is a typed event, so an NPC can lie, a rumor can spread, or a character can simply be *wrong* — **without corrupting what's actually true**, because the narrator physically cannot mint mechanical facts (damage, death, terrain) it only described. Fork the timeline and both realities persist from one log: *a city razed on one branch stays a crater there while it still stands on another.*
 
-> **Honest status:** a single-developer **proof of concept** (Python 3.12 · Postgres + pgvector · MIT · [`v0.2.0` on PyPI](https://pypi.org/project/uro-cli/)). The deterministic core is real and CI-proven — **over 1,100 tests, no LLM calls needed to verify them.** The LLM-driven parts have been checked in live runs, not in CI.
+> **Honest status:** a single-developer **proof of concept** (Python 3.12 · Postgres + pgvector · MIT). The deterministic core is real and CI-proven — **over 1,100 tests, no LLM calls needed to verify them.** The LLM-driven parts have been checked in live runs, not in CI.
 
 ## Two ways to use it
 
@@ -105,7 +105,7 @@ The feat propagates along who-knows-whom edges — an eyewitness recounts it fir
 - **The outcome path is a deliberate trust boundary.** A reported death of a **player character or a named, higher-tier actor downgrades to an unconfirmed rumor** rather than real canon death — so a self-reported battle can't assassinate your story's king by accident. Only rank-and-file combatants actually die.
 - **You get a receipt back.** `distill_outcome_with_receipt` (and the outcome HTTP endpoint) report a per-reference disposition — `applied` / `downgraded` / `dropped` — so you know exactly what became canon versus rumor. Roster, state, chronicle, branches, export/import and usage are all on the authed REST surface too.
 
-A full worked example is [`examples/games/ironwake`](examples/games/ironwake) (a tactics-style game integrated this way, with its own gap report); the integration contract is [`examples/games/URO_INTEGRATION.md`](examples/games/URO_INTEGRATION.md).
+A full worked example is [`examples/games/ironwake`](examples/games/ironwake) (a tactics-style game integrated this way).
 
 ## What you get
 
@@ -127,7 +127,7 @@ Uro is honest about being a PoC. Concretely, before you build on it:
 ## Learn more
 
 - **[docs/](docs/README.md)** — the guides: building a client, the API, rules, worlds, and working on Uro itself.
-- **[examples/](examples/)** — [`hello_uro`](examples/hello_uro/hello_uro.py) (the reference embedding) + four games built *on* the engine as forcing functions.
+- **[examples/](examples/)** — [`hello_uro`](examples/hello_uro/hello_uro.py) (the reference embedding) and two small games built on the engine.
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — set up the workspace, run the test gate, and the project invariants. (For contributors, the dev path is `git clone` + `uv sync --all-packages` + `just test`.)
 
 ## License
