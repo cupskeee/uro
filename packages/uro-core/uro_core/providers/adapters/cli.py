@@ -148,7 +148,8 @@ class _CliProvider:
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         raise ProviderError(
-            f"{self.NAME} serves only chat; bind the 'embedder' role to an embedding provider"
+            f"{self.NAME} serves only chat; bind the 'embedder' role to an embedding provider",
+            unsupported=True,
         )
 
     async def _ready(self) -> None:

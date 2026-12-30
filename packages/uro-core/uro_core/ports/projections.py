@@ -140,8 +140,8 @@ class ProjectionQueries(Protocol):
         ...
 
     async def has_seat(self, campaign_id: str, participant_id: str) -> bool:
-        """Whether a participant has a character in this campaign, or had one before it ended
-        (D-141): who may read its story."""
+        """Whether a participant has a character in this campaign, or had one before it was
+        released, whoever plays it now (D-141): who may read its story."""
         ...
 
     async def pc_seats(self, campaign_id: str) -> list[str]:

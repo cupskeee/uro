@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from decimal import Decimal
 from typing import Any
 
 from uro_core.domain.events import DomainEvent
@@ -16,13 +17,14 @@ HASH_VERSION = 2
 
 def _plain(value: Any) -> Any:
     """A JSON value as the database gives it back: JSONB keeps numbers by value, so a whole float
-    too large to have kept its point (1e20) returns as an integer. Whole floats hash as integers."""
+    too large to have kept its point (1e20) returns as an integer. Whole floats hash as integers:
+    the one their JSON spells (1e23), not its binary neighbour, which `int` gives."""
     if isinstance(value, dict):
         return {k: _plain(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_plain(v) for v in value]
     if isinstance(value, float) and value.is_integer():
-        return int(value)
+        return int(Decimal(repr(value)))
     return value
 
 

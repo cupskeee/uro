@@ -12,6 +12,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from uro_core.adapters.postgres.store import PostgresEventStore
 from uro_core.domain.ids import new_id
+from uro_core.errors import UnboundParticipantError
 from uro_core.pipeline.engine import Engine
 from uro_core.pipeline.plan import BeatPlan, PlanMechanic
 from uro_core.providers.adapters.stub import StubProvider
@@ -20,7 +21,7 @@ from uro_core.rulesets.base import CharSpec
 from uro_core.rulesets.rng import Rng
 from uro_core.rulesets.uro_pbta import UroPbtA
 from uro_core.timeline.models import Campaign
-from uro_server.app import MAX_TEXT_CHARS, create_app, engine_deps
+from uro_server.app import MAX_TEXT_CHARS, _receive_frame, create_app, engine_deps
 
 TOKENS = {"op": "gm", "ada": "ada", "bob": "bob"}  # ada and bob are plain `--token` players
 
@@ -79,6 +80,67 @@ async def test_who_played_a_story_still_reads_it_once_it_has_ended(table: _Table
     await table.store.end_campaign(c.campaign_id, f"end-{new_id()}")
     path = f"/campaigns/{c.campaign_id}/chronicle"
     assert (await table.ask("GET", path, "ada")).status_code == 200
+
+
+async def _over(table: _Table, c: Campaign) -> None:
+    await table.store.end_campaign(c.campaign_id, f"end-{new_id()}")
+
+
+async def test_a_released_player_never_plays_who_came_after(table: _Table) -> None:
+    c = await table.campaign("ada", "Ada")
+    minted = await table.ask(
+        "POST", f"/campaigns/{c.campaign_id}/tokens", "op", json={"participant": "ada"}
+    )
+    await _over(table, c)
+    join = {"participant": "bob", "new_pc_name": "Bob"}
+    r = await table.ask("POST", f"/campaigns/{c.campaign_id}/join", "bob", json=join)
+    assert r.status_code == 200, r.text
+    for token in ("ada", minted.json()["token"]):
+        path = f"/campaigns/{c.campaign_id}/dry-run"
+        r = await table.ask("POST", path, token, json={"intent": "I walk."})
+        assert r.status_code == 403 and "join it to play" in r.json()["detail"]
+    with pytest.raises(UnboundParticipantError):
+        await table.engine.run_beat(c, "ada", "I walk.")
+    assert await table.store.recent_beats(c.branch_id, 5) == []
+    await table.engine.run_beat(c, "gm", "He walks.")  # an operator never seated still may
+
+
+async def test_a_character_taken_up_by_another_leaves_its_story_readable(table: _Table) -> None:
+    c = await table.campaign("ada", "Ada")
+    (hers,) = await table.store.campaign_pcs(c.campaign_id)
+    await _over(table, c)
+    adopt = {"participant": "bob", "adopt_actor_id": hers}
+    r = await table.ask("POST", f"/campaigns/{c.campaign_id}/join", "bob", json=adopt)
+    assert r.status_code == 200, r.text
+    path = f"/campaigns/{c.campaign_id}/chronicle"
+    assert (await table.ask("GET", path, "ada")).status_code == 200
+    assert (await table.ask("GET", path, "bob")).status_code == 200
+    assert not await table.store.has_seat(c.campaign_id, "zed")
+    with pytest.raises(UnboundParticipantError):  # to read, not to play
+        await table.engine.run_beat(c, "ada", "I walk.")
+
+
+@pytest.mark.parametrize(
+    ("raw", "why"),
+    [
+        ('{"type":"table_talk","text":"\\ud800"}', "surrogate"),
+        ('{"type":"nope","id":"\\ud800"}', "surrogate"),
+        ('{"type":"intent","text":"hi","action":{"kind":["\\u0000"]}}', "NUL"),
+        ('{"\\ud800":1}', "surrogate"),
+        ("[" * 200_000, "isn't JSON"),
+        ('{"type":"table_talk","text":"\\ud83d\\ude00 \\\\u0000"}', None),
+    ],
+)
+async def test_a_frame_nobody_could_be_sent_is_refused(raw: str, why: str | None) -> None:
+    class _Socket:
+        async def receive(self) -> dict[str, Any]:
+            return {"type": "websocket.receive", "text": raw}
+
+    frame, problem = await _receive_frame(_Socket())  # type: ignore[arg-type]
+    if why is None:
+        assert problem is None and frame["text"] == "\U0001f600 \\u0000"
+    else:
+        assert frame == {} and problem is not None and why in problem
 
 
 async def test_a_minted_token_opens_only_its_own_campaign(table: _Table) -> None:
@@ -163,10 +225,15 @@ async def test_an_outcome_that_comes_to_nothing_commits_nothing(table: _Table) -
 async def test_a_body_with_a_key_nothing_reads_is_refused(table: _Table) -> None:
     w = await table.store.create_world(f"strict {new_id()}")
     body = {"participant": "gm", "new_pc_name": "G", "own_brnch": True}
-    r = await table.ask("POST", f"/worlds/{w.world_id}/campaigns", "op", json=body)
-    assert r.status_code == 400
-    message = r.json()["error"]["message"]
-    assert "'own_brnch'" in message and "did you mean 'own_branch'" in message
+    for kind in ("application/json", "Application/JSON; charset=utf-8", "application/x+json"):
+        r = await table.http.post(
+            f"/worlds/{w.world_id}/campaigns",
+            headers={"authorization": "Bearer op", "content-type": kind},
+            content=json.dumps(body),
+        )
+        assert r.status_code == 400, kind
+        message = r.json()["error"]["message"]
+        assert "'own_brnch'" in message and "did you mean 'own_branch'" in message
     assert await table.store.list_campaigns(w.world_id) == []
 
 
@@ -187,6 +254,26 @@ async def test_every_refusal_has_one_shape(table: _Table) -> None:
         assert not error["message"].startswith(('"', "'"))  # a KeyError's repr
         assert all(set(p) == {"loc", "message"} for p in error["problems"])
     assert (await table.ask("GET", "/nowhere", "op")).json()["error"]["status"] == 404
+    r = await table.http.post("/worlds/validate", headers={"content-length": str(10**9)})
+    assert r.status_code == 413 and r.json()["error"]["message"] == r.json()["detail"]
+
+
+async def test_a_write_that_loses_to_a_removal_is_a_404(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = await table.campaign("ada", "Ada")
+
+    async def gone(*_: Any, **__: Any) -> Any:  # what the store says once the branch is removed
+        raise KeyError(f"unknown branch {c.branch_id!r}")
+
+    monkeypatch.setattr(table.store, "create_marker", gone)
+    monkeypatch.setattr(table.store, "time_skip", gone)
+    for path, body in (
+        (f"/worlds/{c.world_id}/markers", {"name": "m"}),
+        (f"/campaigns/{c.campaign_id}/time-skip", {"days": 1}),
+    ):
+        r = await table.ask("POST", path, "op", json=body)
+        assert r.status_code == 404 and "unknown branch" in r.json()["error"]["message"], path
 
 
 async def test_a_text_too_long_is_refused_before_it_is_kept(table: _Table) -> None:

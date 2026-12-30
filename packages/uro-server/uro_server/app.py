@@ -52,7 +52,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse, Response
 from starlette.websockets import WebSocketState
 from uro_core.adapters.crypto import SecretsUnavailable
-from uro_core.errors import ExportError, StaleStateError
+from uro_core.errors import ExportError, StaleStateError, UnboundParticipantError
 from uro_core.export import BundleCommit, WorldBundle
 from uro_core.pipeline.encounter import ChoiceRefused, TurnChoice
 from uro_core.pipeline.engine import NARRATION_DONE, BeatMechanics, BeatResult, Engine
@@ -133,6 +133,13 @@ def _too_long(text: str) -> str | None:
     return f"that is {len(text)} characters long; the most is {MAX_TEXT_CHARS}"
 
 
+def _is_json(content_type: str) -> bool:
+    """Whether FastAPI reads a body of this type as JSON: in any case, `+json` types included."""
+    kind = content_type.partition(";")[0].strip().lower()
+    main, _, sub = kind.partition("/")
+    return main == "application" and (sub == "json" or sub.endswith("+json"))
+
+
 class _StrictRoute(APIRoute):
     """A route that refuses a JSON body with a key nothing reads (D-142, `inputs.unknown_keys`)."""
 
@@ -140,10 +147,10 @@ class _StrictRoute(APIRoute):
         handle = super().get_route_handler()
 
         async def strict(request: Request) -> Response:
-            if request.headers.get("content-type", "").startswith("application/json"):
+            if _is_json(request.headers.get("content-type", "")):
                 try:
                     body = await request.json()
-                except ValueError:  # not JSON: FastAPI's own answer says so
+                except (ValueError, RecursionError):  # not JSON: FastAPI's own answer says so
                     body = None
                 problem = unknown_keys(request.method, self.path_format, body)
                 if problem is not None:
@@ -1029,7 +1036,10 @@ def create_app(
         if request.method == "POST" and _is_pack_upload(request.url.path):
             cl = request.headers.get("content-length")
             if cl is not None and cl.isdigit() and int(cl) > _MAX_PACK_BYTES:
-                return JSONResponse({"detail": "pack archive too large"}, status_code=413)
+                # (a middleware's exception reaches no handler: the same answer, made here)
+                return await _refusal(
+                    request, HTTPException(status_code=413, detail="pack archive too large")
+                )
         return await call_next(request)
 
     @app.get("/healthz", **_out(S.Status))
@@ -2087,6 +2097,8 @@ def create_app(
             marker = await store.create_marker(world_id, name, b.branch_id)
         except ValueError as exc:  # duplicate marker name (UNIQUE per world) = bad input
             raise HTTPException(status_code=400, detail=_why(exc)) from exc
+        except KeyError as exc:  # removed since it was looked up
+            raise HTTPException(status_code=404, detail=_why(exc)) from exc
         return marker.model_dump()
 
     @app.get("/worlds/{world_id}/log", **_out(S.Log))
@@ -2903,8 +2915,11 @@ def create_app(
         downtime = body.get("downtime", True)
         if not isinstance(downtime, bool):
             raise HTTPException(status_code=400, detail="downtime must be true or false")
-        async with await _writing(campaign_id):
-            return await deps.advance_time(campaign_id, days, downtime)
+        try:
+            async with await _writing(campaign_id):
+                return await deps.advance_time(campaign_id, days, downtime)
+        except KeyError as exc:  # removed since it was looked up
+            raise HTTPException(status_code=404, detail=_why(exc)) from exc
 
     @app.post("/campaigns/{campaign_id}/dry-run", **_out(S.DryRun))
     async def dry_run_beat(
@@ -2932,6 +2947,8 @@ def create_app(
         _, participant, admin = _scope(request)  # token → acting participant (non-None)
         try:
             events = await deps.preview_beat(campaign_id, participant or "", intent)
+        except UnboundParticipantError as exc:  # their character was released: nobody to act as
+            raise HTTPException(status_code=403, detail=_NO_CHARACTER) from exc
         except (ValueError, KeyError) as exc:
             # ValueError: a ruleset this build doesn't have. KeyError: an unbound router
             # role (a residual incomplete-registry gap) → clean 400, not a raw 500.
@@ -3250,6 +3267,9 @@ def create_app(
     return app
 
 
+# A player who may still read a story they no longer have a character in tried to play it.
+_NO_CHARACTER = "you have no character in this story now; join it to play"
+
 _CLIENT_FRAMES = ("intent", "choose", "table_talk", "vote")
 
 
@@ -3276,11 +3296,28 @@ async def _receive_frame(ws: WebSocket) -> tuple[dict[str, Any], str | None]:
     raw = message.get("text")
     try:
         frame = json.loads(raw if raw is not None else message.get("bytes") or b"")
-    except ValueError:  # (a UnicodeDecodeError is one)
+    except (ValueError, RecursionError):  # (a UnicodeDecodeError is a ValueError)
         return {}, "a frame is a JSON object; this isn't JSON"
     if not isinstance(frame, dict):
         return {}, "a frame is a JSON object with a `type`"
+    if _unwritable(frame):
+        return {}, "a frame's text can't hold a NUL or half of a surrogate pair"
     return frame, None
+
+
+def _unwritable(value: Any) -> bool:
+    """Whether a JSON value holds text that can't be sent on or stored: a lone surrogate has no
+    UTF-8, and one frame with it ended every socket's forwarding; Postgres keeps no NUL."""
+    left = [value]
+    while left:
+        v = left.pop()
+        if isinstance(v, dict):
+            left += [*v.keys(), *v.values()]
+        elif isinstance(v, list):
+            left += v
+        elif isinstance(v, str) and any(c == "\0" or "\ud800" <= c <= "\udfff" for c in v):
+            return True
+    return False
 
 
 async def _branch_lock(deps: ServerDeps, hub: SessionHub, campaign_id: str) -> asyncio.Lock:
@@ -3628,6 +3665,8 @@ async def _play_beat(
                     "your character changed while this turn was told; nothing was saved, send it "
                     "again"
                     if isinstance(failure, StaleStateError)
+                    else _NO_CHARACTER
+                    if isinstance(failure, UnboundParticipantError)
                     else "beat failed; nothing was saved"
                 ),
                 **echo,

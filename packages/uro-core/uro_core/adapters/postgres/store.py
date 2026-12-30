@@ -1182,11 +1182,37 @@ class PostgresEventStore:
 
     async def has_seat(self, campaign_id: str, participant_id: str) -> bool:
         async with self.pool.acquire() as conn:
+            if await conn.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM proj_pcs p JOIN campaigns c "
+                "ON c.campaign_id = p.campaign_id AND c.branch_id = p.branch_id "
+                "WHERE p.campaign_id = $1 AND p.participant_id = $2)",
+                campaign_id,
+                participant_id,
+            ):
+                return True
+            # A released character someone else took up is bound to them now, and the projection
+            # keeps one participant a character: the log still says who played it before.
             return bool(
                 await conn.fetchval(
-                    "SELECT EXISTS (SELECT 1 FROM proj_pcs p JOIN campaigns c "
-                    "ON c.campaign_id = p.campaign_id AND c.branch_id = p.branch_id "
-                    "WHERE p.campaign_id = $1 AND p.participant_id = $2)",
+                    """
+                    WITH RECURSIVE chain AS (
+                        SELECT c.commit_id, c.parent_id
+                        FROM campaigns k JOIN branches b ON b.branch_id = k.branch_id
+                        JOIN commits c ON c.commit_id = b.head_commit
+                        WHERE k.campaign_id = $1
+                        UNION ALL
+                        SELECT c.commit_id, c.parent_id
+                        FROM chain JOIN LATERAL (
+                            SELECT * FROM commits WHERE commit_id = chain.parent_id OFFSET 0
+                        ) c ON true
+                    )
+                    SELECT EXISTS (
+                        SELECT 1 FROM chain JOIN events e ON e.commit_id = chain.commit_id
+                        WHERE e.event_type = 'PCBound'
+                          AND e.payload->>'campaign_id' = $1
+                          AND e.payload->>'participant_id' = $2
+                    )
+                    """,
                     campaign_id,
                     participant_id,
                 )

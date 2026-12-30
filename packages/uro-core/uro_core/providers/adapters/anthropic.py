@@ -349,5 +349,6 @@ class AnthropicProvider:
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         raise ProviderError(
-            "anthropic has no embeddings endpoint; bind the 'embedder' role to another provider"
+            "anthropic has no embeddings endpoint; bind the 'embedder' role to another provider",
+            unsupported=True,
         )

@@ -194,7 +194,12 @@ class OpenAICompatProvider:
                 resp.raise_for_status()
                 data = resp.json()
         except httpx.HTTPError as exc:
-            raise self._failed("embedding request", exc) from exc
+            failed = self._failed("embedding request", exc)
+            # a compatible server without the endpoint, or without this model
+            failed.unsupported = isinstance(
+                exc, httpx.HTTPStatusError
+            ) and exc.response.status_code in (404, 405, 501)
+            raise failed from exc
         _report_openai_usage(data.get("usage"))
         rows = data.get("data") or []
         return [row["embedding"] for row in rows]

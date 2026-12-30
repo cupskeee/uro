@@ -70,7 +70,8 @@ class RecallBundle(BaseModel):
     days_since_last_scene: int = 0
     # Who the player's character is, and how they stand (D-144). Set by the engine.
     character: CharacterCard | None = None
-    # Where the last turn that recorded it left the scene (D-145); None: nobody has said.
+    # Where the last turn that recorded it left this character's scene (D-145); None: nobody has
+    # said, or it is over (days went by, a fight broke out).
     scene: SceneTold | None = None
     # The story before `recent_beats`, a sentence a turn, oldest first (D-146).
     story: list[str] = Field(default_factory=list)
@@ -115,6 +116,22 @@ def _mentions(haystack: str, term: str) -> bool:
     return re.search(rf"\b{re.escape(term)}\b", haystack) is not None
 
 
+def scene_of(recent: list[BeatResolvedPayload], pc_actor_id: str) -> SceneTold | None:
+    """The latest recorded scene `pc_actor_id` is in (D-145). A scene leaves out who acted, so
+    another player's counts only when it lists this character, and then they are there too. None
+    for a character none of these turns had in it: someone new on a What if, or away from it."""
+    for beat in reversed(recent):
+        if beat.scene is None:
+            continue
+        if beat.pc_actor_id == pc_actor_id:
+            return beat.scene
+        if pc_actor_id and pc_actor_id in beat.scene.present:
+            others = [i for i in beat.scene.present if i != pc_actor_id]
+            with_them = [*others, beat.pc_actor_id] if beat.pc_actor_id else others
+            return beat.scene.model_copy(update={"present": with_them})
+    return None
+
+
 async def assemble_recall(
     store: EngineStore,
     branch_id: str,
@@ -123,6 +140,7 @@ async def assemble_recall(
     *,
     participant_id: str = "",
     world_ref: str = "",
+    pc_actor_id: str = "",
 ) -> RecallBundle:
     recent = await store.recent_beats(branch_id, recency)
     # Scan the intent plus the recent window's intent AND narration, so an actor active
@@ -132,8 +150,9 @@ async def assemble_recall(
     ).lower()
 
     actors_all = await store.list_actors(branch_id)
-    # who the last turn left there is on stage even if nobody's words name them since (D-145)
-    there = {i for b in recent[-1:] if b.scene is not None for i in b.scene.present}
+    # who the scene has there is on stage even if nobody's words name them since (D-145)
+    scene = scene_of(recent, pc_actor_id)
+    there = set(scene.present) if scene is not None else set()
     on_stage = [
         a
         for a in actors_all
@@ -222,7 +241,7 @@ async def assemble_recall(
 
     return RecallBundle(
         recent_beats=recent,
-        scene=next((b.scene for b in reversed(recent) if b.scene is not None), None),
+        scene=scene,
         actors=on_stage,
         claims=claims,
         beliefs=beliefs,
@@ -288,12 +307,21 @@ def _character_lines(card: CharacterCard) -> str:
     )
 
 
+def _bare(name: str) -> str:
+    return re.sub(r"^(the|a|an)\s+", "", " ".join(name.lower().split()))
+
+
 def scene_split(
     scene: SceneTold, people: list[ActorView]
 ) -> tuple[list[ActorView], list[ActorView]]:
-    """`people` as (there with the character, only spoken of), by the recorded scene (D-145)."""
+    """`people` as (there with the character, only spoken of), by the recorded scene (D-145).
+    Someone known only by words the scene has for a person there ("the guard") may be them or may
+    not: in neither list."""
     here = [a for a in people if a.actor_id in scene.present]
-    return here, [a for a in people if a.actor_id not in scene.present]
+    unnamed = {_bare(o) for o in scene.others}
+    return here, [
+        a for a in people if a.actor_id not in scene.present and _bare(a.name) not in unnamed
+    ]
 
 
 def _scene_lines(scene: SceneTold, people: list[ActorView]) -> str:

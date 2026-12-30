@@ -394,6 +394,15 @@ class _Told(BaseModel):
     scene: SceneTold | None = None
 
 
+def _fighters(ctx: _Context, events: list[DomainEvent]) -> frozenset[str]:
+    """Who has been in the fight a beat is part of: one already open, or one these events began."""
+    ids = {c.actor_id for c in fighters_of(*ctx.fight)} if ctx.fight is not None else set()
+    for e in events:
+        if e.event_type == "EncounterStarted":
+            ids |= set(e.payload.get("participants", []))
+    return frozenset(ids)
+
+
 def _sheets_relied_on(ctx: _Context, events: list[DomainEvent]) -> dict[str, dict[str, Any] | None]:
     """The sheets a beat read and now writes over, or takes into a fight that will (D-139)."""
     kept = {str(e.payload["actor_id"]) for e in events if e.event_type == "SheetUpdated"}
@@ -566,7 +575,12 @@ class Engine:
         return self._style_cache[branch_id]
 
     async def _recall(
-        self, branch_id: str, intent_text: str, participant_id: str = "", world_ref: str = ""
+        self,
+        branch_id: str,
+        intent_text: str,
+        participant_id: str = "",
+        world_ref: str = "",
+        pc_actor_id: str = "",
     ) -> RecallBundle:
         """Structured recall + semantic recall of older beats (docs/04) + the acting player's
         out-of-world notes (B8).
@@ -585,28 +599,31 @@ class Engine:
             self._recency,
             participant_id=participant_id,
             world_ref=world_ref,
+            pc_actor_id=pc_actor_id,
         )
         try:  # days the clock moved outside play since the last scene (D-84), for the narrator
             recall.days_since_last_scene = await self._store.days_since_last_beat(branch_id)
         except Exception as exc:  # best-effort, like semantic recall
             logger.warning("couldn't read the days since the last scene: %s", exc)
+        if recall.days_since_last_scene > 0:
+            recall.scene = None  # that scene is over (`time_passed_line`): nobody is still in it
         try:  # the story before the window, a sentence a turn (D-146)
-            recall.story = await self._story_so_far(branch_id)
+            recall.story = await self._story_so_far(branch_id, pc_actor_id)
         except Exception as exc:
             logger.warning("couldn't read the story so far: %s", exc)
         return recall
 
-    async def _story_so_far(self, branch_id: str) -> list[str]:
+    async def _story_so_far(self, branch_id: str, pc_actor_id: str) -> list[str]:
         beats = await self._store.synopses(
             branch_id, skip=self._recency, first=STORY_OPENING, last=STORY_LATEST
         )
-        players = {b.pc_actor_id for b in beats if b.pc_actor_id}
-        if len(players) < 2:
+        if not {b.pc_actor_id for b in beats if b.pc_actor_id} - {pc_actor_id}:
             return [b.synopsis for b in beats]
-        # at a table, "you" is whoever's turn it was
+        # "You" is whoever's turn it was: another player at the table, or who played this story
+        # before a What if gave it to someone new.
         names = {a.actor_id: a.name for a in await self._store.list_actors(branch_id)}
         return [
-            f"({names[b.pc_actor_id]}'s turn) {b.synopsis}"
+            f'({names[b.pc_actor_id]}\'s turn: "you" is {names[b.pc_actor_id]}) {b.synopsis}'
             if b.pc_actor_id in names
             else b.synopsis
             for b in beats
@@ -656,7 +673,7 @@ class Engine:
         except Exception as exc:  # best-effort; structured recall stands
             logger.warning("semantic recall failed, using structured recall only: %s", exc)
             # (a model with no embeddings at all is a setting, not a turn gone wrong)
-            recall.search_failed = isinstance(exc, ProviderError) and exc.transient
+            recall.search_failed = isinstance(exc, ProviderError) and not exc.unsupported
             return
         # Drop recency-window overlaps and byte-identical dupes; semantic recall is for OLD beats.
         seen: set[str] = set()
@@ -787,6 +804,7 @@ class Engine:
             combatants = fighters_of(started, turns)
             events, traces = await self._fight_events(campaign, ctx, step, combatants)
             ctx.paced_thread = None
+            ctx.recall.scene = None  # from before the fight: it knows nothing of who is in it
             ctx.mechanics_traces = traces
             if ctx.recall.character is not None:  # how they stand in the fight, not before it
                 state, _, _ = replay_fight(self._ruleset, started, turns)
@@ -818,6 +836,7 @@ class Engine:
             if resolved is not None:  # a valid fight formed; otherwise fall through to free-roam
                 events, traces = resolved
                 ctx.paced_thread = None  # a fight beat names no quiet plot (D-95)
+                ctx.recall.scene = None  # the one attacked may not have been in it
                 # Surface the fight's deterministic rounds in BeatResult.check_traces too: the
                 # encounter path resolves outside the free-roam gate, so without this a combat beat
                 # reports 0 checks despite rich mechanics (B9). Extend, don't overwrite — a mixed
@@ -873,10 +892,10 @@ class Engine:
         reads_intent = not self._bare and await self._clock_from_intent(campaign.branch_id)
         cue_days, cue_evidence = day_cue(intent_text) if reads_intent else (0, "")
         world_day = await self._store.current_world_time(campaign.branch_id) if cue_days else 0
-        recall = await self._recall(
-            campaign.branch_id, intent_text, participant_id, campaign.world_id
-        )
         pc_actor_id = await self._acting_pc(campaign, participant_id)
+        recall = await self._recall(
+            campaign.branch_id, intent_text, participant_id, campaign.world_id, pc_actor_id
+        )
         recall.character = await self._character_card(campaign.branch_id, pc_actor_id)
         search = asyncio.create_task(self._add_memories(campaign.branch_id, intent_text, recall))
         try:
@@ -1155,7 +1174,13 @@ class Engine:
         # Unbound participant. Decide by how many PCs the campaign has:
         pcs = await self._store.campaign_pcs(campaign.campaign_id)
         if len(pcs) == 1:
-            return pcs[0]  # SOLO fallback — the one PC is safe to act as
+            # SOLO fallback — the one PC is safe to act as, unless this participant had a
+            # character here that was released: then the one PC is someone else's (D-141)
+            if await self._store.has_seat(campaign.campaign_id, participant_id):
+                raise UnboundParticipantError(
+                    f"participant {participant_id!r} no longer has a character in this campaign"
+                )
+            return pcs[0]
         if len(pcs) >= 2:  # PARTY — refuse rather than silently drive another player's PC
             raise UnboundParticipantError(
                 f"participant {participant_id!r} has no PC in this party campaign — "
@@ -1824,6 +1849,9 @@ class Engine:
                     await self._known_to_extractor(campaign.branch_id, intent_text, narration, ctx),
                     narration,
                     pc_actor_id=ctx.pc_actor_id,
+                    lost=ctx.degraded,
+                    fight=encounter_events,
+                    fighters=_fighters(ctx, encounter_events),
                 )
                 ctx.suggestions = told.suggestions or ctx.suggestions
                 synopsis, scene = told.synopsis, told.scene
@@ -2350,7 +2378,11 @@ class Engine:
         read fails."""
         try:
             return await assemble_recall(
-                self._store, branch_id, f"{intent_text}\n{narration}", self._recency
+                self._store,
+                branch_id,
+                f"{intent_text}\n{narration}",
+                self._recency,
+                pc_actor_id=ctx.pc_actor_id,
             )
         except Exception as exc:
             logger.warning("couldn't widen the extractor's known state: %s", exc)
@@ -2364,6 +2396,8 @@ class Engine:
         *,
         pc_actor_id: str = "",
         lost: list[str] | None = None,
+        fight: list[DomainEvent] | None = None,
+        fighters: frozenset[str] = frozenset(),
     ) -> _Told:
         """Extract state from prose through the gauntlet. Up to 2 re-asks on unparseable
         output (docs/13, mirroring the planner); exhausting them → narration-only beat (state
@@ -2371,7 +2405,8 @@ class Engine:
         Also returns the live threads the beat brought into play (D-95) and the bound ruleset's
         cues the narration showed (D-122), both for its BeatResolved, and what the player might
         do next given what was just told (D-128). Names itself in `lost` when nothing could be
-        extracted (D-143)."""
+        extracted (D-143). A beat that ends a fight gives the `fight`'s events and who was in it:
+        it keeps those and none found here, so its scene may only name who they made."""
         _, env = await self._prompt_style(branch_id)
         # the bound ruleset's own threat scale (D-116); without a ruleset, the one this engine
         # was given (a campaign played without mechanics), else none
@@ -2418,7 +2453,15 @@ class Engine:
                     cues=noticed_cues(extraction, declared),
                     suggestions=offered_suggestions(extraction),
                     synopsis=synopsis_of(extraction),
-                    scene=await scene_told(self._store, branch_id, extraction, events, pc_actor_id),
+                    scene=await scene_told(
+                        self._store,
+                        branch_id,
+                        extraction,
+                        events if fight is None else fight,
+                        pc_actor_id,
+                        recall=recall,
+                        fighters=fighters,
+                    ),
                 )
             messages = [
                 *messages,

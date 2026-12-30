@@ -21,7 +21,8 @@ running operator client sends should change.
   misnamed one is refused at import (D-137). If you imported packs you didn't write, upgrade.
 - **A campaign is for who plays in it (D-141).** Every campaign read, the dry-run, notes and the
   play socket need a character there, a token minted for it, or an operator. Reporting an outcome is
-  operator-only. The socket refuses pages from other origins.
+  operator-only. The socket refuses pages from other origins. A player whose character was released
+  can read the story, and no longer plays whoever joined after them.
 - **A dry-run no longer shows the roll to come (D-140).**
 - `uro serve` takes its tokens from `URO_TOKENS` and `URO_ADMIN_TOKENS` too, out of sight of `ps`.
 
@@ -33,7 +34,9 @@ running operator client sends should change.
 - **Long stories are fast again.** Reading a branch back scanned every commit at each step: a turn at
   1,500 commits spent about 550 ms in the database, now about 85.
 - A malformed or unknown frame on the play socket gets an `error` frame instead of a dropped
-  connection or silence, and an empty intent is `intent_rejected` with a `reason`.
+  connection or silence, and an empty intent is `intent_rejected` with a `reason`. One frame with
+  half a surrogate pair no longer silences every socket on the campaign.
+- A time-skip or a marker that loses to a removal is a 404, not a 500.
 - Texts a player sends are at most 8,000 characters.
 - `/openapi.json` says the server's real version.
 

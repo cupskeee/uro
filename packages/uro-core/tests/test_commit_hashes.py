@@ -44,6 +44,15 @@ async def test_a_world_verifies_from_its_stored_events(store: PostgresEventStore
     assert (await store.verify_world(copy.world_id)).verified == 3
 
 
+async def test_numbers_past_what_a_float_counts_exactly_verify(store: PostgresEventStore) -> None:
+    world = await store.create_world("large")
+    for n in (1e22, 1e23, 1.5e300, 1.7976931348623157e308, 123456789012345678.0, -0.0, 5e-324):
+        await store.append_beat(
+            world.main_branch_id, [sheet_updated(actor_id="a", sheet={"n": n}, ruleset_id="r")]
+        )
+    assert (await store.verify_world(world.world_id)).altered == []
+
+
 async def _head(store: PostgresEventStore, world) -> str:  # type: ignore[no-untyped-def]
     branch = await store.get_branch(world.main_branch_id)
     assert branch is not None and branch.head_commit is not None

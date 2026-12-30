@@ -206,26 +206,39 @@ async def scene_told(
     extraction: Extraction,
     events: list[DomainEvent],
     pc_actor_id: str,
+    *,
+    recall: RecallBundle,
+    fighters: frozenset[str] = frozenset(),
 ) -> SceneTold | None:
     """The scene the narration ends in (D-145): the names the extractor gave, as the people and
-    places the world knows, those this beat made included. Someone with no name stays as the few
-    words the story has for them. Creates nothing."""
+    places the world knows, those this beat (`events`, what it commits) made included. Someone
+    with no name stays as the few words the story has for them. Creates nothing.
+
+    Every player reads this, so part of a name is only matched to someone or somewhere the story
+    just named (`recall`) or made, never to an authored secret that shares a word, and the place
+    is kept as told. A foe a fight made is who was fought and nobody else (D-51): only a beat of
+    that fight (`fighters`) finds them by their words."""
     scene = extraction.scene
     if scene is None:
         return None
+    rows = (await store.query_across([branch_id], ["actors"]))[branch_id]["actors"]
+    past_foes = {r["actor_id"] for r in rows if r.get("provenance") == FOE_PROVENANCE} - fighters
     people: dict[str, list[str]] = {}
     for a in await store.list_actors(branch_id):
-        if a.status != "dead":
+        if a.status != "dead" and a.actor_id not in past_foes:
             people[a.actor_id] = [a.name, *a.aliases]
     places = {p.place_id: p.name for p in await store.list_places(branch_id)}
+    told = {a.actor_id for a in recall.actors} | {p.place_id for p in recall.places}
     for e in events:
         if e.event_type == "ActorCreated":
             people[e.payload["actor_id"]] = [e.payload["name"]]
+            told.add(e.payload["actor_id"])
         elif e.event_type == "EntityAliasAdded" and e.payload["entity_id"] in people:
             people[e.payload["entity_id"]].append(e.payload["alias"])
         elif e.event_type == "PlaceCreated":
             places[e.payload["place_id"]] = e.payload["name"]
-    parts = {i: [_name_parts(n) for n in names] for i, names in people.items()}
+            told.add(e.payload["place_id"])
+    parts = {i: [_name_parts(n) for n in names] for i, names in people.items() if i in told}
     present: list[str] = []
     others: list[str] = []
     for raw in scene.present:
@@ -245,11 +258,12 @@ async def scene_told(
     if _is_placeholder(where):
         where = ""
     at = next((i for i, n in places.items() if canonical_name(n) == canonical_name(where)), None)
-    if where and at is None:
-        at = _partial_match(_name_parts(where), {i: [_name_parts(n)] for i, n in places.items()})
+    if where and at is None and not _is_common_noun(where):
+        near = {i: [_name_parts(n)] for i, n in places.items() if i in told}
+        at = _partial_match(_name_parts(where), near)
     return SceneTold(
         place_id=at or "",
-        place=places[at] if at else where,
+        place=where,
         present=list(dict.fromkeys(present)),
         others=list(dict.fromkeys(others))[:_MAX_OTHERS],
     )

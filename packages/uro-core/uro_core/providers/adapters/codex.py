@@ -141,7 +141,8 @@ class CodexResponsesProvider:
     async def embed(self, texts: list[str]) -> list[list[float]]:
         raise ProviderError(
             "the codex (ChatGPT-subscription) provider has no embedding endpoint; bind the "
-            "embedder role to an API-key provider (openai/local)"
+            "embedder role to an API-key provider (openai/local)",
+            unsupported=True,
         )
 
     async def _parse_sse(self, resp: httpx.Response) -> AsyncIterator[str]:
