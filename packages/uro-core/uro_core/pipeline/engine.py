@@ -181,6 +181,9 @@ class BeatResult(BaseModel):
     # D-122: the ruleset's cues the beat's narration showed happening to the acting character.
     # A report: the engine changed nothing because of one.
     cues: list[NoticedCue] = Field(default_factory=list)
+    # D-143: what this turn went without because a model call failed: `extraction` (what the story
+    # established was not recorded), `recall` (older memories weren't searched). [] normally.
+    degraded: list[str] = Field(default_factory=list)
 
 
 class EncounterWait(BaseModel):
@@ -347,6 +350,8 @@ class _Context(BaseModel):
     # actor_id → the sheet this beat's dice were rolled on, as the store had it (None: none yet).
     # A sheet is committed whole, so the beat commits only if these still stand (D-139).
     sheets_read: dict[str, dict[str, Any] | None] = Field(default_factory=dict)
+    degraded: list[str] = Field(default_factory=list)  # what a failed model call cost it (D-143)
+    preview: bool = False  # a dry-run: it rolls dice of its own (D-140)
     directives: str = ""
     suggestions: list[str] = Field(default_factory=list)
     # The PC the ACTING participant drives this beat (OQ-7) — resolved once from participant_id and
@@ -586,6 +591,8 @@ class Engine:
             )
         except Exception as exc:  # best-effort; structured recall stands
             logger.warning("semantic recall failed, using structured recall only: %s", exc)
+            # (a model with no embeddings at all is a setting, not a turn gone wrong)
+            recall.search_failed = isinstance(exc, ProviderError) and exc.transient
             return recall
         # Drop recency-window overlaps and byte-identical dupes; semantic recall is for OLD beats.
         seen: set[str] = set()
@@ -784,6 +791,8 @@ class Engine:
         plan: BeatPlan | None = None,
         action: TurnChoice | None = None,
         modifiers: dict[str, Any] | None = None,
+        *,
+        preview: bool = False,
     ) -> _Context:
         """Context assembly [1] + (when a ruleset is bound) plan [2] + mechanics gate [3].
         The plan/gate run before any prose streams, so a re-ask replan is still free (docs/13).
@@ -842,7 +851,7 @@ class Engine:
             if errors:
                 raise PlannerError(f"supplied plan invalid: {'; '.join(errors)}")
         gate = await self._mechanics(
-            campaign, plan, recall, pc_actor_id, check_modifiers(modifiers)
+            campaign, plan, recall, pc_actor_id, check_modifiers(modifiers), preview=preview
         )
         return _Context(
             recall=recall,
@@ -851,6 +860,7 @@ class Engine:
             check_sheets=gate.sheets,
             first_sheets=gate.built,
             sheets_read=gate.read,
+            preview=preview,
             checks=gate.resolved,
             directives=plan.narration_directives,
             suggestions=plan.suggestions,
@@ -1090,8 +1100,9 @@ class Engine:
     ) -> list[DomainEvent]:
         """Dry-run a beat (docs/09 creator loop): run the full pipeline — plan, narrate, extract —
         but DO NOT commit. Returns the would-be events for inspection (the event diff). Nothing
-        enters the append-only log, so the campaign state is untouched. Pass `plan` for B9."""
-        ctx = await self._context(campaign, participant_id, intent_text, plan)
+        enters the append-only log, so the campaign state is untouched. Its dice are its own, never
+        the ones the real beat will roll (D-140). Pass `plan` for B9."""
+        ctx = await self._context(campaign, participant_id, intent_text, plan, preview=True)
         messages, encounter_events = await self._prepare_narration(campaign, ctx, intent_text)
         role = self._narration_role(ctx, encounter_events)
         stream = self._router.stream(
@@ -1176,6 +1187,7 @@ class Engine:
             encounter=ctx.waiting,
             choices=await self._choices(campaign.branch_id, ctx.pc_actor_id),
             cues=_cues(events),
+            degraded=ctx.degraded,
         )
 
     async def _choices(self, branch_id: str, actor_id: str) -> list[Choice]:
@@ -1672,6 +1684,8 @@ class Engine:
                 f"provider produced no narration for a beat by {participant_id}"
             )
         beat_id = new_id()
+        if ctx.recall.search_failed:
+            ctx.degraded.append("recall")
         # What this beat's free-roam checks did to sheets (a push's strain, XP on a miss) — the
         # ruleset's own result, committed like an encounter's final sheets (D-61)
         ruleset_cause = CausedBy(kind="ruleset", beat_id=beat_id)
@@ -1738,6 +1752,7 @@ class Engine:
                     narration=narration,
                     pc_actor_id=ctx.pc_actor_id,
                     suggestions=ctx.suggestions,
+                    degraded=ctx.degraded,
                 ),
             ]
             extracted_n = 0
@@ -1751,6 +1766,7 @@ class Engine:
                     campaign.branch_id,
                     await self._known_to_extractor(campaign.branch_id, intent_text, narration, ctx),
                     narration,
+                    lost=ctx.degraded,
                 )
             )
             # D-128: what to do next is offered by the one who read the narration, when it offered
@@ -1768,6 +1784,7 @@ class Engine:
                     pc_actor_id=ctx.pc_actor_id,
                     # what the game asked to be told of, when a character was there to do it
                     cues=cues if ctx.pc_actor_id else [],
+                    degraded=ctx.degraded,
                 ),
                 *check_events,
                 *extracted,
@@ -1849,7 +1866,7 @@ class Engine:
             combatants.append(combatant)
 
         encounter_id = f"e:{new_id()}"
-        rng = await self._beat_rng(campaign)
+        rng = await self._beat_rng(campaign, preview=ctx.preview)
         if campaign.encounters == "turns" and any(c.is_pc for c in combatants):
             # D-112: the player picks their character's actions, one beat each
             step = open_fight(self._ruleset, combatants, rng, encounter_id=encounter_id)
@@ -2112,6 +2129,8 @@ class Engine:
         recall: RecallBundle,
         pc_actor_id: str,
         modifiers: dict[str, Any] | None = None,
+        *,
+        preview: bool = False,
     ) -> MechanicsResult:
         """Mechanics gate [3]: resolve the plan's free-roam checks via the ruleset. No LLM."""
         assert self._ruleset is not None
@@ -2142,7 +2161,7 @@ class Engine:
             # than silently skip. (world new / campaign new sheet the PC; this is an edge.)
             logger.warning("ruleset-bound beat: PC %r has no sheet; checks skipped", pc_actor_id)
         held = {aid: await self._holdings(campaign.branch_id, aid) for aid in sheets}
-        rng = await self._beat_rng(campaign)
+        rng = await self._beat_rng(campaign, preview=preview)
         gate = resolve_mechanics(
             self._ruleset, plan, sheets, pc_actor_id, rng, holdings=held, modifiers=modifiers
         )
@@ -2172,7 +2191,7 @@ class Engine:
             logger.warning("actor %r: its spec doesn't build (%s); its hint alone", actor_id, exc)
             return build_character(self._ruleset, CharSpec(threat=threat), Rng(0))
 
-    async def _beat_rng(self, campaign: Campaign) -> Rng:
+    async def _beat_rng(self, campaign: Campaign, *, preview: bool = False) -> Rng:
         """A per-beat seeded Rng from the campaign SEED + the commit DEPTH it builds on (G-3).
 
         The RNG STREAM is now a pure function of (seed, depth): the seed is fixed at campaign
@@ -2187,7 +2206,9 @@ class Engine:
         fight even triggers) can itself vary."""
         branch = await self._store.get_branch(campaign.branch_id)
         depth = branch.head_depth if branch else 0
-        digest = hashlib.sha256(f"{campaign.seed}:{depth}".encode()).hexdigest()
+        # a dry-run never shows the dice the real beat will roll (D-140)
+        stream = f"{campaign.seed}:{depth}:preview" if preview else f"{campaign.seed}:{depth}"
+        digest = hashlib.sha256(stream.encode()).hexdigest()
         return Rng(int(digest[:12], 16))
 
     async def _remember(
@@ -2244,14 +2265,20 @@ class Engine:
             return ctx.recall
 
     async def _extract(
-        self, branch_id: str, recall: RecallBundle, narration: str
+        self,
+        branch_id: str,
+        recall: RecallBundle,
+        narration: str,
+        *,
+        lost: list[str] | None = None,
     ) -> tuple[list[DomainEvent], list[str], list[NoticedCue], list[str]]:
         """Extract state from prose through the gauntlet. Up to 2 re-asks on unparseable
         output (docs/13, mirroring the planner); exhausting them → narration-only beat (state
         integrity is never sacrificed to keep prose, and prose is never lost to keep state).
         Also returns the live threads the beat brought into play (D-95) and the bound ruleset's
         cues the narration showed (D-122), both for its BeatResolved, and what the player might
-        do next given what was just told (D-128)."""
+        do next given what was just told (D-128). Names itself in `lost` when nothing could be
+        extracted (D-143)."""
         _, env = await self._prompt_style(branch_id)
         # the bound ruleset's own threat scale (D-116); without a ruleset, the one this engine
         # was given (a campaign played without mechanics), else none
@@ -2275,8 +2302,10 @@ class Engine:
                     recorder=self._recorder,
                 )
             except ProviderError as exc:
-                # A call failure is the adapter's to retry, not ours — bail to narration-only.
+                # The router has already tried again (D-143) — bail to narration-only, and say so.
                 logger.warning("extractor call failed; committing narration-only beat: %s", exc)
+                if lost is not None:
+                    lost.append("extraction")
                 return [], [], [], []
             extraction = parse_extraction(raw)
             if extraction is not None:
@@ -2312,4 +2341,6 @@ class Engine:
             _EXCERPT,
             raw[:_EXCERPT],
         )
+        if lost is not None:
+            lost.append("extraction")
         return [], [], [], []

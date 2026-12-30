@@ -123,6 +123,8 @@ class BeatResolvedPayload(BaseModel):
     cues: list[NoticedCue] = Field(default_factory=list)
     # What the player might do next, as offered with this beat (D-128): kept so a reload has them.
     suggestions: list[str] = Field(default_factory=list)
+    # What the beat went without because a model call failed (D-143): `extraction`, `recall`.
+    degraded: list[str] = Field(default_factory=list)
 
 
 # --- Constructors (the only sanctioned way to mint these events) ---
@@ -179,6 +181,7 @@ def beat_resolved(
     pc_actor_id: str = "",
     cues: list[NoticedCue] | None = None,
     suggestions: list[str] | None = None,
+    degraded: list[str] | None = None,
 ) -> DomainEvent:
     return DomainEvent(
         event_type="BeatResolved",
@@ -194,6 +197,7 @@ def beat_resolved(
             pc_actor_id=pc_actor_id,
             cues=cues or [],
             suggestions=suggestions or [],
+            degraded=degraded or [],
         ).model_dump(),
     )
 

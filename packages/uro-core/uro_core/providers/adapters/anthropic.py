@@ -37,7 +37,7 @@ import httpx
 
 from uro_core.errors import ProviderError
 from uro_core.providers.base import CompletionRequest, Message, report_usage
-from uro_core.providers.http_errors import http_failure_detail
+from uro_core.providers.http_errors import http_failure_detail, retry_advice
 
 _VERSION = "2023-06-01"
 
@@ -227,7 +227,9 @@ class AnthropicProvider:
         detail = http_failure_detail(exc, secrets=(self._api_key,))
         # The message names only the exception type and the safe detail — never `exc`'s own text.
         msg = f"anthropic request failed ({type(exc).__name__})"
-        return ProviderError(f"{msg}: {detail}" if detail else msg, detail=detail)
+        return ProviderError(
+            f"{msg}: {detail}" if detail else msg, detail=detail, **retry_advice(exc)
+        )
 
     async def stream(self, req: CompletionRequest) -> AsyncIterator[str]:
         try:
@@ -273,7 +275,10 @@ class AnthropicProvider:
                         break
                     elif kind == "error":
                         err = event.get("error") or {}
-                        raise ProviderError(f"anthropic stream error: {err.get('message', err)}")
+                        raise ProviderError(
+                            f"anthropic stream error: {err.get('message', err)}",
+                            transient=err.get("type") in ("overloaded_error", "rate_limit_error"),
+                        )
                 report_usage(tokens_in=tokens_in, tokens_out=tokens_out)
         except httpx.HTTPError as exc:
             raise self._failed(exc) from exc

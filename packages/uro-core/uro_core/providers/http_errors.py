@@ -10,6 +10,7 @@ capped, in case a provider ever echoes part of the request.
 from __future__ import annotations
 
 import json
+from typing import TypedDict
 
 import httpx
 
@@ -37,6 +38,29 @@ def http_failure_detail(
             message = message[:_MAX_MESSAGE] + "…"
         return f"{parts[0]}: {message}"
     return parts[0]
+
+
+# Statuses that say "not now", not "not like that": a rate limit, a server down or overloaded.
+_TRANSIENT = frozenset({408, 425, 429, 500, 502, 503, 504, 529})
+
+
+class Retry(TypedDict):
+    transient: bool
+    retry_after: float | None
+
+
+def retry_advice(exc: httpx.HTTPError) -> Retry:
+    """Whether the same call may work in a moment, and how long the provider asked to wait (D-143).
+    A call that ran out of time waiting for its answer isn't tried again: it would take as long
+    again, with the player waiting."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        after = exc.response.headers.get("retry-after", "")
+        return {
+            "transient": exc.response.status_code in _TRANSIENT,
+            "retry_after": float(after) if after.isdigit() else None,
+        }
+    gone = (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.RemoteProtocolError)
+    return {"transient": isinstance(exc, gone), "retry_after": None}
 
 
 def _provider_error(resp: httpx.Response) -> tuple[str | None, str | None]:

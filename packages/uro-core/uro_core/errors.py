@@ -15,14 +15,23 @@ class ProviderError(UroError):
     still produced text (output truncated at max_tokens) carries it as `partial_response`, so the
     metering router can store it (D-66 review). `detail` is a reason SAFE to show an operator or
     store: an HTTP status and the provider's own error type and message, never the exception text
-    or a request header (D-110). None when the adapter had nothing safe to say."""
+    or a request header (D-110). None when the adapter had nothing safe to say. `transient` says the
+    same call may well work in a moment (a rate limit, an overloaded or unreachable server), and
+    `retry_after` how many seconds the provider asked to wait: the router tries again (D-143)."""
 
     def __init__(
-        self, *args: object, partial_response: str | None = None, detail: str | None = None
+        self,
+        *args: object,
+        partial_response: str | None = None,
+        detail: str | None = None,
+        transient: bool = False,
+        retry_after: float | None = None,
     ) -> None:
         super().__init__(*args)
         self.partial_response = partial_response
         self.detail = detail
+        self.transient = transient
+        self.retry_after = retry_after
 
 
 class EmptyNarrationError(UroError):

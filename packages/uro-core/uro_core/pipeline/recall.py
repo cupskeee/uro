@@ -59,6 +59,8 @@ class RecallBundle(BaseModel):
     # In-fiction days the clock moved outside play since the turns in `recent_beats` (D-84): a
     # skip, a game's pass_time, a time-skip fork. Set by the engine for the narrator only.
     days_since_last_scene: int = 0
+    # the search for older memories failed (D-143): what's here stands without them
+    search_failed: bool = False
     # The acting player's out-of-world notes (B8) — knowledge that survives a fork (time-loop/NG+),
     # rendered as the player's private recollection ONLY; never canon, never an NPC belief.
     participant_notes: list[ParticipantNote] = Field(default_factory=list)
