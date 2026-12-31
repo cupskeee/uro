@@ -1,6 +1,6 @@
 # Security Policy
 
-Uro is a proof-of-concept engine, not a production service — but security reports are
+Uro is an alpha, not a production service — but security reports are
 genuinely welcome, especially around the areas below.
 
 ## Reporting a vulnerability

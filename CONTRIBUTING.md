@@ -1,6 +1,6 @@
 # Contributing to Uro Engine
 
-Thanks for your interest. Uro is a proof-of-concept engine, but it's built to real
+Thanks for your interest. Uro is an alpha, but it's built to real
 standards — the same gate runs in CI and locally, and the architecture is enforced, not
 just documented.
 
