@@ -8,6 +8,14 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
 
 ## [Unreleased]
 
+No migration.
+
+### Fixed
+- **The roll arrives when it is rolled (D-148).** `beat_checks` was held until the narrator's first
+  words, so a client could not show the dice while the player waits. It now leaves as soon as the
+  rules have decided, and `uro play` prints it then. A program that streams beats itself can read
+  them through `rules_first` (`uro_core.pipeline.engine`).
+
 ## [0.28.0] - 2026-12-31
 
 What three independent reviews of the engine found. Run `uro db migrate` (032, one column).
