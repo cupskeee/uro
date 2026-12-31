@@ -55,7 +55,13 @@ from uro_core.adapters.crypto import SecretsUnavailable
 from uro_core.errors import ExportError, StaleStateError, UnboundParticipantError
 from uro_core.export import BundleCommit, WorldBundle
 from uro_core.pipeline.encounter import ChoiceRefused, TurnChoice
-from uro_core.pipeline.engine import NARRATION_DONE, BeatMechanics, BeatResult, Engine
+from uro_core.pipeline.engine import (
+    NARRATION_DONE,
+    BeatMechanics,
+    BeatResult,
+    Engine,
+    rules_first,
+)
 from uro_core.ports.model_registry import ROLES
 from uro_core.ports.outbox import CommitFeed, OutboxMessage
 from uro_core.ports.projections import EngineStore
@@ -534,21 +540,19 @@ def engine_deps(
             announced.add(commit_id, campaign_id)  # beat_committed will tell this campaign
 
         results: list[BeatResult] = []
-        mechanics: list[BeatMechanics] = []
-        stream = playing.run_beat_stream(
-            campaign,
-            participant,
-            text,
-            on_commit=committed,
-            mark_narrated=True,
-            on_result=results.append,
-            on_mechanics=mechanics.append,
-            action=_turn_choice(action),
-            modifiers=modifiers,
-        )
-        async for chunk in stream:
-            if mechanics:  # resolved before the first chunk: the rules' answer goes first
-                yield mechanics.pop()
+        async for chunk in rules_first(  # the roll reaches the table before the story (D-148)
+            lambda told: playing.run_beat_stream(
+                campaign,
+                participant,
+                text,
+                on_commit=committed,
+                mark_narrated=True,
+                on_result=results.append,
+                on_mechanics=told,
+                action=_turn_choice(action),
+                modifiers=modifiers,
+            )
+        ):
             yield chunk
         if results:  # the beat committed: its result goes last (D-98)
             yield results[0]

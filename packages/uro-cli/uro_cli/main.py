@@ -11,7 +11,8 @@ import json
 import sys
 import time
 import webbrowser
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,14 +20,14 @@ import typer
 from dotenv import find_dotenv, load_dotenv
 from uro_core.adapters.postgres.store import PostgresEventStore
 from uro_core.pipeline.encounter import ChoiceRefused, TurnChoice
-from uro_core.pipeline.engine import BeatMechanics, BeatResult, Engine
+from uro_core.pipeline.engine import BeatMechanics, BeatResult, Engine, rules_first
 from uro_core.ports.model_registry import ROLES
 from uro_core.providers.router import ProviderRouter
 from uro_core.rulesets import registry
 from uro_core.rulesets.base import CharSpec, CharSpecError, Ruleset, threat_scale
 from uro_core.rulesets.rng import Rng
 from uro_core.timeline.gear import starting_gear
-from uro_core.timeline.models import FORK_TIME_SKIP, World
+from uro_core.timeline.models import FORK_TIME_SKIP, Campaign, World
 
 from uro_cli.wiring import (
     build_router,
@@ -754,20 +755,17 @@ def play(
                     continue
                 try:
                     results: list[BeatResult] = []
-                    mechanics: list[BeatMechanics] = []
-                    async for chunk in engine.run_beat_stream(
-                        campaign,
-                        PARTICIPANT,
-                        intent[4:].strip() if choice is not None else intent,
-                        on_result=results.append,
-                        on_mechanics=mechanics.append,
-                        action=TurnChoice.model_validate(choice) if choice else None,
-                    ):
-                        if mechanics:  # the rules' answer, before the story (D-100)
-                            m = mechanics.pop()
-                            checks = [c.model_dump() for c in m.outcomes]
-                            for line in mechanics_lines({"checks": checks, "mode": m.mode}):
+                    said = intent[4:].strip() if choice is not None else intent
+                    turn = TurnChoice.model_validate(choice) if choice else None
+                    stream = rules_first(
+                        partial(_beat, engine, campaign, said, turn, results.append)
+                    )
+                    async for chunk in stream:
+                        if isinstance(chunk, BeatMechanics):  # before the story (D-100, D-148)
+                            checks = [c.model_dump() for c in chunk.outcomes]
+                            for line in mechanics_lines({"checks": checks, "mode": chunk.mode}):
                                 typer.echo(line)
+                            continue
                         sys.stdout.write(chunk)
                         sys.stdout.flush()
                     sys.stdout.write("\n")
@@ -804,6 +802,19 @@ def _details(result: BeatResult) -> dict[str, Any]:
         "encounter": result.encounter.model_dump() if result.encounter is not None else None,
         "choices": [c.model_dump() for c in result.choices],
     }
+
+
+def _beat(
+    engine: Engine,
+    campaign: Campaign,
+    text: str,
+    turn: TurnChoice | None,
+    on_result: Callable[[BeatResult], None],
+    told: Callable[[BeatMechanics], None],
+) -> AsyncIterator[str]:
+    return engine.run_beat_stream(
+        campaign, PARTICIPANT, text, on_result=on_result, on_mechanics=told, action=turn
+    )
 
 
 def parse_act(line: str) -> dict[str, Any] | None:

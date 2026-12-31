@@ -3069,6 +3069,41 @@ def test_beat_checks_arrive_before_the_narration() -> None:
     assert msgs[-1]["narration"] == "The diver staggers."
 
 
+async def test_the_server_hands_on_the_roll_before_the_narrator_speaks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # D-148: `engine_deps` kept the roll until the first chunk of the story arrived
+    import asyncio
+
+    from uro_core.pipeline.engine import BeatMechanics, Engine
+    from uro_core.providers.adapters.stub import StubProvider
+    from uro_core.providers.router import ProviderRouter
+    from uro_core.timeline.models import RulesetPin
+    from uro_server.app import engine_deps
+
+    speak = asyncio.Event()
+    rolled = BeatMechanics(mode="freeroam", outcomes=[])
+
+    async def stream(self: Engine, *args: Any, on_mechanics: Any, **kw: Any) -> AsyncIterator[str]:
+        on_mechanics(rolled)
+        await speak.wait()
+        yield "The lock gives."
+
+    class _Store:
+        async def get_campaign(self, campaign_id: str) -> Campaign:
+            return Campaign(campaign_id=campaign_id, world_id="w", branch_id="b", ruleset_id="")
+
+        async def world_ruleset(self, branch_id: str) -> RulesetPin:
+            return RulesetPin()
+
+    monkeypatch.setattr(Engine, "run_beat_stream", stream)
+    engine = Engine(_Store(), ProviderRouter(bindings={}, default=StubProvider()))  # type: ignore[arg-type]
+    beat = engine_deps(_Store(), engine, _TOKENS).run_beat("camp-1", "p", "I pick it")  # type: ignore[arg-type]
+    assert await asyncio.wait_for(anext(beat), 5) == rolled
+    speak.set()
+    assert [chunk async for chunk in beat] == ["The lock gives."]
+
+
 def test_a_fight_turn_action_rides_an_intent_and_a_refusal_says_what_to_do() -> None:
     # D-112: a fight played turn by turn takes the player's choice as the intent's `action`; one
     # that can't be played is answered with the legal actions, settles the intent, and commits

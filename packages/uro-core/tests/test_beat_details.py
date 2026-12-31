@@ -2,12 +2,16 @@
 results, suggestions, the beat's mode, the in-fiction day after it, and the entities it made —
 which `beat_committed`, `uro play` and `uro connect` show beside the narration."""
 
+import asyncio
 import json
+from collections.abc import AsyncIterator
+from typing import Any
 
+import pytest
 from uro_cli.main import beat_detail_lines
 from uro_core.adapters.postgres.store import PostgresEventStore
 from uro_core.domain.ids import new_id
-from uro_core.pipeline.engine import BeatResult, Engine
+from uro_core.pipeline.engine import BeatMechanics, BeatResult, Engine, rules_first
 from uro_core.providers.adapters.stub import StubProvider
 from uro_core.providers.base import CompletionRequest
 from uro_core.providers.router import ProviderRouter
@@ -91,7 +95,6 @@ async def test_the_servers_beat_runner_yields_the_result_last(store: PostgresEve
 
 async def test_the_rules_answer_comes_before_the_story(store: PostgresEventStore) -> None:
     # D-100: a check resolves before the narrator speaks; a streaming caller hears it first
-    from uro_core.pipeline.engine import BeatMechanics
     from uro_core.pipeline.plan import BeatPlan, PlanMechanic
     from uro_core.rulesets.base import CharSpec
     from uro_core.rulesets.rng import Rng
@@ -126,3 +129,100 @@ async def test_the_rules_answer_comes_before_the_story(store: PostgresEventStore
     async for _ in engine.run_beat_stream(campaign, "p1", "I wait.", on_mechanics=plain.append):
         pass
     assert plain == []  # no check, no fight: nothing to tell first
+
+
+class _SlowToStart(StubProvider):
+    """A narrator that has said nothing until it is let go."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked, self.go = asyncio.Event(), asyncio.Event()
+
+    async def stream(self, req: CompletionRequest) -> AsyncIterator[str]:
+        self.asked.set()
+        await self.go.wait()
+        async for chunk in super().stream(req):
+            yield chunk
+
+
+async def _a_check(store: PostgresEventStore, narrator: StubProvider) -> tuple[Any, Any]:
+    from uro_core.pipeline.plan import BeatPlan, PlanMechanic
+    from uro_core.rulesets.base import CharSpec
+    from uro_core.rulesets.rng import Rng
+    from uro_core.rulesets.uro_basic import UroBasic
+
+    world = await store.create_world(f"roll-first-{new_id()}")
+    campaign = await store.start_campaign(
+        world.world_id,
+        world.main_branch_id,
+        participant_id="p1",
+        new_pc_name="Ada",
+        pc_sheet=UroBasic().new_character(CharSpec(), Rng(0)),
+        ruleset_id="uro-basic",
+        seed=7,
+    )
+    engine = Engine(store, ProviderRouter(bindings={}, default=narrator), ruleset=UroBasic())
+    plan = BeatPlan(
+        triggers=["change_disposition"], mechanics=[PlanMechanic(affordance="persuade")]
+    )
+    return campaign, lambda told: engine.run_beat_stream(
+        campaign, "p1", "I talk the guard down.", plan=plan, on_mechanics=told
+    )
+
+
+async def test_the_roll_is_handed_on_while_the_narrator_is_still_silent(
+    store: PostgresEventStore,
+) -> None:
+    # D-148: it used to wait for the first words, though the rules had decided long before
+    narrator = _SlowToStart()
+    _, beat = await _a_check(store, narrator)
+    stream = rules_first(beat)
+    first = await asyncio.wait_for(anext(stream), 10)
+    assert isinstance(first, BeatMechanics) and first.outcomes[0].affordance == "persuade"
+    assert not narrator.go.is_set()
+    narrator.go.set()
+    rest = [chunk async for chunk in stream]
+    assert rest and all(isinstance(chunk, str) for chunk in rest)
+
+
+async def test_stopping_after_the_roll_saves_nothing(store: PostgresEventStore) -> None:
+    narrator = _SlowToStart()
+    campaign, beat = await _a_check(store, narrator)
+    before = (await store.get_branch(campaign.branch_id)).head_commit  # type: ignore[union-attr]
+    stream = rules_first(beat)
+    assert isinstance(await asyncio.wait_for(anext(stream), 10), BeatMechanics)
+    await stream.aclose()  # type: ignore[attr-defined]
+    narrator.go.set()
+    await asyncio.sleep(0)
+    after = (await store.get_branch(campaign.branch_id)).head_commit  # type: ignore[union-attr]
+    assert after == before
+
+
+async def test_rules_first_passes_on_a_plain_a_failed_and_an_empty_beat() -> None:
+    mechanics = BeatMechanics(mode="freeroam", outcomes=[])
+
+    async def plain(told: Any) -> AsyncIterator[str]:
+        yield "a"
+        yield "b"
+
+    async def at_once(told: Any) -> AsyncIterator[str]:
+        told(mechanics)
+        yield "a"
+
+    async def failed(told: Any) -> AsyncIterator[str]:
+        told(mechanics)
+        raise ValueError("the narrator is away")
+        yield ""
+
+    async def empty(told: Any) -> AsyncIterator[str]:
+        return
+        yield ""
+
+    assert [c async for c in rules_first(plain)] == ["a", "b"]
+    assert [c async for c in rules_first(at_once)] == [mechanics, "a"]
+    assert [c async for c in rules_first(empty)] == []
+    got: list[Any] = []
+    with pytest.raises(ValueError, match="away"):
+        async for chunk in rules_first(failed):
+            got.append(chunk)
+    assert got == [mechanics]

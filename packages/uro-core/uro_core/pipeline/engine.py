@@ -440,6 +440,40 @@ class _Shared:
 NARRATION_DONE = "\x00narration-done"
 
 
+async def rules_first(
+    beat: Callable[[Callable[[BeatMechanics], None]], AsyncIterator[str]],
+) -> AsyncIterator[str | BeatMechanics]:
+    """A streamed beat with its `BeatMechanics` among the chunks, handed on the moment the rules
+    have decided (D-148): not when the narrator's first words arrive, which is seconds later.
+
+    `beat` opens the stream, given what to pass as `on_mechanics`. A caller that stops before the
+    first words stops the beat, as if it had read the stream itself: nothing is committed."""
+    told: asyncio.Queue[BeatMechanics] = asyncio.Queue()
+    stream = beat(told.put_nowait)
+
+    async def first_words() -> str | None:
+        return await anext(stream, None)
+
+    words = asyncio.create_task(first_words())
+    rules = asyncio.create_task(told.get())
+    try:
+        await asyncio.wait({words, rules}, return_when=asyncio.FIRST_COMPLETED)
+        if rules.done():
+            yield rules.result()
+        elif not told.empty():  # both in one step of the loop: the rules still go first
+            yield await rules
+        chunk = await words
+    finally:
+        rules.cancel()
+        words.cancel()
+        await asyncio.gather(rules, words, return_exceptions=True)
+    if chunk is None:
+        return
+    yield chunk
+    async for chunk in stream:
+        yield chunk
+
+
 class Engine:
     """Embeddable engine entry point. Wired with concrete adapters by the CLI/server."""
 
