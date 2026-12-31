@@ -10,6 +10,14 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
 
 No migration.
 
+### Added
+- **Fifth edition rules, as a plugin (D-150).** `uro-5e` (`packages/uro-5e`, installed on its own)
+  plays the open 2024 rules, SRD 5.2.1: the twelve classes to level 20, every spell, every stat
+  block, and fights on a grid. What it does by numbers and what it leaves to the narrator is in its
+  README. Not yet run with a real model.
+- **A ruleset can refuse an action in its own words (D-149):** raise `ActionRefused` from
+  `resolve_action`, and the player is told why with nothing committed.
+
 ### Fixed
 - **The roll arrives when it is rolled (D-148).** `beat_checks` was held until the narrator's first
   words, so a client could not show the dice while the player waits. It now leaves as soon as the

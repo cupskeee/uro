@@ -38,6 +38,7 @@ from uro_core.domain.events import (
 )
 from uro_core.rulesets.base import (
     Action,
+    ActionRefused,
     ActionSpec,
     Combatant,
     Effect,
@@ -436,7 +437,10 @@ def take_turn(
     action = Action(kind=choice.kind, actor_id=actor_id, target_id=target, data=choice.data)
     before = standing(ruleset, state)
     prior = state
-    state, effects = ruleset.resolve_action(state, action, rng)
+    try:
+        state, effects = ruleset.resolve_action(state, action, rng)
+    except ActionRefused as exc:  # D-149: a legal kind, asked for in a way the rules don't allow
+        raise ChoiceRefused(str(exc), legal) from exc
     turn = _turn_event(
         encounter_id,
         actor_id,

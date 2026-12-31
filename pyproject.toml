@@ -1,6 +1,6 @@
 # Workspace root — virtual (not itself a package). See docs/14-development-guide.md.
 [tool.uv.workspace]
-members = ["packages/uro-core", "packages/uro-server", "packages/uro-cli"]
+members = ["packages/uro-core", "packages/uro-server", "packages/uro-cli", "packages/uro-5e"]
 
 [dependency-groups]
 dev = [
@@ -24,6 +24,12 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
 
+[tool.ruff.lint.per-file-ignores]
+# the rules' own text keeps its typography (’ − –), and its patterns must match it
+"packages/uro-5e/**" = ["RUF001", "SIM102"]
+# tables and long patterns, one entry a line
+"packages/uro-5e/uro_5e/{character,compile,spellbook}.py" = ["E501"]
+
 [tool.ruff.format]
 # ruff >= 0.16 also formats Python blocks inside Markdown; the docs' snippets keep their
 # hand-aligned comments, so the formatter stays on .py files.
@@ -36,6 +42,7 @@ files = [
     "packages/uro-core/uro_core",
     "packages/uro-server/uro_server",
     "packages/uro-cli/uro_cli",
+    "packages/uro-5e/uro_5e",
 ]
 warn_unused_ignores = true
 warn_redundant_casts = true

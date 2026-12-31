@@ -1,0 +1,494 @@
+[
+ {
+  "id": "item-weight-cost-ink-pen",
+  "name": "Item                        Weight        Cost     Ink Pen",
+  "weight": "—",
+  "cost": "2 CP"
+ },
+ {
+  "id": "acid",
+  "name": "Acid",
+  "weight": "1 lb.",
+  "cost": "25 GP"
+ },
+ {
+  "id": "jug",
+  "name": "Jug",
+  "weight": "4 lb.",
+  "cost": "2 CP"
+ },
+ {
+  "id": "alchemists-fire",
+  "name": "Alchemist’s Fire",
+  "weight": "1 lb.",
+  "cost": "50 GP"
+ },
+ {
+  "id": "ladder",
+  "name": "Ladder",
+  "weight": "25 lb.",
+  "cost": "1 SP"
+ },
+ {
+  "id": "ammunition",
+  "name": "Ammunition",
+  "weight": "Varies",
+  "cost": "Varies"
+ },
+ {
+  "id": "lamp",
+  "name": "Lamp",
+  "weight": "1 lb.",
+  "cost": "5 SP"
+ },
+ {
+  "id": "antitoxin",
+  "name": "Antitoxin",
+  "weight": "—",
+  "cost": "50 GP"
+ },
+ {
+  "id": "lantern-bullseye",
+  "name": "Lantern, Bullseye",
+  "weight": "2 lb.",
+  "cost": "10 GP"
+ },
+ {
+  "id": "arcane-focus",
+  "name": "Arcane Focus",
+  "weight": "Varies",
+  "cost": "Varies"
+ },
+ {
+  "id": "lantern-hooded",
+  "name": "Lantern, Hooded",
+  "weight": "2 lb.",
+  "cost": "5 GP"
+ },
+ {
+  "id": "backpack",
+  "name": "Backpack",
+  "weight": "5 lb.",
+  "cost": "2 GP"
+ },
+ {
+  "id": "lock",
+  "name": "Lock",
+  "weight": "1 lb.",
+  "cost": "10 GP"
+ },
+ {
+  "id": "ball-bearings",
+  "name": "Ball Bearings",
+  "weight": "2 lb.",
+  "cost": "1 GP"
+ },
+ {
+  "id": "magnifying-glass",
+  "name": "Magnifying Glass",
+  "weight": "—",
+  "cost": "100 GP"
+ },
+ {
+  "id": "barrel",
+  "name": "Barrel",
+  "weight": "70 lb.",
+  "cost": "2 GP"
+ },
+ {
+  "id": "manacles",
+  "name": "Manacles",
+  "weight": "6 lb.",
+  "cost": "2 GP"
+ },
+ {
+  "id": "basket",
+  "name": "Basket",
+  "weight": "2 lb.",
+  "cost": "4 SP"
+ },
+ {
+  "id": "map",
+  "name": "Map",
+  "weight": "—",
+  "cost": "1 GP"
+ },
+ {
+  "id": "bedroll",
+  "name": "Bedroll",
+  "weight": "7 lb.",
+  "cost": "1 GP"
+ },
+ {
+  "id": "mirror",
+  "name": "Mirror",
+  "weight": "1/2 lb.",
+  "cost": "5 GP"
+ },
+ {
+  "id": "bell",
+  "name": "Bell",
+  "weight": "—",
+  "cost": "1 GP"
+ },
+ {
+  "id": "net",
+  "name": "Net",
+  "weight": "3 lb.",
+  "cost": "1 GP"
+ },
+ {
+  "id": "blanket",
+  "name": "Blanket",
+  "weight": "3 lb.",
+  "cost": "5 SP"
+ },
+ {
+  "id": "oil",
+  "name": "Oil",
+  "weight": "1 lb.",
+  "cost": "1 SP"
+ },
+ {
+  "id": "block-and-tackle",
+  "name": "Block and Tackle",
+  "weight": "5 lb.",
+  "cost": "1 GP"
+ },
+ {
+  "id": "paper",
+  "name": "Paper",
+  "weight": "—",
+  "cost": "2 SP"
+ },
+ {
+  "id": "book",
+  "name": "Book",
+  "weight": "5 lb.",
+  "cost": "25 GP"
+ },
+ {
+  "id": "parchment",
+  "name": "Parchment",
+  "weight": "—",
+  "cost": "1 SP"
+ },
+ {
+  "id": "bottle-glass",
+  "name": "Bottle, Glass",
+  "weight": "2 lb.",
+  "cost": "2 GP"
+ },
+ {
+  "id": "perfume",
+  "name": "Perfume",
+  "weight": "—",
+  "cost": "5 GP"
+ },
+ {
+  "id": "bucket",
+  "name": "Bucket",
+  "weight": "2 lb.",
+  "cost": "5 CP"
+ },
+ {
+  "id": "poison-basic",
+  "name": "Poison, Basic",
+  "weight": "—",
+  "cost": "100 GP"
+ },
+ {
+  "id": "burglars-pack",
+  "name": "Burglar’s Pack",
+  "weight": "42 lb.",
+  "cost": "16 GP"
+ },
+ {
+  "id": "pole",
+  "name": "Pole",
+  "weight": "7 lb.",
+  "cost": "5 CP"
+ },
+ {
+  "id": "caltrops",
+  "name": "Caltrops",
+  "weight": "2 lb.",
+  "cost": "1 GP"
+ },
+ {
+  "id": "pot-iron",
+  "name": "Pot, Iron",
+  "weight": "10 lb.",
+  "cost": "2 GP"
+ },
+ {
+  "id": "candle",
+  "name": "Candle",
+  "weight": "—",
+  "cost": "1 CP"
+ },
+ {
+  "id": "potion-of-healing",
+  "name": "Potion of Healing",
+  "weight": "1/2 lb.",
+  "cost": "50 GP"
+ },
+ {
+  "id": "case-crossbow-bolt",
+  "name": "Case, Crossbow Bolt",
+  "weight": "1 lb.",
+  "cost": "1 GP"
+ },
+ {
+  "id": "pouch",
+  "name": "Pouch",
+  "weight": "1 lb.",
+  "cost": "5 SP"
+ },
+ {
+  "id": "case-map-or-scroll",
+  "name": "Case, Map or Scroll",
+  "weight": "1 lb.",
+  "cost": "1 GP"
+ },
+ {
+  "id": "priests-pack",
+  "name": "Priest’s Pack",
+  "weight": "29 lb.",
+  "cost": "33 GP"
+ },
+ {
+  "id": "chain",
+  "name": "Chain",
+  "weight": "10 lb.",
+  "cost": "5 GP"
+ },
+ {
+  "id": "quiver",
+  "name": "Quiver",
+  "weight": "1 lb.",
+  "cost": "1 GP"
+ },
+ {
+  "id": "chest",
+  "name": "Chest",
+  "weight": "25 lb.",
+  "cost": "5 GP"
+ },
+ {
+  "id": "ram-portable",
+  "name": "Ram, Portable",
+  "weight": "35 lb.",
+  "cost": "4 GP"
+ },
+ {
+  "id": "climbers-kit",
+  "name": "Climber’s Kit",
+  "weight": "12 lb.",
+  "cost": "25 GP"
+ },
+ {
+  "id": "rations",
+  "name": "Rations",
+  "weight": "2 lb.",
+  "cost": "5 SP"
+ },
+ {
+  "id": "clothes-fine",
+  "name": "Clothes, Fine",
+  "weight": "6 lb.",
+  "cost": "15 GP"
+ },
+ {
+  "id": "robe",
+  "name": "Robe",
+  "weight": "4 lb.",
+  "cost": "1 GP"
+ },
+ {
+  "id": "clothes-travelers",
+  "name": "Clothes, Traveler’s",
+  "weight": "4 lb.",
+  "cost": "2 GP"
+ },
+ {
+  "id": "rope",
+  "name": "Rope",
+  "weight": "5 lb.",
+  "cost": "1 GP"
+ },
+ {
+  "id": "component-pouch",
+  "name": "Component Pouch",
+  "weight": "2 lb.",
+  "cost": "25 GP"
+ },
+ {
+  "id": "sack",
+  "name": "Sack",
+  "weight": "1/2 lb.",
+  "cost": "1 CP"
+ },
+ {
+  "id": "costume",
+  "name": "Costume",
+  "weight": "4 lb.",
+  "cost": "5 GP"
+ },
+ {
+  "id": "scholars-pack",
+  "name": "Scholar’s Pack",
+  "weight": "22 lb.",
+  "cost": "40 GP"
+ },
+ {
+  "id": "crowbar",
+  "name": "Crowbar",
+  "weight": "5 lb.",
+  "cost": "2 GP"
+ },
+ {
+  "id": "shovel",
+  "name": "Shovel",
+  "weight": "5 lb.",
+  "cost": "2 GP"
+ },
+ {
+  "id": "diplomats-pack",
+  "name": "Diplomat’s Pack",
+  "weight": "39 lb.",
+  "cost": "39 GP"
+ },
+ {
+  "id": "signal-whistle",
+  "name": "Signal Whistle",
+  "weight": "—",
+  "cost": "5 CP"
+ },
+ {
+  "id": "druidic-focus",
+  "name": "Druidic Focus",
+  "weight": "Varies",
+  "cost": "Varies"
+ },
+ {
+  "id": "spell-scroll-cantrip",
+  "name": "Spell Scroll (Cantrip)",
+  "weight": "—",
+  "cost": "30 GP"
+ },
+ {
+  "id": "dungeoneers-pack",
+  "name": "Dungeoneer’s Pack",
+  "weight": "55 lb.",
+  "cost": "12 GP"
+ },
+ {
+  "id": "spell-scroll-level-1",
+  "name": "Spell Scroll (Level 1)",
+  "weight": "—",
+  "cost": "50 GP"
+ },
+ {
+  "id": "entertainers-pack",
+  "name": "Entertainer’s Pack",
+  "weight": "58½ lb.",
+  "cost": "40 GP"
+ },
+ {
+  "id": "spikes-iron",
+  "name": "Spikes, Iron",
+  "weight": "5 lb.",
+  "cost": "1 GP"
+ },
+ {
+  "id": "explorers-pack",
+  "name": "Explorer’s Pack",
+  "weight": "55 lb.",
+  "cost": "10 GP"
+ },
+ {
+  "id": "spyglass",
+  "name": "Spyglass",
+  "weight": "1 lb.",
+  "cost": "1,000 GP"
+ },
+ {
+  "id": "flask",
+  "name": "Flask",
+  "weight": "1 lb.",
+  "cost": "2 CP"
+ },
+ {
+  "id": "string",
+  "name": "String",
+  "weight": "—",
+  "cost": "1 SP"
+ },
+ {
+  "id": "grappling-hook",
+  "name": "Grappling Hook",
+  "weight": "4 lb.",
+  "cost": "2 GP"
+ },
+ {
+  "id": "tent",
+  "name": "Tent",
+  "weight": "20 lb.",
+  "cost": "2 GP"
+ },
+ {
+  "id": "healers-kit",
+  "name": "Healer’s Kit",
+  "weight": "3 lb.",
+  "cost": "5 GP"
+ },
+ {
+  "id": "tinderbox",
+  "name": "Tinderbox",
+  "weight": "1 lb.",
+  "cost": "5 SP"
+ },
+ {
+  "id": "holy-symbol",
+  "name": "Holy Symbol",
+  "weight": "Varies",
+  "cost": "Varies"
+ },
+ {
+  "id": "torch",
+  "name": "Torch",
+  "weight": "1 lb.",
+  "cost": "1 CP"
+ },
+ {
+  "id": "holy-water",
+  "name": "Holy Water",
+  "weight": "1 lb.",
+  "cost": "25 GP"
+ },
+ {
+  "id": "vial",
+  "name": "Vial",
+  "weight": "—",
+  "cost": "1 GP"
+ },
+ {
+  "id": "hunting-trap",
+  "name": "Hunting Trap",
+  "weight": "25 lb.",
+  "cost": "5 GP"
+ },
+ {
+  "id": "waterskin",
+  "name": "Waterskin",
+  "weight": "5 lb. (full)",
+  "cost": "2 SP"
+ },
+ {
+  "id": "ink",
+  "name": "Ink",
+  "weight": "—",
+  "cost": "10 GP"
+ }
+]

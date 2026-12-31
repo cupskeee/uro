@@ -554,6 +554,12 @@ class Action(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)  # ruleset extras
 
 
+class ActionRefused(ValueError):
+    """`resolve_action` can't play this action (D-149): a legal kind whose `data` asks for what the
+    rules don't allow now (a square out of reach, a spell with no slot left). The words are for the
+    player. The runner turns it into the same refusal an illegal kind gets, and commits nothing."""
+
+
 class Effect(BaseModel):
     """A mechanical outcome of an action, ruleset-shaped. `kind` is ruleset-defined (uro_basic:
     damage/death; uro_pbta: condition/harm). The runner does NOT map effects to typed events —

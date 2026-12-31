@@ -1,0 +1,906 @@
+"""Player characters: building one, what they are at each level, resting, growing.
+
+A sheet is plain JSON. What can be worked out from the choices on it (proficiency, slots, what a
+feature gives) is worked out when it's needed, from the class tables, never stored twice. What play
+spends (hit points, slots, uses) is stored.
+"""
+
+from __future__ import annotations
+
+import re
+from functools import cache
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+from uro_core.rulesets.base import CharSpecError, SpecProblem
+from uro_core.rulesets.rng import Rng
+
+from uro_5e.content import class_spells, find, rows, slug, table
+
+ABILITIES = ("str", "dex", "con", "int", "wis", "cha")
+Ability = Literal["str", "dex", "con", "int", "wis", "cha"]
+SKILLS = {
+    "acrobatics": "dex", "animal-handling": "wis", "arcana": "int", "athletics": "str",
+    "deception": "cha", "history": "int", "insight": "wis", "intimidation": "cha",
+    "investigation": "int", "medicine": "wis", "nature": "int", "perception": "wis",
+    "performance": "cha", "persuasion": "cha", "religion": "int", "sleight-of-hand": "dex",
+    "stealth": "dex", "survival": "wis",
+}  # fmt: skip
+CLASSES = tuple(r["id"] for r in rows("classes"))
+SPECIES = ("dragonborn", "dwarf", "elf", "gnome", "goliath", "halfling", "human", "orc", "tiefling")
+BACKGROUNDS = ("acolyte", "criminal", "sage", "soldier")
+FULL = ("bard", "cleric", "druid", "sorcerer", "wizard")
+HALF = ("paladin", "ranger")
+CASTING = {
+    "bard": "cha", "cleric": "wis", "druid": "wis", "paladin": "cha", "ranger": "wis",
+    "sorcerer": "cha", "warlock": "cha", "wizard": "int",
+}  # fmt: skip
+SUBCLASS = {
+    "barbarian": "path-of-the-berserker", "bard": "college-of-lore", "cleric": "life-domain",
+    "druid": "circle-of-the-land", "fighter": "champion", "monk": "warrior-of-the-open-hand",
+    "paladin": "oath-of-devotion", "ranger": "hunter", "rogue": "thief",
+    "sorcerer": "draconic-sorcery", "warlock": "fiend-patron", "wizard": "evoker",
+}  # fmt: skip
+XP = (0, 300, 900, 2700, 6500, 14000, 23000, 34000, 48000, 64000, 85000, 100000, 120000, 140000,
+      165000, 195000, 225000, 265000, 305000, 355000)  # fmt: skip
+
+# the scores each class is best served by (15, 14, 13, 12, 10, 8), what it starts holding, and the
+# spells it starts with when the player names none
+_ARRAY = {
+    "barbarian": "str con dex wis cha int", "bard": "cha dex con wis int str",
+    "cleric": "wis con str cha dex int", "druid": "wis con dex int cha str",
+    "fighter": "str con dex wis cha int", "monk": "dex wis con str int cha",
+    "paladin": "str cha con wis dex int", "ranger": "dex wis con str int cha",
+    "rogue": "dex con int wis cha str", "sorcerer": "cha con dex wis int str",
+    "warlock": "cha con dex wis int str", "wizard": "int con dex wis cha str",
+}  # fmt: skip
+_KIT: dict[str, dict[str, Any]] = {
+    "barbarian": {"weapons": ["greataxe", "handaxe"], "gold": 15},
+    "bard": {"armor": "leather-armor", "weapons": ["dagger"], "gold": 19},
+    "cleric": {"armor": "chain-shirt", "shield": True, "weapons": ["mace"], "gold": 7},
+    "druid": {"armor": "leather-armor", "shield": True, "weapons": ["sickle", "quarterstaff"], "gold": 9},
+    "fighter": {"armor": "chain-mail", "weapons": ["greatsword", "flail", "javelin"], "gold": 4},
+    "monk": {"weapons": ["spear", "dagger"], "gold": 11},
+    "paladin": {"armor": "chain-mail", "shield": True, "weapons": ["longsword", "javelin"], "gold": 9},
+    "ranger": {"armor": "studded-leather-armor", "weapons": ["longbow", "scimitar", "shortsword"], "gold": 7},
+    "rogue": {"armor": "leather-armor", "weapons": ["shortsword", "dagger", "shortbow"], "gold": 8},
+    "sorcerer": {"weapons": ["spear", "dagger"], "gold": 28},
+    "warlock": {"armor": "leather-armor", "weapons": ["sickle", "dagger"], "gold": 15},
+    "wizard": {"weapons": ["quarterstaff", "dagger"], "gold": 5},
+}  # fmt: skip
+_SPELLS = {
+    "bard": "vicious-mockery dancing-lights mage-hand minor-illusion / charm-person healing-word dissonant-whispers "
+            "hideous-laughter / hold-person invisibility shatter / hypnotic-pattern dispel-magic fear / polymorph "
+            "greater-invisibility / mass-cure-wounds hold-monster / irresistible-dance / regenerate / "
+            "power-word-stun / power-word-kill",
+    "cleric": "sacred-flame guidance thaumaturgy spare-the-dying resistance / bless healing-word guiding-bolt "
+              "shield-of-faith cure-wounds / spiritual-weapon hold-person lesser-restoration aid / "
+              "spirit-guardians revivify dispel-magic mass-healing-word / banishment guardian-of-faith "
+              "death-ward / flame-strike mass-cure-wounds greater-restoration / heal harm / fire-storm "
+              "regenerate / holy-aura / mass-heal",
+    "druid": "produce-flame druidcraft guidance shillelagh / entangle healing-word faerie-fire thunderwave / "
+             "moonbeam flaming-sphere barkskin / call-lightning conjure-animals dispel-magic / ice-storm "
+             "polymorph wall-of-fire / insect-plague mass-cure-wounds / sunbeam heal / fire-storm "
+             "reverse-gravity / sunburst / storm-of-vengeance",
+    "paladin": "/ bless cure-wounds shield-of-faith searing-smite heroism / shining-smite aid "
+               "lesser-restoration / revivify dispel-magic daylight / banishment death-ward / "
+               "dispel-evil-and-good raise-dead",
+    "ranger": "/ hunters-mark cure-wounds ensnaring-strike goodberry entangle / spike-growth "
+              "pass-without-trace barkskin / conjure-animals wind-wall / freedom-of-movement stoneskin / "
+              "tree-stride commune-with-nature",
+    "sorcerer": "fire-bolt light shocking-grasp sorcerous-burst mage-hand ray-of-frost / burning-hands "
+                "shield mage-armor magic-missile / scorching-ray misty-step mirror-image / fireball "
+                "counterspell haste / wall-of-fire greater-invisibility / cone-of-cold hold-monster / "
+                "disintegrate chain-lightning / fire-storm finger-of-death / sunburst / meteor-swarm",
+    "warlock": "eldritch-blast chill-touch minor-illusion mage-hand / hex hellish-rebuke charm-person / "
+               "misty-step hold-person invisibility / counterspell fear hypnotic-pattern / banishment "
+               "dimension-door blight / hold-monster dream",
+    "wizard": "fire-bolt ray-of-frost light mage-hand shocking-grasp / magic-missile shield mage-armor "
+              "sleep detect-magic burning-hands / misty-step scorching-ray web hold-person / fireball "
+              "counterspell haste fly / greater-invisibility polymorph wall-of-fire / cone-of-cold "
+              "wall-of-force / disintegrate chain-lightning / finger-of-death delayed-blast-fireball / "
+              "power-word-stun sunburst / meteor-swarm",
+}  # fmt: skip
+_LINEAGES: dict[str, dict[str, tuple[str, ...]]] = {
+    "elf": {"drow": ("dancing-lights", "faerie-fire", "darkness"),
+            "high-elf": ("prestidigitation", "detect-magic", "misty-step"),
+            "wood-elf": ("druidcraft", "longstrider", "pass-without-trace")},
+    "tiefling": {"abyssal": ("poison-spray", "ray-of-sickness", "hold-person"),
+                 "chthonic": ("chill-touch", "false-life", "ray-of-enfeeblement"),
+                 "infernal": ("fire-bolt", "hellish-rebuke", "darkness")},
+    "gnome": {"forest-gnome": ("minor-illusion", "speak-with-animals", ""),
+              "rock-gnome": ("mending", "", "")},
+    "dragonborn": {c: () for c in ("black", "blue", "brass", "bronze", "copper", "gold", "green",
+                                   "red", "silver", "white")},
+    "goliath": {g: () for g in ("cloud", "fire", "frost", "hill", "stone", "storm")},
+}  # fmt: skip
+DRAGON = {"black": "acid", "blue": "lightning", "brass": "fire", "bronze": "lightning", "copper": "acid",
+          "gold": "fire", "green": "poison", "red": "fire", "silver": "cold", "white": "cold"}  # fmt: skip
+LEGACY = {"abyssal": "poison", "chthonic": "necrotic", "infernal": "fire"}
+_ALWAYS = {
+    "life-domain": {3: "aid bless cure-wounds lesser-restoration", 5: "mass-healing-word revivify",
+                    7: "aura-of-life death-ward", 9: "greater-restoration mass-cure-wounds"},
+    "oath-of-devotion": {3: "protection-from-evil-and-good shield-of-faith", 5: "aid zone-of-truth",
+                         9: "beacon-of-hope dispel-magic", 13: "freedom-of-movement guardian-of-faith",
+                         17: "commune flame-strike"},
+    "fiend-patron": {3: "burning-hands command scorching-ray suggestion", 5: "fireball stinking-cloud",
+                     7: "fire-shield wall-of-fire", 9: "geas insect-plague"},
+    "draconic-sorcery": {3: "alter-self chromatic-orb command dragons-breath", 5: "fear fly",
+                         7: "arcane-eye charm-monster", 9: "legend-lore summon-dragon"},
+    "circle-of-the-land": {3: "fire-bolt blur burning-hands", 5: "fireball", 7: "blight", 9: "wall-of-stone"},
+}  # fmt: skip
+_CLASS_ALWAYS = {"paladin": {2: "divine-smite", 5: "find-steed"}, "ranger": {1: "hunters-mark"},
+                 "druid": {1: "speak-with-animals"}, "warlock": {9: "contact-other-plane"},
+                 "bard": {20: "power-word-heal power-word-kill"}}  # fmt: skip
+STYLES = ("archery", "defense", "great-weapon-fighting", "two-weapon-fighting")
+METAMAGIC = ("careful", "distant", "empowered", "extended", "heightened", "quickened", "seeking",
+             "subtle", "transmuted", "twinned")  # fmt: skip
+INVOCATIONS = {"agonizing-blast": 2, "armor-of-shadows": 1, "devils-sight": 2, "eldritch-mind": 1,
+               "eldritch-spear": 2, "fiendish-vigor": 2, "pact-of-the-blade": 1, "repelling-blast": 2,
+               "thirsting-blade": 5, "lifedrinker": 9, "devouring-blade": 12}  # fmt: skip
+
+
+class Spec(BaseModel):
+    """What a character is made from. Everything left out gets the class's usual choice."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    class_: str = Field("", alias="class", description=f"one of {', '.join(CLASSES)}")
+    level: int = Field(1, ge=1, le=20)
+    multiclass: dict[str, int] = Field(
+        default_factory=dict, description="levels in other classes, beside `level` in the first"
+    )
+    species: str = Field("human", description=f"one of {', '.join(SPECIES)}")
+    lineage: str = Field("", description="an elf's, gnome's or tiefling's lineage, a dragonborn's dragon, a goliath's giant")  # fmt: skip
+    background: str = Field("", description=f"one of {', '.join(BACKGROUNDS)}")
+    abilities: dict[Ability, int] = Field(
+        default_factory=dict, description="scores before the background's increases"
+    )
+    increases: dict[Ability, int] = Field(
+        default_factory=dict, description="the background's increases: +2 and +1, or three +1"
+    )
+    skills: list[str] = Field(default_factory=list)
+    expertise: list[str] = Field(default_factory=list)
+    feats: list[str] = Field(default_factory=list, description="feats taken for levels, by id")
+    raises: list[Ability] = Field(default_factory=list, description="ability points from levels")
+    style: str = Field("", description=f"a fighting style: {', '.join(STYLES)}")
+    masteries: list[str] = Field(default_factory=list)
+    options: dict[str, str] = Field(
+        default_factory=dict, description="a feature's option, by feature"
+    )
+    metamagic: list[str] = Field(default_factory=list)
+    invocations: list[str] = Field(default_factory=list)
+    cantrips: list[str] = Field(default_factory=list)
+    spells: list[str] = Field(default_factory=list, description="prepared spells, by id")
+    armor: str | None = None
+    shield: bool | None = None
+    weapons: list[str] = Field(default_factory=list)
+    items: list[str] = Field(default_factory=list, description="magic items and gear, by id")
+    # someone out of a stat block instead
+    monster: str = Field("", description="a stat block's id, instead of a class")
+    count: int = Field(1, ge=1, le=12, description="how many of them act as this one person")
+
+
+def bad(loc: str, message: str) -> CharSpecError:
+    return CharSpecError([SpecProblem(loc=[loc], message=message)])
+
+
+def mod(score: int) -> int:
+    return (score - 10) // 2
+
+
+# --- what a class gives, read from its table -------------------------------------------------
+
+
+def _count(cell: str) -> int:
+    return 0 if cell == "—" else int(re.sub(r"\D", "", cell) or 0)
+
+
+@cache
+def class_row(name: str, level: int) -> dict[str, Any]:
+    """A class's line at `level`, its columns by name."""
+    cells = list(table("classes")[name]["table"][level - 1]["columns"])
+    num = _count
+    names = {
+        "barbarian": ("rages", "rage_damage", "masteries"), "bard": ("die", "cantrips", "prepared"),
+        "cleric": ("channel", "cantrips", "prepared"), "druid": ("wild_shape", "cantrips", "prepared"),
+        "fighter": ("second_wind", "masteries"), "monk": ("die", "focus", "speed"),
+        "paladin": ("channel", "prepared"), "ranger": ("favored", "prepared"), "rogue": ("sneak",),
+        "sorcerer": ("points", "cantrips", "prepared"),
+        "warlock": ("invocations", "cantrips", "prepared", "slots", "slot_level"),
+        "wizard": ("cantrips", "prepared"),
+    }[name]  # fmt: skip
+    out: dict[str, Any] = {}
+    for key, cell in zip(names, cells, strict=False):
+        out[key] = cell.lower() if key in ("die", "sneak") else num(cell)
+    if name in FULL or name in HALF:
+        out["spell_slots"] = [num(c) for c in cells[len(names) :]]
+    if name in ("rogue", "paladin", "ranger"):
+        out["masteries"] = 2
+    return out
+
+
+def levels(sheet: dict[str, Any]) -> dict[str, int]:
+    return dict(sheet.get("classes", {}))
+
+
+def total_level(sheet: dict[str, Any]) -> int:
+    return sum(levels(sheet).values()) or 1
+
+
+def proficiency(sheet: dict[str, Any]) -> int:
+    return 2 + (total_level(sheet) - 1) // 4
+
+
+@cache
+def _features(name: str, level: int, subclass: str) -> frozenset[str]:
+    return frozenset(
+        slug(f["name"])
+        for f in table("classes")[name]["features"]
+        if f["level"] <= level and (not f["subclass"] or slug(f["subclass"]) == subclass)
+    )
+
+
+def features(sheet: dict[str, Any]) -> frozenset[str]:
+    """Every class and subclass feature this character has, by id."""
+    out: set[str] = set(sheet.get("feats", []))
+    for name, level in levels(sheet).items():
+        out |= _features(name, level, sheet.get("subclasses", {}).get(name, ""))
+    return frozenset(out)
+
+
+def slot_table(sheet: dict[str, Any]) -> dict[str, int]:
+    """Spell slots by level, with the multiclass rule when two classes cast."""
+    own = levels(sheet)
+    casters = [c for c in own if c in FULL or c in HALF]
+    if not casters:
+        return {}
+    if len(casters) == 1:
+        slots = class_row(casters[0], own[casters[0]])["spell_slots"]
+    else:
+        level = sum(own[c] if c in FULL else (own[c] + 1) // 2 for c in casters)
+        slots = class_row("wizard", min(20, max(1, level)))["spell_slots"]
+    return {str(i): n for i, n in enumerate(slots, 1) if n}
+
+
+def pact(sheet: dict[str, Any]) -> tuple[int, int]:
+    """Pact slots and their level."""
+    level = levels(sheet).get("warlock", 0)
+    row = class_row("warlock", level) if level else {}
+    return (row.get("slots", 0), row.get("slot_level", 0))
+
+
+def resources(sheet: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """What a character can use up: `{id: {max, rest: short|long, back?}}`."""
+    own, has, pb = levels(sheet), features(sheet), proficiency(sheet)
+    a = {k: mod(v) for k, v in sheet["abilities"].items()}
+    out: dict[str, dict[str, Any]] = {}
+
+    def add(key: str, most: int, rest: str = "long", back: int = 0) -> None:
+        if most > 0:
+            out[key] = {"max": most, "rest": rest, "back": back}
+
+    if n := own.get("barbarian"):
+        add("rage", class_row("barbarian", n)["rages"], back=1)
+        if "intimidating-presence" in has:
+            add("intimidating-presence", 1)
+    if n := own.get("bard"):
+        add("bardic-inspiration", max(1, a["cha"]), "short" if n >= 5 else "long")
+    for name in ("cleric", "paladin"):
+        if n := own.get(name):
+            add(f"channel-divinity-{name}", class_row(name, n)["channel"], back=1)
+    if "divine-intervention" in has:
+        add("divine-intervention", 1)
+    if n := own.get("druid"):
+        add("wild-shape", class_row("druid", n)["wild_shape"], back=1)
+        if "natural-recovery" in has:
+            add("natural-recovery", 1)
+    if n := own.get("fighter"):
+        add("second-wind", class_row("fighter", n)["second_wind"], back=1)
+        add("action-surge", (n >= 2) + (n >= 17), "short")
+        add("indomitable", (n >= 9) + (n >= 13) + (n >= 17))
+    if n := own.get("monk"):
+        add("focus", class_row("monk", n)["focus"], "short")
+        if n >= 2:
+            add("uncanny-metabolism", 1)
+        if "wholeness-of-body" in has:
+            add("wholeness-of-body", max(1, a["wis"]))
+    if n := own.get("paladin"):
+        add("lay-on-hands", 5 * n)
+        if n >= 2:
+            add("free:divine-smite", 1)
+        if n >= 5:
+            add("free:find-steed", 1)
+    if n := own.get("ranger"):
+        add("free:hunters-mark", class_row("ranger", n)["favored"])
+        if n >= 10:
+            add("tireless", max(1, a["wis"]))
+        if n >= 14:
+            add("natures-veil", max(1, a["wis"]))
+    if own.get("rogue", 0) >= 20:
+        add("stroke-of-luck", 1, "short")
+    if n := own.get("sorcerer"):
+        add("innate-sorcery", 2)
+        add("sorcery-points", class_row("sorcerer", n)["points"])
+        if n >= 5:
+            add("sorcerous-restoration", 1)
+        if n >= 14:
+            add("dragon-wings", 1)
+    if n := own.get("warlock"):
+        if n >= 2:
+            add("magical-cunning", 1)
+        if n >= 6:
+            add("dark-ones-own-luck", max(1, a["cha"]))
+        if n >= 14:
+            add("hurl-through-hell", 1)
+        for level, at in ((6, 11), (7, 13), (8, 15), (9, 17)):
+            if n >= at:
+                add(f"arcanum-{level}", 1)
+    if n := own.get("wizard"):
+        add("arcane-recovery", 1)
+        if n >= 20:
+            add("signature-spells", 2, "short")
+    species, lineage = sheet.get("species", ""), sheet.get("lineage", "")
+    if species == "dragonborn":
+        add("breath-weapon", pb)
+        if total_level(sheet) >= 5:
+            add("draconic-flight", 1)
+    if species == "dwarf":
+        add("stonecunning", pb)
+    if species == "goliath":
+        add(f"giant:{lineage or 'stone'}", pb)
+        if total_level(sheet) >= 5:
+            add("large-form", 1)
+    if species == "orc":
+        add("adrenaline-rush", pb, "short")
+        add("relentless-endurance", 1)
+    if species in ("elf", "tiefling"):
+        for spell_id, at in zip(_LINEAGES[species].get(lineage, ())[1:], (3, 5), strict=False):
+            if total_level(sheet) >= at:
+                add(f"free:{spell_id}", 1)
+    for spell_id in sheet.get("initiate", [])[:1]:
+        add(f"free:{spell_id}", 1)
+    if "boon-of-fate" in has:
+        add("improve-fate", 1, "short")
+    return out
+
+
+def always_prepared(sheet: dict[str, Any]) -> list[str]:
+    out: list[str] = []
+    for name, level in levels(sheet).items():
+        sub = sheet.get("subclasses", {}).get(name, "")
+        for gives in (_CLASS_ALWAYS.get(name, {}), _ALWAYS.get(sub, {})):
+            out += [s for at, ids in gives.items() if level >= at for s in ids.split()]
+    given = _LINEAGES.get(sheet.get("species", ""), {}).get(sheet.get("lineage", ""), ())
+    for spell_id, at in zip(given, (1, 3, 5), strict=False):
+        if spell_id and total_level(sheet) >= at:
+            out.append(spell_id)
+    if sheet.get("species") == "tiefling":
+        out.append("thaumaturgy")
+    return list(dict.fromkeys([*out, *sheet.get("initiate", [])]))
+
+
+def castable(sheet: dict[str, Any]) -> dict[str, str]:
+    """Every spell this character can cast, with the ability it's cast with."""
+    if not sheet.get("classes"):
+        return {}
+    out: dict[str, str] = {}
+    own = levels(sheet)
+    best = max(("int", "wis", "cha"), key=lambda a: sheet["abilities"][a])
+    for spell_id in [
+        *sheet.get("cantrips", []),
+        *sheet.get("prepared", []),
+        *always_prepared(sheet),
+    ]:
+        if spell_id not in table("spells"):
+            continue
+        by = [c for c in own if c in CASTING and spell_id in class_spells(c)]
+        fallback = [c for c in own if c in CASTING]
+        out[spell_id] = CASTING[(by or fallback)[0]] if by or fallback else best
+    return out
+
+
+# --- making one ------------------------------------------------------------------------------
+
+
+def _pick(given: list[str], allowed: list[str], n: int, what: str, loc: str) -> list[str]:
+    ids = [slug(g) for g in given]
+    wrong = [g for g in ids if g not in allowed]
+    if wrong:
+        raise bad(loc, f"{', '.join(wrong)}: not among this character's {what}")
+    if len(set(ids)) > n:
+        raise bad(loc, f"at most {n} {what}")
+    return (
+        list(dict.fromkeys([*ids, *allowed]))[:n] if len(set(ids)) < n else list(dict.fromkeys(ids))
+    )
+
+
+def class_skills(name: str) -> tuple[int, list[str]]:
+    text = table("classes")[name]["traits"]["Skill Proficiencies"]
+    m = re.search(r"(\d)", text)
+    listed = [s for s in SKILLS if re.search(rf"\b{s.replace('-', '.')}\b", text.lower())]
+    return int(m[1]) if m else 2, listed or list(SKILLS)
+
+
+def hit_die(name: str) -> int:
+    m = re.search(r"D(\d+)", table("classes")[name]["traits"]["Hit Point Die"])
+    return int(m[1]) if m else 8
+
+
+def known_spells(name: str, level: int) -> tuple[int, int, int]:
+    """Cantrips, prepared spells and the highest spell level of a class at `level`."""
+    row = class_row(name, level)
+    top = row.get("slot_level") or len([n for n in row.get("spell_slots", []) if n])
+    return row.get("cantrips", 0), row.get("prepared", 0), top
+
+
+def _spells(
+    name: str, level: int, cantrips: list[str], spells: list[str], skip: list[str]
+) -> tuple[list[str], list[str]]:
+    n_cantrips, n_spells, top = known_spells(name, level)
+    listed = class_spells(name)
+    groups = [g.split() for g in _SPELLS[name].split("/")]
+    ours = {s: lv for s, lv in listed.items() if s not in skip}
+    first = [s for s in groups[0] if ours.get(s) == 0]
+    rest = [s for s, lv in ours.items() if lv == 0 and s not in first]
+    got_cantrips = _pick(cantrips, first + rest, n_cantrips, f"{name} cantrips", "cantrips")
+    usual = [s for g in groups[1 : top + 1][::-1] for s in g if s in ours]
+    # the lower ones keep a place: two of each level before a third of any
+    by_level = [[s for s in g if s in ours] for g in groups[1 : top + 1]]
+    spread = [g[i] for i in range(4) for g in by_level[::-1] if i < len(g)]
+    allowed = [s for s, lv in ours.items() if 0 < lv <= top]
+    order = list(dict.fromkeys([*spread, *usual, *allowed]))
+    return got_cantrips, _pick(
+        spells, order, n_spells, f"{name} spells of level 1 to {top}", "spells"
+    )
+
+
+def build(spec: Spec, rng: Rng) -> dict[str, Any]:
+    """A sheet from a spec; refuses what the rules don't allow."""
+    name = slug(spec.class_ or "fighter")
+    if name not in CLASSES:
+        raise bad("class", f"{spec.class_!r}: one of {', '.join(CLASSES)}")
+    species, lineage = slug(spec.species), slug(spec.lineage)
+    if species not in SPECIES:
+        raise bad("species", f"{spec.species!r}: one of {', '.join(SPECIES)}")
+    if species in _LINEAGES:
+        lineage = lineage or next(iter(_LINEAGES[species]))
+        if lineage not in _LINEAGES[species]:
+            raise bad("lineage", f"{spec.lineage!r}: one of {', '.join(_LINEAGES[species])}")
+    elif lineage:
+        raise bad("lineage", f"a {species} has none")
+    order = _ARRAY[name].split()
+    background = slug(spec.background) or next(
+        (
+            b
+            for b in ("soldier", "criminal", "sage", "acolyte")
+            if order[0] in _background(b)["abilities"]
+        ),
+        "soldier",
+    )
+    if background not in BACKGROUNDS:
+        raise bad("background", f"{spec.background!r}: one of {', '.join(BACKGROUNDS)}")
+    bg = _background(background)
+    scores = {a: s for a, s in zip(order, (15, 14, 13, 12, 10, 8), strict=True)}
+    if spec.abilities:
+        scores = _scores(
+            {**dict.fromkeys(ABILITIES, 8), **{str(k): v for k, v in spec.abilities.items()}}
+        )
+    raises = dict(spec.increases)
+    if not raises:
+        best = sorted(bg["abilities"], key=lambda a: order.index(a))
+        raises = {best[0]: 2, best[1]: 1}
+    if sorted(raises.values()) not in ([1, 2], [1, 1, 1]) or not set(raises) <= set(
+        bg["abilities"]
+    ):
+        raise bad("increases", f"+2 and +1, or three +1, among {', '.join(bg['abilities'])}")
+    for a, n in raises.items():
+        scores[a] = min(20, scores[a] + n)
+    classes = {name: spec.level}
+    for other, n in spec.multiclass.items():
+        other = slug(other)
+        if other not in CLASSES or other == name or n < 1:
+            raise bad("multiclass", f"{other!r}: another class, with at least one level")
+        classes[other] = n
+    if sum(classes.values()) > 20:
+        raise bad("multiclass", "at most 20 levels in all")
+    if len(classes) > 1:
+        for c in classes:
+            if problem := multiclass_problem(c, scores):
+                raise bad("multiclass", problem)
+    n_skills, allowed = class_skills(name)
+    n_extra = (
+        (species == "human")
+        + (species == "elf")
+        + (3 if "bard" in classes and classes["bard"] >= 3 else 0)
+    )
+    n_extra += "barbarian" in classes and classes["barbarian"] >= 3
+    have = list(bg["skills"])
+    usual = [s for s in ("perception", "insight", "athletics", "stealth", "arcana") if s in allowed]
+    asked = [slug(s) for s in spec.skills if slug(s) not in have]
+    wrong = [s for s in asked if s not in SKILLS]
+    if wrong:
+        raise bad("skills", f"{', '.join(wrong)}: not a skill")
+    if len(asked) > n_skills + n_extra:
+        raise bad("skills", f"at most {n_skills + n_extra} beside the background's")
+    if len([s for s in asked if s not in allowed]) > n_extra:
+        raise bad("skills", f"{n_skills} of them from {', '.join(allowed)}")
+    fill = [s for s in [*usual, *allowed, *SKILLS] if s not in have and s not in asked]
+    skills = [*have, *asked, *fill][: len(have) + n_skills + n_extra]
+    kit = _KIT[name]
+    armor = kit.get("armor") if spec.armor is None else slug(spec.armor) or None
+    if armor and armor not in table("armor"):
+        raise bad("armor", f"{spec.armor!r}: not armour")
+    weapons = [slug(w) for w in spec.weapons] or list(kit["weapons"])
+    for w in weapons:
+        if w not in table("weapons"):
+            raise bad("weapons", f"{w!r}: not a weapon")
+    for item in spec.items:
+        if not (find("magic_items", item) or find("gear", item)):
+            raise bad("items", f"{item!r}: not a thing the rules know")
+    sheet: dict[str, Any] = {
+        "kind": "character", "classes": classes, "species": species, "lineage": lineage,
+        "background": background, "abilities": scores, "skills": skills, "expertise": [],
+        "subclasses": {}, "feats": [], "feat_log": [], "options": {slug(k): slug(v) for k, v in spec.options.items()},
+        "style": [], "masteries": [], "metamagic": [], "invocations": [], "initiate": [],
+        "cantrips": [], "prepared": [], "armor": armor,
+        "shield": kit.get("shield", False) if spec.shield is None else spec.shield,
+        "weapons": weapons, "wielded": weapons[0], "items": [slug(i) for i in spec.items],
+        "attuned": [], "pack": {"potion-of-healing": 1}, "gold": kit["gold"],
+        "xp": XP[sum(classes.values()) - 1], "wins": 0, "levels_ready": 0,
+        "temp": 0, "exhaustion": 0, "inspiration": species == "human", "conditions": [], "lasting": [],
+        "deaths": [0, 0], "dead": False, "rolls": 0,
+    }  # fmt: skip
+    feat = bg["feat"]
+    sheet["feats"].append(slug(feat.split("(")[0]))
+    if "(" in feat:
+        listed = slug(feat.split("(")[1])
+        cast = [s for s in _SPELLS[listed].split() if s != "/"]
+        sheet["initiate"] = [
+            *[s for s in cast if table("spells")[s]["level"] == 1][:1],
+            *[s for s in cast if table("spells")[s]["level"] == 0][:2],
+        ]
+    if species == "human":
+        sheet["feats"].append("alert" if "alert" not in sheet["feats"] else "savage-attacker")
+    _grow(sheet, spec)
+    for a in spec.raises:
+        sheet["abilities"][a] = min(20, sheet["abilities"][a] + 1)
+    sheet["hp"] = sheet["max_hp"] = max_hp(sheet)
+    sheet["hit_dice"] = dict(classes)
+    sheet["slots"] = slot_table(sheet)
+    sheet["pact"] = pact(sheet)[0]
+    sheet["uses"] = {k: r["max"] for k, r in resources(sheet).items()}
+    return sheet
+
+
+def multiclass_problem(name: str, scores: dict[str, int]) -> str:
+    text = table("classes")[name]["traits"]["Primary Ability"].lower()
+    need = [a for a in ABILITIES if {"str": "strength", "dex": "dexterity", "con": "constitution",
+            "int": "intelligence", "wis": "wisdom", "cha": "charisma"}[a] in text]  # fmt: skip
+    ok = (
+        any(scores[a] >= 13 for a in need) if " or " in text else all(scores[a] >= 13 for a in need)
+    )
+    return "" if ok else f"{name} needs 13 in {(' or ' if ' or ' in text else ' and ').join(need)}"
+
+
+_COST = {8: 0, 9: 1, 10: 2, 11: 3, 12: 4, 13: 5, 14: 7, 15: 9}
+
+
+def _scores(scores: dict[str, int]) -> dict[str, int]:
+    """The standard array, 27 points, or anything rolled on 4d6 (3 to 18)."""
+    if any(not 3 <= s <= 18 for s in scores.values()):
+        raise bad("abilities", "each score is 3 to 18 before the background's increases")
+    return dict(scores)
+
+
+def points_spent(scores: dict[str, int]) -> int | None:
+    """What a set of scores costs of the 27 points; None when points can't buy it."""
+    return (
+        sum(_COST[s] for s in scores.values()) if all(s in _COST for s in scores.values()) else None
+    )
+
+
+@cache
+def _background(name: str) -> dict[str, Any]:
+    row = next(r for r in rows("origins") if slug(r["name"]) == name)
+    f = {t.split(":", 1)[0]: t.split(":", 1)[1].strip() for t in row["text"] if ":" in t}
+    return {
+        "abilities": [a[:3].lower() for a in f["Ability Scores"].split(", ")],
+        "feat": f["Feat"].split(" (see")[0],
+        "skills": [slug(s) for s in f["Skill Proficiencies"].split(" and ")],
+    }
+
+
+def _grow(sheet: dict[str, Any], spec: Spec | None = None) -> None:
+    """What the levels a sheet has give it, for whatever the player hasn't said."""
+    spec = spec or Spec.model_validate({})
+    for name, level in levels(sheet).items():
+        if level >= 3:
+            sheet["subclasses"][name] = SUBCLASS[name]
+        if name in CASTING:
+            mine = class_spells(name)
+            only = len([c for c in levels(sheet) if c in CASTING]) == 1
+            given = always_prepared(sheet)
+            sheet["cantrips"] = [s for s in sheet["cantrips"] if s not in given]
+            sheet["prepared"] = [s for s in sheet["prepared"] if s not in given]
+            asked_c = [slug(s) for s in spec.cantrips if slug(s) not in given]
+            asked_c = asked_c or [s for s in sheet["cantrips"] if s in mine]
+            asked_s = [slug(s) for s in spec.spells if slug(s) not in given]
+            asked_s = asked_s or [s for s in sheet["prepared"] if s in mine]
+            if not only:
+                asked_c = [s for s in asked_c if s in mine]
+                asked_s = [s for s in asked_s if s in mine]
+            got_c, got_s = _spells(name, level, asked_c, asked_s, given)
+            sheet["cantrips"] = list(dict.fromkeys([*sheet["cantrips"], *got_c]))
+            sheet["prepared"] = list(dict.fromkeys([*sheet["prepared"], *got_s]))
+        if n := class_row(name, level).get("masteries"):
+            asked = [slug(m) for m in spec.masteries] or sheet["masteries"]
+            allowed = list(dict.fromkeys([*sheet["weapons"], *table("weapons")]))
+            sheet["masteries"] = _pick(
+                asked, allowed, max(n, len(sheet["masteries"])), "weapons", "masteries"
+            )
+        styled = (name == "fighter") + (name == "fighter" and level >= 7)
+        styled += name in HALF and level >= 2
+        if styled:
+            usual = (
+                ["archery", "defense"] if name == "ranger" else ["defense", "great-weapon-fighting"]
+            )
+            asked = [spec.style] if spec.style else sheet["style"]
+            sheet["style"] = _pick(asked, [*usual, *STYLES], styled, "fighting styles", "style")
+        if name == "sorcerer" and level >= 2:
+            n = 2 + 2 * (level >= 10) + 2 * (level >= 17)
+            sheet["metamagic"] = _pick(
+                spec.metamagic or sheet["metamagic"],
+                ["quickened", "empowered", "heightened", "twinned", *METAMAGIC], n, "Metamagic options", "metamagic",
+            )  # fmt: skip
+        if name == "warlock":
+            allowed = [i for i, at in INVOCATIONS.items() if level >= at]
+            n = min(class_row(name, level)["invocations"], len(allowed))
+            sheet["invocations"] = _pick(
+                spec.invocations or sheet["invocations"], allowed, n, "invocations", "invocations"
+            )
+        for want, option in (("divine-order", "protector"), ("primal-order", "warden"),
+                            ("blessed-strikes", "divine-strike"), ("elemental-fury", "primal-strike"),
+                            ("hunters-prey", "colossus-slayer"),
+                            ("defensive-tactics", "multiattack-defense")):  # fmt: skip
+            if want in features(sheet):
+                sheet["options"].setdefault(want, option)
+    n_expert = 0
+    own = levels(sheet)
+    n_expert += 2 * (own.get("rogue", 0) >= 1) + 2 * (own.get("rogue", 0) >= 6)
+    n_expert += 2 * (own.get("bard", 0) >= 2) + 2 * (own.get("bard", 0) >= 9)
+    n_expert += (
+        (own.get("ranger", 0) >= 2) + 2 * (own.get("ranger", 0) >= 9) + (own.get("wizard", 0) >= 2)
+    )
+    if n_expert:
+        usual_e = [s for s in ("stealth", "perception", "arcana") if s in sheet["skills"]]
+        sheet["expertise"] = _pick(
+            spec.expertise or sheet["expertise"], [*usual_e, *sheet["skills"]],
+            min(n_expert, len(sheet["skills"])), "skills you're proficient in", "expertise",
+        )  # fmt: skip
+    # feats for levels: ability points unless a feat is named
+    due = sum(
+        1
+        for name, level in own.items()
+        for f in table("classes")[name]["table"][:level]
+        if "Ability Score Improvement" in f["features"] or "Epic Boon" in f["features"]
+    )
+    asked_f = [slug(f) for f in spec.feats]
+    for f in asked_f:
+        if f not in table("feats"):
+            raise bad("feats", f"{f!r}: not a feat")
+        if f.startswith("boon-") and total_level(sheet) < 19:
+            raise bad("feats", f"{f} needs level 19")
+    if len(asked_f) > due:
+        raise bad("feats", f"at most {due} at this level")
+    raises = len(spec.raises)
+    if raises > 2 * (due - len(asked_f)):
+        raise bad("raises", f"at most {2 * (due - len(asked_f))} points")
+    for f in asked_f:
+        take_feat(sheet, f)
+    order = _ARRAY[next(iter(own))].split()
+    while len(sheet["feat_log"]) * 2 + raises < 2 * due:
+        left = 2 * due - len(sheet["feat_log"]) * 2 - raises
+        if left == 1:
+            break
+        boon = any(f.startswith("boon-") for f in sheet["feats"])
+        if left == 2 and total_level(sheet) >= 19 and not boon:
+            take_feat(sheet, "boon-of-combat-prowess")
+            continue
+        at = dict(sheet["abilities"])
+        points = []
+        for _ in range(2):
+            points.append(next((x for x in order if at[x] < 20), order[0]))
+            at[points[-1]] += 1
+        take_feat(sheet, "ability-score-improvement", points)
+    if own.get("barbarian", 0) >= 20 and not sheet.get("capstone"):
+        for a in ("str", "con"):
+            sheet["abilities"][a] = min(25, sheet["abilities"][a] + 4)
+        sheet["capstone"] = True
+    if own.get("monk", 0) >= 20 and not sheet.get("capstone"):
+        for a in ("dex", "wis"):
+            sheet["abilities"][a] = min(25, sheet["abilities"][a] + 4)
+        sheet["capstone"] = True
+
+
+def take_feat(sheet: dict[str, Any], feat: str, raises: list[str] | None = None) -> None:
+    order = _ARRAY[next(iter(levels(sheet)))].split()
+    if feat == "ability-score-improvement":
+        for a in raises or [order[0], order[0]]:
+            sheet["abilities"][a] = min(20, sheet["abilities"][a] + 1)
+    else:
+        sheet["feats"].append(feat)
+        allowed = [
+            a
+            for a in order
+            if feat not in ("grappler", "boon-of-irresistible-offense") or a in ("str", "dex")
+        ]
+        top = 30 if feat.startswith("boon-") else 20
+        if feat.startswith("boon-") or feat == "grappler":
+            a = (raises or allowed)[0]
+            sheet["abilities"][a] = min(top, sheet["abilities"][a] + 1)
+    sheet["feat_log"].append(feat)
+
+
+def max_hp(sheet: dict[str, Any]) -> int:
+    """The fixed hit points of the rules: the die at level 1, its average after."""
+    con = mod(sheet["abilities"]["con"])
+    total = 0
+    for i, (name, level) in enumerate(levels(sheet).items()):
+        die = hit_die(name)
+        total += (die + con if i == 0 else 0) + (level - (i == 0)) * (die // 2 + 1 + con)
+    if sheet.get("species") == "dwarf":
+        total += total_level(sheet)
+    if "draconic-resilience" in features(sheet):
+        total += levels(sheet)["sorcerer"]
+    return max(total_level(sheet), total) + int(sheet.get("max_hp_bonus", 0))
+
+
+# --- resting and growing ---------------------------------------------------------------------
+
+
+def dice_for(sheet: dict[str, Any]) -> Rng:
+    """Dice for what is rolled off a beat (a rest, a choice), where the port hands none: seeded from
+    the sheet itself, so the same choice on the same sheet always rolls the same."""
+    import hashlib
+    import json
+
+    sheet["rolls"] = int(sheet.get("rolls", 0)) + 1
+    raw = json.dumps(sheet, sort_keys=True).encode()
+    return Rng(int.from_bytes(hashlib.sha256(raw).digest()[:8], "big"))
+
+
+def short_rest(sheet: dict[str, Any], spend: int | None = None) -> dict[str, Any]:
+    """An hour: hit dice while they help (or `spend` of them), and what a short rest gives back."""
+    rng = dice_for(sheet)
+    con = mod(sheet["abilities"]["con"])
+    top = effective_max(sheet)
+    left = spend if spend is not None else 99
+    for name in sorted(sheet["hit_dice"], key=hit_die, reverse=True):
+        while sheet["hit_dice"][name] > 0 and left > 0 and sheet["hp"] < top:
+            sheet["hit_dice"][name] -= 1
+            left -= 1
+            sheet["hp"] = min(top, sheet["hp"] + max(1, rng.die(hit_die(name)) + con))
+    have = resources(sheet)
+    for key, r in have.items():
+        now = sheet["uses"].get(key, 0)
+        sheet["uses"][key] = r["max"] if r["rest"] == "short" else min(r["max"], now + r["back"])
+    sheet["pact"] = pact(sheet)[0]
+    if sheet["uses"].get("arcane-recovery"):
+        if _recover_slots(sheet, (levels(sheet)["wizard"] + 1) // 2):
+            sheet["uses"]["arcane-recovery"] = 0
+    if sheet["uses"].get("natural-recovery"):
+        if _recover_slots(sheet, (levels(sheet)["druid"] + 1) // 2):
+            sheet["uses"]["natural-recovery"] = 0
+    if (
+        sheet["uses"].get("sorcerous-restoration")
+        and sheet["uses"].get("sorcery-points", 0) < have["sorcery-points"]["max"]
+    ):
+        gain = levels(sheet)["sorcerer"] // 2
+        sheet["uses"]["sorcery-points"] = min(
+            have["sorcery-points"]["max"], sheet["uses"]["sorcery-points"] + gain
+        )
+        sheet["uses"]["sorcerous-restoration"] = 0
+    if "tireless" in features(sheet) and sheet["exhaustion"]:
+        sheet["exhaustion"] -= 1
+    sheet["lasting"] = [e for e in sheet["lasting"] if e.get("rounds", 0) > 600]
+    sheet["temp"] = sheet.get("temp", 0)
+    return sheet
+
+
+def _recover_slots(sheet: dict[str, Any], budget: int) -> bool:
+    top, got = slot_table(sheet), False
+    for level in range(min(5, budget), 0, -1):
+        key = str(level)
+        while budget >= level and sheet["slots"].get(key, 0) < top.get(key, 0):
+            sheet["slots"][key] = sheet["slots"].get(key, 0) + 1
+            budget -= level
+            got = True
+    return got
+
+
+def long_rest(sheet: dict[str, Any]) -> dict[str, Any]:
+    if sheet.get("dead"):
+        return sheet
+    sheet["lasting"] = [e for e in sheet["lasting"] if e.get("rounds", 0) > 4800]
+    sheet["hp"] = effective_max(sheet)
+    sheet["temp"] = 0
+    sheet["hit_dice"] = dict(levels(sheet))
+    sheet["slots"], sheet["pact"] = slot_table(sheet), pact(sheet)[0]
+    sheet["uses"] = {k: r["max"] for k, r in resources(sheet).items()}
+    sheet["exhaustion"] = max(0, sheet["exhaustion"] - 1)
+    sheet["conditions"], sheet["deaths"] = [], [0, 0]
+    if sheet["species"] == "human":
+        sheet["inspiration"] = True
+    return sheet
+
+
+def effective_max(sheet: dict[str, Any]) -> int:
+    extra = sum(
+        m.get("v", 0)
+        for e in sheet.get("lasting", [])
+        for m in e.get("mods", [])
+        if m["k"] == "max_hp"
+    )
+    return max(1, int(sheet["max_hp"]) + int(extra))
+
+
+def level_up(sheet: dict[str, Any], name: str, answer: dict[str, Any]) -> dict[str, Any]:
+    """One more level in `name`, with the answers a level asks for (or the usual ones)."""
+    name = slug(name) or next(iter(levels(sheet)))
+    if name not in CLASSES:
+        raise bad("class", f"one of {', '.join(CLASSES)}")
+    if total_level(sheet) >= 20:
+        raise bad("class", "level 20 is the last")
+    if name not in levels(sheet):
+        for c in (*levels(sheet), name):
+            if problem := multiclass_problem(c, sheet["abilities"]):
+                raise bad("class", problem)
+    before = resources(sheet)
+    slots, pact_n = slot_table(sheet), pact(sheet)[0]
+    sheet["classes"][name] = sheet["classes"].get(name, 0) + 1
+    asked: dict[str, Any] = {
+        k: answer[k]
+        for k in (
+            "cantrips",
+            "spells",
+            "expertise",
+            "metamagic",
+            "invocations",
+            "masteries",
+            "style",
+            "options",
+        )
+        if answer.get(k)
+    }
+    sheet["options"].update({slug(k): slug(str(v)) for k, v in asked.pop("options", {}).items()})
+    if feat := slug(str(answer.get("feat", ""))):
+        due = table("classes")[name]["table"][sheet["classes"][name] - 1]["features"]
+        if "Ability Score Improvement" not in due and "Epic Boon" not in due:
+            raise bad("feat", "this level gives none")
+        if feat not in table("feats"):
+            raise bad("feat", f"{feat!r}: not a feat")
+        if feat.startswith("boon-") and total_level(sheet) < 19:
+            raise bad("feat", "an epic boon needs level 19")
+        raises = [str(a) for a in answer.get("raises", [])]
+        if len(raises) > 2 or any(a not in ABILITIES for a in raises):
+            raise bad("raises", "one or two abilities, by their short names")
+        take_feat(
+            sheet,
+            feat,
+            raises * 2
+            if len(raises) == 1 and feat == "ability-score-improvement"
+            else raises or None,
+        )
+    _grow(sheet, Spec.model_validate(asked))
+    top = max_hp(sheet)
+    sheet["hp"] = min(effective_max({**sheet, "max_hp": top}), sheet["hp"] + top - sheet["max_hp"])
+    sheet["max_hp"] = top
+    sheet["hit_dice"][name] = sheet["hit_dice"].get(name, 0) + 1
+    for key, n in slot_table(sheet).items():
+        sheet["slots"][key] = sheet["slots"].get(key, 0) + max(0, n - slots.get(key, 0))
+    sheet["pact"] = sheet.get("pact", 0) + max(0, pact(sheet)[0] - pact_n)
+    for key, r in resources(sheet).items():
+        gained = r["max"] - before.get(key, {"max": 0})["max"]
+        sheet["uses"][key] = sheet["uses"].get(key, 0) + max(0, gained)
+    return sheet

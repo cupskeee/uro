@@ -1,0 +1,3403 @@
+"""The fight: turns, attacks, saves, damage, conditions, movement, reactions, spells.
+
+`Play` holds a copy of the fight's state and the dice, and changes the copy; the ruleset hands the
+result back. Nothing here keeps anything between calls, so a fight replays from its choices.
+
+Who asks for what: a player's turn comes in as one or more steps (`step`), a creature's turn is
+planned by `uro_5e.planner`. Both end up in the same methods.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from pydantic import Field
+from uro_core.rulesets.base import ActionRefused, EncounterState
+from uro_core.rulesets.rng import Rng
+
+from uro_5e import character as ch
+from uro_5e import grid
+from uro_5e.bodies import (
+    REACTIONS,
+    Body,
+    Eff,
+    Mod,
+    attacks_of,
+    from_character,
+    from_monster,
+    spell_numbers,
+    weapon_act,
+)
+from uro_5e.compile import Act, Op, spell
+from uro_5e.compile import monster as stat_of
+from uro_5e.content import cr_value, rows, table
+
+Cell = tuple[int, int]
+ALLY = {"adv": "Advantage", "dis": "Disadvantage"}
+OUT = ("incapacitated", "paralyzed", "petrified", "stunned", "unconscious", "banished")
+
+
+_UNLIVING = ("construct", "undead", "elemental")
+
+
+class Refused(ActionRefused):
+    """A step the rules don't allow now, in words for the player."""
+
+
+class Zone(EncounterState):
+    encounter_id: str = ""
+    id: int
+    name: str
+    spell: str = ""
+    source: str
+    team: str
+    level: int = 0
+    dc: int = 0
+    cells: list[Cell] = Field(default_factory=list)
+    at: Cell = (0, 0)
+    spec: dict[str, Any] = Field(default_factory=dict)
+    area: dict[str, Any] = Field(default_factory=dict)
+    who: str = "any"
+    act: Act | None = None
+    rounds: int = 0
+    conc: str = ""
+    touched: list[str] = Field(default_factory=list)
+    dealt: int = 0
+    turns: int = 0
+
+
+class Fight(EncounterState):
+    bodies: dict[str, Body] = Field(default_factory=dict)
+    order: list[str] = Field(default_factory=list)
+    turn: int = 0
+    round: int = 1
+    ground: str = ""
+    walls: list[Cell] = Field(default_factory=list)
+    rough: list[Cell] = Field(default_factory=list)
+    zones: list[Zone] = Field(default_factory=list)
+    count: int = 0
+    started: bool = False
+    last: list[str] = Field(default_factory=list)
+
+
+_DICE = re.compile(r"([+-]?)(\d+)(?:d(\d+))?")
+
+
+class Play:
+    def __init__(self, st: Fight, rng: Rng) -> None:
+        self.st = st.model_copy(deep=True)
+        self.rng = rng
+        self.log: list[str] = []
+        self.rolls: dict[str, list[dict[str, Any]]] = {}
+        self.depth = 0
+        self.shared: dict[str, int] | None = None  # an area's damage is rolled once for everyone
+
+    # --- small things ----------------------------------------------------------------------
+
+    def b(self, body_id: str) -> Body:
+        return self.st.bodies[body_id]
+
+    def say(self, text: str) -> None:
+        self.log.append(text)
+
+    def next_id(self) -> int:
+        self.st.count += 1
+        return self.st.count
+
+    def alive(self) -> list[Body]:
+        return [b for b in self.st.bodies.values() if b.up]
+
+    def foes(self, me: Body) -> list[Body]:
+        team = self.team(me)
+        return [b for b in self.alive() if self.team(b) != team and not self.away(b)]
+
+    def allies(self, me: Body) -> list[Body]:
+        team = self.team(me)
+        return [
+            b
+            for b in self.st.bodies.values()
+            if self.team(b) == team and not (b.dead or b.fled or b.gone)
+        ]
+
+    def team(self, b: Body) -> str:
+        for e in b.effects:
+            if e.dominated and e.source in self.st.bodies:
+                return self.st.bodies[e.source].team
+        return b.team
+
+    def away(self, b: Body) -> bool:
+        return self.is_(b, "banished") or any(m["k"] == "ethereal" for m in self.mods(b))
+
+    def size(self, b: Body) -> int:
+        grown = sum(m["v"] for m in self.mods(b) if m["k"] == "size")
+        order = list(grid.SIZE)
+        at = min(len(order) - 1, max(0, order.index(b.size) + grown))
+        return grid.SIZE[order[at]]
+
+    def gap(self, a: Body, b: Body) -> int:
+        return grid.gap(a.pos, grid.SIZE[a.size], b.pos, grid.SIZE[b.size])
+
+    # --- modifiers -------------------------------------------------------------------------
+
+    def mods(self, b: Body) -> list[Mod]:
+        out = list(b.passive)
+        for e in b.effects:
+            out += e.mods
+        for z in self.st.zones:
+            if z.spec.get("mods") and z.team == b.team and self.in_zone(b, z):
+                out += z.spec["mods"]
+        for ally in self.st.bodies.values():
+            if ally.team == b.team and ally.up and not self.any(ally, OUT):
+                for m in ally.passive:
+                    if m["k"] == "ally_aura" and (
+                        ally.id == b.id or self.gap(ally, b) <= m["feet"]
+                    ):
+                        out += m["mods"]
+        return out
+
+    def is_(self, b: Body, condition: str) -> bool:
+        if condition in ("incapacitated",):
+            return self.any(b, OUT)
+        return any(condition in e.conditions for e in b.effects) or (
+            condition == "unconscious" and b.hp <= 0
+        )
+
+    def any(self, b: Body, names: tuple[str, ...]) -> bool:
+        return b.hp <= 0 or any(c in names for e in b.effects for c in e.conditions)
+
+    def immune_to(self, b: Body, condition: str) -> bool:
+        for m in self.mods(b):
+            if m["k"] == "condition_immune" and m["name"] == condition:
+                return True
+        if b.sheet.get("classes") and condition in ("charmed", "frightened"):
+            return "mindless-rage" in b.traits and self.raging(b)
+        return False
+
+    def raging(self, b: Body) -> bool:
+        return any(e.name == "Rage" for e in b.effects)
+
+    def eff(self, b: Body, name: str) -> Eff | None:
+        return next((e for e in b.effects if e.name == name), None)
+
+    # --- dice ------------------------------------------------------------------------------
+
+    def roll(self, expr: str, *, crit: bool = False, top: bool = False, low: int = 0) -> int:
+        total = 0
+        for sign, n, sides in _DICE.findall(expr.replace(" ", "")):
+            if sides:
+                count = int(n) * (2 if crit else 1)
+                got = sum(
+                    int(sides) if top else max(low, self.rng.die(int(sides))) for _ in range(count)
+                )
+            else:
+                got = int(n)
+            total += -got if sign == "-" else got
+        return total
+
+    def d20(self, b: Body, adv: bool, dis: bool) -> tuple[int, list[int]]:
+        dice = [self.rng.d20()]
+        if adv != dis:
+            dice.append(self.rng.d20())
+        if any(m["k"] == "lucky" for m in self.mods(b)):
+            dice = [self.rng.d20() if d == 1 else d for d in dice]
+        return (max(dice) if adv and not dis else min(dice) if dis and not adv else dice[0]), dice
+
+    def show(
+        self,
+        b: Body,
+        what: str,
+        dice: list[int],
+        bonus: int,
+        against: int,
+        band: str,
+        parts: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.rolls.setdefault(b.owner, []).append(
+            {
+                "stat": what,
+                "dice": dice,
+                "modifier": bonus,
+                "total": (max(dice) if band.endswith("^") else dice[0]) + bonus if dice else bonus,
+                "against": against,
+                "band": band.rstrip("^"),
+                **({"parts": parts} if parts else {}),
+            }
+        )
+
+    def lean(self, b: Body, on: str, *more: str) -> tuple[bool, bool]:
+        """Advantage and disadvantage from a body's own modifiers, for a kind of roll."""
+        keys = {on, *more}
+        adv = dis = False
+        for e in [None, *b.effects]:
+            for m in b.passive if e is None else e.mods:
+                if m["k"] not in ("adv", "dis") or m.get("on") not in keys:
+                    continue
+                if m.get("if") == "bloodied" and b.hp * 2 > b.max_hp:
+                    continue
+                adv, dis = adv or m["k"] == "adv", dis or m["k"] == "dis"
+                if m.get("once") and e is not None:
+                    e.mods = [x for x in e.mods if x is not m]
+        for z in self.st.zones:
+            if z.spec.get("mods") and z.team == b.team and self.in_zone(b, z):
+                adv = adv or any(m["k"] == "adv" and m.get("on") in keys for m in z.spec["mods"])
+        return adv, dis
+
+    def plus(self, b: Body, kind: str, *on: str) -> int:
+        """Flat and rolled bonuses of one kind ("attack", "save", "check", "damage")."""
+        total = 0
+        for m in self.mods(b):
+            if (
+                m["k"] == kind
+                and (not m.get("on") or m["on"] in on)
+                and (not m.get("when") or m["when"] in on)
+            ):
+                total += int(m.get("v", 0)) + (self.roll(m["dice"]) if m.get("dice") else 0)
+        return total
+
+    # --- saves and checks ------------------------------------------------------------------
+
+    def save(
+        self,
+        b: Body,
+        ability: str,
+        dc: int,
+        *vs: str,
+        adv: bool = False,
+        dis: bool = False,
+        source: str = "",
+    ) -> bool:
+        if ability in ("str", "dex") and self.any(
+            b, ("paralyzed", "petrified", "stunned", "unconscious")
+        ):
+            self.say(f"{b.id} can't resist ({ability.upper()} save failed)")
+            return False
+        a, d = self.lean(b, "save", f"save:{ability}", *(f"save_vs:{v}" for v in vs))
+        if ability == "dex":
+            d = d or self.is_(b, "restrained")
+            a = a or bool(b.flags.get("dodge"))
+        if ability == "str" and self.raging(b):
+            a = True
+        adv, dis = a or adv, d or dis
+        bonus = (
+            b.saves.get(ability, b.mod(ability)) - 2 * b.exhaustion + self.plus(b, "save", ability)
+        )
+        roll, _dice = self.d20(b, adv, dis)
+        total = roll + bonus
+        ok = total >= dc
+        if not ok and ability == "str" and any(m["k"] == "might" for m in self.mods(b)):
+            ok = b.abilities["str"] >= dc
+        if not ok and b.sheet.get("classes"):
+            ok, total = self._second_chance(b, bonus, dc, total)
+        if not ok and b.use_of("legendary-resistance"):
+            b.spend("legendary-resistance")
+            self.say(f"{b.id} shrugs it off (Legendary Resistance)")
+            ok = True
+        self.say(f"{b.id} {ability.upper()} save {total} vs {dc}: {'success' if ok else 'failure'}")
+        self.show(b, f"{ability} save", [roll], bonus, dc, "success" if ok else "failure")
+        return ok
+
+    def _second_chance(self, b: Body, bonus: int, need: int, total: int) -> tuple[bool, int]:
+        """What a character can spend to turn a failed save: their own, best first."""
+        ways: list[tuple[str, int]] = []
+        if self.wants(b, "indomitable") and b.use_of("indomitable"):
+            ways.append(("indomitable", bonus + ch.levels(b.sheet)["fighter"]))
+        if ch.levels(b.sheet).get("monk", 0) >= 14 and b.use_of("focus"):
+            ways.append(("focus", bonus))
+        for key, extra in ways:
+            b.spend(key)
+            total = self.rng.d20() + extra
+            self.say(f"{b.id} rerolls ({key.replace('-', ' ')})")
+            if total >= need:
+                return True, total
+        if b.use_of("dark-ones-own-luck"):
+            b.spend("dark-ones-own-luck")
+            total += self.rng.die(10)
+            if total >= need:
+                return True, total
+        if b.sheet.get("inspiration") and self.wants(b, "inspiration"):
+            b.sheet["inspiration"] = False
+            total = max(total, self.rng.d20() + bonus)
+            self.say(f"{b.id} rerolls (Heroic Inspiration)")
+            if total >= need:
+                return True, total
+        if b.use_of("stroke-of-luck"):
+            b.spend("stroke-of-luck")
+            total = 20 + bonus
+        return total >= need, total
+
+    def check(self, b: Body, skill: str, dc: int, *vs: str) -> bool:
+        ability = ch.SKILLS.get(skill, skill)
+        a, d = self.lean(b, "check", f"check:{ability}", f"check:{skill}", *vs)
+        d = d or self.is_(b, "poisoned") or self.is_(b, "frightened")
+        if ability == "str" and self.raging(b):
+            a = True
+        bonus = (
+            b.skills.get(skill, b.mod(ability))
+            - 2 * b.exhaustion
+            + self.plus(b, "check", ability, skill)
+        )
+        roll, _dice = self.d20(b, a, d)
+        if "reliable-talent" in b.traits and skill in b.sheet.get("skills", []):
+            roll = max(10, roll)
+        ok = roll + bonus >= dc
+        self.say(f"{b.id} {skill} {roll + bonus} vs {dc}: {'success' if ok else 'failure'}")
+        self.show(b, skill, [roll], bonus, dc, "success" if ok else "failure")
+        return ok
+
+    # --- being hit -------------------------------------------------------------------------
+
+    def ac(self, b: Body) -> int:
+        mods = self.mods(b)
+        ac = b.ac
+        for m in mods:
+            if m["k"] == "ac_base" and not b.sheet.get("armor"):
+                shield = 2 if b.sheet.get("shield") else 0
+                ac = max(ac, m["v"] + b.mod("dex") + shield)
+        ac += sum(m["v"] for m in mods if m["k"] == "ac")
+        for m in mods:
+            if m["k"] == "ac_min":
+                ac = max(ac, m["v"])
+        return ac
+
+    def cover(self, a: Body, b: Body) -> int:
+        """AC and Dexterity saves from what stands between: 2 for someone, 5 for a corner, 99 for
+        a wall across every line."""
+        walls = {tuple(c) for c in self.st.walls}
+        for z in self.st.zones:
+            if z.spec.get("solid"):
+                walls |= {tuple(c) for c in z.cells}
+        lines = [
+            grid.line(x, y)
+            for x in grid.cells_of(a.pos, grid.SIZE[a.size])
+            for y in grid.cells_of(b.pos, grid.SIZE[b.size])
+        ]
+        blocked = [any(c in walls for c in cells) for cells in lines]
+        if all(blocked):
+            return 99
+        if sum(blocked) * 2 >= len(blocked):
+            return 5
+        between = {
+            c
+            for o in self.alive()
+            if o.id not in (a.id, b.id)
+            for c in grid.cells_of(o.pos, grid.SIZE[o.size])
+        }
+        clear = min(sum(c in between for c in cells) for cells in lines)
+        return 2 if clear or any(blocked) else 0
+
+    def in_zone(self, b: Body, z: Zone) -> bool:
+        if z.spec.get("follow"):
+            src = self.st.bodies.get(z.source)
+            return bool(src) and (b.id == z.source or self.gap(src, b) <= z.area.get("size", 0))  # type: ignore[arg-type]
+        cells = {tuple(c) for c in z.cells}
+        return any(c in cells for c in grid.cells_of(b.pos, grid.SIZE[b.size]))
+
+    def sees(self, a: Body, b: Body) -> bool:
+        mods = self.mods(a)
+        if any(m["k"] == "blindsight" and self.gap(a, b) <= m["v"] for m in mods):
+            return True
+        if self.is_(a, "blinded"):
+            return False
+        for z in self.st.zones:
+            if z.spec.get("obscured") and (self.in_zone(b, z) or self.in_zone(a, z)):
+                return False
+        if self.is_(b, "invisible") or b.flags.get("hidden"):
+            if any(m["k"] == "no_invisible" for m in self.mods(b)):
+                return True
+            return any(m["k"] == "see_invisible" for m in mods) and not b.flags.get("hidden")
+        return True
+
+    def edge(self, a: Body, t: Body, act: Act, ranged: bool, dist: int) -> tuple[bool, bool]:
+        """Advantage and Disadvantage on an attack."""
+        atk = act.attack or {}
+        ability = atk.get("ability", "")
+        adv, dis = self.lean(
+            a,
+            "attack",
+            *([f"attack:{ability}"] if ability else []),
+            *(["attack:spell"] if act.level or act.school else []),
+        )
+        adv = adv or bool(atk.get("advantage"))
+        dis = dis or any(self.is_(a, c) for c in ("blinded", "poisoned", "prone", "restrained"))
+        if self.is_(a, "frightened"):
+            dis = True
+        if any("grappled" in e.conditions and e.source != t.id for e in a.effects):
+            dis = True
+        if not self.sees(t, a):
+            adv = True
+        if not self.sees(a, t):
+            dis = True
+        if any(
+            self.is_(t, c)
+            for c in ("blinded", "paralyzed", "petrified", "restrained", "stunned", "unconscious")
+        ):
+            adv = True
+        if self.is_(t, "prone"):
+            adv, dis = adv or dist <= 5, dis or dist > 5
+        if t.flags.get("dodge") and self.sees(t, a) and not self.any(t, OUT):
+            dis = True
+        if t.flags.get("reckless"):
+            adv = True
+        if a.flags.get("reckless") and ability == "str":
+            adv = True
+        for e in t.effects:
+            for m in e.mods:
+                if (
+                    m["k"] == "adv_vs"
+                    and (not m.get("by") or m["by"] == a.id)
+                    and m.get("not_by") != a.id
+                ):
+                    adv = True
+                    if m.get("once"):
+                        e.mods = [x for x in e.mods if x is not m]
+        for m in self.mods(t):
+            if m["k"] == "dis_vs" and (not m.get("kinds") or a.kind in m["kinds"]):
+                if not any(
+                    x["k"] in ("blindsight", "see_invisible") for x in self.mods(a)
+                ) or m.get("kinds"):
+                    dis = True
+        for m in self.mods(a):
+            if m["k"] == "pack" and any(
+                x.id != a.id and x.up and self.gap(x, t) <= 5 and not self.any(x, OUT)
+                for x in self.allies(a)
+            ):
+                adv = True
+            if m["k"] == "adv_vs_grappled" and any(
+                "grappled" in e.conditions and e.source == a.id for e in t.effects
+            ):
+                adv = True
+            if m["k"] == "dis_against_source" and m.get("source") == t.id:
+                dis = True
+        if ranged:
+            dis = dis or dist > (atk.get("range") or 9999)
+            dis = dis or any(
+                self.gap(f, a) <= 5 and not self.any(f, OUT) and self.sees(f, a)
+                for f in self.foes(a)
+            )
+        props = atk.get("props", "")
+        if "Heavy" in props and a.abilities.get("dex" if ranged else "str", 10) < 13:
+            dis = True
+        if adv and any(m["k"] == "elusive" for m in self.mods(t)) and not self.any(t, OUT):
+            adv = False
+        return adv, dis
+
+    # --- the attack ------------------------------------------------------------------------
+
+    def attack(self, a: Body, t: Body, act: Act, *, opts: dict[str, Any] | None = None) -> bool:
+        """One attack roll and what follows. True on a hit."""
+        opts = opts or {}
+        atk = act.attack or {}
+        dist = self.gap(a, t)
+        melee_reach = atk.get("reach", 5) if atk["kind"] in ("melee", "both") else 0
+        ranged = atk["kind"] == "ranged" or (atk["kind"] == "both" and dist > melee_reach)
+        adv, dis = self.edge(a, t, act, ranged, dist)
+        for m in list(self.mods(t)):
+            if m["k"] == "sanctuary" and not self.save(a, "wis", m.get("dc", 13), "magic"):
+                self.say(f"{a.id} can't bring itself to strike {t.id}")
+                return False
+        cover = 0 if act.target.get("no_cover") else self.cover(a, t)
+        if cover == 99:
+            self.say(f"{t.id} is behind total cover")
+            return False
+        bonus = int(atk.get("bonus", 0)) - 2 * a.exhaustion
+        bonus += self.plus(a, "attack", "spell" if act.level or act.school else "weapon")
+        roll, _dice = self.d20(a, adv, dis)
+        ac = self.ac(t) + cover
+        need = 20
+        for m in self.mods(a):
+            if m["k"] == "crit" and (m.get("when") != "weapon" or not act.school):
+                need = min(need, m["v"])
+        crit = roll >= need
+        close = dist <= 5 and self.any(t, ("paralyzed", "unconscious"))
+        total = roll + bonus
+        hit = roll != 1 and (crit or total >= ac)
+        if not hit and a.sheet.get("classes"):
+            hit, total = self._turn_miss(a, bonus, ac, total, roll)
+        images = next(
+            (m for e in t.effects for m in e.mods if m["k"] == "images" and m["v"] > 0), None
+        )
+        if (
+            hit
+            and images
+            and not any(m["k"] in ("blindsight", "see_invisible") for m in self.mods(a))
+        ) and any(self.rng.die(6) >= 3 for _ in range(images["v"])):
+            images["v"] -= 1
+            self.say(f"{a.id} strikes an image of {t.id}")
+            return False
+        if hit and not crit:
+            hit = not self._guarded(t, a, act, total, ac, ranged)
+        crit = hit and (crit or close)
+        if crit and any(m["k"] == "no_crit" for m in self.mods(t)):
+            crit = False
+        lean = (
+            " with Advantage"
+            if adv and not dis
+            else " with Disadvantage"
+            if dis and not adv
+            else ""
+        )
+        band = "critical hit" if crit else "hit" if hit else "miss"
+        self.say(f"{a.id} {act.name} at {t.id}: {total}{lean} vs AC {ac}: {band}")
+        self.show(a, act.name, [roll], bonus, ac, band)
+        self._reveal(a)
+        if hit:
+            t.flags["hit_by"] = a.id
+            self._land(a, t, act, crit, adv and not dis, ranged, opts)
+        else:
+            self._missed(a, t, act)
+        if act.target.get("burst"):
+            self._burst(a, t, act)
+        return hit
+
+    def _turn_miss(self, a: Body, bonus: int, ac: int, total: int, roll: int) -> tuple[bool, int]:
+        if any(m["k"] == "peerless" for m in a.passive) and not a.flags.get("peerless"):
+            a.flags["peerless"] = True
+            self.say(f"{a.id} finds the opening anyway (Peerless Aim)")
+            return True, max(total, ac)
+        if a.use_of("stroke-of-luck"):
+            a.spend("stroke-of-luck")
+            return True, 20 + bonus
+        if a.sheet.get("inspiration") and self.wants(a, "inspiration") and ac - total <= 8:
+            a.sheet["inspiration"] = False
+            again = self.rng.d20()
+            self.say(f"{a.id} rerolls (Heroic Inspiration)")
+            return again == 20 or (again != 1 and again + bonus >= ac), again + bonus
+        die = a.flags.get("inspired")
+        if die and roll != 1 and ac - total <= int(die[1:]):
+            a.flags.pop("inspired")
+            total += self.rng.die(int(die[1:]))
+            self.say(f"{a.id} adds Bardic Inspiration")
+        return total >= ac and roll != 1, total
+
+    def wants(self, b: Body, key: str) -> Any:
+        return b.sheet.get("reactions", {}).get(key, REACTIONS.get(key, True))
+
+    def can_react(self, b: Body, key: str = "") -> bool:
+        return (
+            b.up
+            and b.reaction
+            and not self.any(b, OUT)
+            and not any(m["k"] == "no_reactions" for m in self.mods(b))
+            and (not key or bool(self.wants(b, key)))
+        )
+
+    def _guarded(self, t: Body, a: Body, act: Act, total: int, ac: int, ranged: bool) -> bool:
+        """A reaction that turns this hit into a miss."""
+        if not self.can_react(t):
+            return False
+        short = total - ac
+        if t.sheet.get("classes"):
+            if self.wants(t, "shield") and short < 5 and self.slot_for(t, "shield", 1):
+                self.pay(t, "shield", self.slot_for(t, "shield", 1) or 1)
+                t.reaction = False
+                self.lend(
+                    t, t, "Shield", [{"k": "ac", "v": 5}], {"kind": "start", "whose": "source"}
+                )
+                self.say(f"{t.id} casts Shield")
+                return True
+        if t.monster and self.wants(t, "parry") and not ranged:
+            for r in stat_of(t.monster).reactions:
+                ward = next((o for o in r.ops() if o["op"] == "parry"), None)
+                if ward and short < ward["ac"]:
+                    t.reaction = False
+                    self.say(f"{t.id} parries")
+                    return True
+        for ally in self.allies(t):
+            if (
+                ally.use_of("bardic-inspiration")
+                and "cutting-words" in ally.traits
+                and self.can_react(ally, "cutting-words")
+            ):
+                die = int(ch.class_row("bard", ch.levels(ally.sheet)["bard"])["die"][1:])
+                if short < die // 2 and self.gap(ally, a) <= 60:
+                    ally.spend("bardic-inspiration")
+                    ally.reaction = False
+                    cut = self.rng.die(die)
+                    self.say(f"{ally.id} cuts in with words (-{cut})")
+                    if cut > short:
+                        return True
+        return False
+
+    def _missed(self, a: Body, t: Body, act: Act) -> None:
+        atk = act.attack or {}
+        if atk.get("mastery") == "graze" and a.mod(atk["ability"]) > 0:
+            self.hurt(t, [(a.mod(atk["ability"]), act.hit[0]["type"])], a, note="graze")
+        if act.miss:
+            self.apply(act.miss, a, t, act)
+        elif act.level == 0 and act.school and any(m["k"] == "potent" for m in a.passive):
+            self.apply([{**o, "half": True} for o in act.hit if o["op"] == "damage"], a, t, act)
+        if "studied-attacks" in a.traits:
+            self.lend(
+                a,
+                t,
+                "Studied",
+                [{"k": "adv_vs", "once": True, "by": a.id}],
+                {"kind": "end", "whose": "source"},
+            )
+
+    def _burst(self, a: Body, t: Body, act: Act) -> None:
+        burst = act.target["burst"]
+        dc = spell_numbers(a, act.id)[0]
+        for b in self.alive():
+            if self.gap(t, b) <= burst["size"] and b.id != a.id:
+                if not self.save(b, burst["save"], dc, "magic"):
+                    self.apply(burst["fail"], a, b, act)
+
+    def _reveal(self, a: Body) -> None:
+        a.flags.pop("hidden", None)
+        for e in [e for e in a.effects if e.on_act]:
+            self.drop(a, e, "ended")
+
+    def _land(
+        self, a: Body, t: Body, act: Act, crit: bool, adv: bool, ranged: bool, opts: dict[str, Any]
+    ) -> None:
+        """A hit's damage with everything that rides on it, then its other effects."""
+        atk = act.attack or {}
+        weapon = bool(atk.get("weapon"))
+        ops = [dict(o) for o in act.hit]
+        riders: list[tuple[int, str]] = []
+        main = next((o["type"] for o in ops if o["op"] == "damage"), "bludgeoning")
+
+        def ride(expr: str, kind: str, name: str = "") -> None:
+            n = self.roll(expr, crit=crit)
+            riders.append((n, kind if kind != "same" else main))
+            if name:
+                self.say(f"{name} +{n}")
+
+        for e in t.effects:
+            for m in e.mods:
+                if m["k"] == "marked" and e.source == a.id:
+                    d10 = m["type"] == "force" and "foe-slayer" in a.traits
+                    ride("1d10" if d10 else m["dice"], m["type"], e.name)
+                if m["k"] == "extra_from_source" and e.source == a.id:
+                    ride(m["dice"], m["type"], e.name)
+        for m in self.mods(a):
+            if m["k"] == "extra" and (weapon or m.get("when") != "weapon"):
+                ride(m["dice"], m["type"])
+        for z in self.st.zones:
+            if z.spec.get("extra") and z.source == a.id and self.in_zone(t, z):
+                ride(
+                    self.scaled(z.spec["extra"]["dice"], z.act, z.level)
+                    if z.act
+                    else z.spec["extra"]["dice"],
+                    z.spec["extra"]["type"],
+                    z.name,
+                )
+        if a.sheet.get("classes"):
+            self._class_riders(a, t, act, crit, adv, ranged, opts, ride)
+        dealt = self._damage_ops(ops, a, t, act, crit, adv, riders)
+        rest = [o for o in ops if o["op"] != "damage"]
+        if act.save and act.save.get("on_hit") and t.up:
+            ok = self.save(
+                t, act.save["ability"], act.save["dc"] or 8 + a.pb, "magic" if act.school else ""
+            )
+            self.apply(act.success if ok else act.fail, a, t, act, dealt=dealt)
+        self.apply(rest, a, t, act, dealt=dealt)
+        self.apply(act.always, a, t, act, dealt=dealt)
+        if weapon and t.up:
+            self._after_weapon(a, t, act, opts)
+        if not ranged and self.gap(a, t) <= 5:
+            for m in self.mods(t):
+                if m["k"] == "thorns":
+                    self.hurt(a, [(self.roll(m["dice"]), m["type"])], t, note="for coming close")
+        self._answer(t, a)
+
+    def _class_riders(
+        self,
+        a: Body,
+        t: Body,
+        act: Act,
+        crit: bool,
+        adv: bool,
+        ranged: bool,
+        opts: dict[str, Any],
+        ride: Any,
+    ) -> None:
+        atk = act.attack or {}
+        own, has, sheet = ch.levels(a.sheet), set(a.traits), a.sheet
+        weapon, unarmed = bool(atk.get("weapon")), atk.get("weapon") == "unarmed"
+        if self.raging(a) and atk.get("ability") == "str" and weapon:
+            bonus = ch.class_row("barbarian", own["barbarian"])["rage_damage"]
+            ride(str(bonus), "same")
+            if "frenzy" in has and a.flags.get("reckless") and not a.flags.get("frenzy"):
+                a.flags["frenzy"] = True
+                ride(f"{bonus}d6", "same", "Frenzy")
+        if (
+            opts.get("brutal")
+            and own.get("barbarian", 0) >= 9
+            and a.flags.get("reckless")
+            and not a.flags.get("brutal")
+        ):
+            a.flags["brutal"] = True
+            ride("2d10" if own["barbarian"] >= 17 else "1d10", "same", "Brutal Strike")
+            if opts["brutal"] == "hamstring":
+                self.lend(
+                    a,
+                    t,
+                    "Hamstrung",
+                    [{"k": "speed", "v": -15}],
+                    {"kind": "start", "whose": "source"},
+                )
+            else:
+                self.shove(t, a, 15)
+        finesse = "Finesse" in atk.get("props", "") or (
+            ranged and weapon and "Range" in atk.get("props", "")
+        )
+        if own.get("rogue") and finesse and not a.flags.get("sneak"):
+            near = any(
+                x.id != a.id and x.up and self.gap(x, t) <= 5 and not self.any(x, OUT)
+                for x in self.allies(a)
+            )
+            if adv or near:
+                a.flags["sneak"] = True
+                n = int(ch.class_row("rogue", own["rogue"])["sneak"].split("d")[0])
+                n -= self._cunning(a, t, opts, own["rogue"], n)
+                ride(f"{n}d6", "same", "Sneak Attack")
+        if own.get("paladin", 0) >= 11 and weapon and not ranged:
+            ride("1d8", "radiant")
+        if (
+            (
+                sheet["options"].get("hunters-prey") == "colossus-slayer"
+                and "hunters-prey" in has
+                and weapon
+            )
+            and t.hp < t.max_hp
+            and not a.flags.get("colossus")
+        ):
+            a.flags["colossus"] = True
+            ride("1d8", "same", "Colossus Slayer")
+        strike = sheet["options"].get("blessed-strikes") == "divine-strike" or (
+            sheet["options"].get("elemental-fury") == "primal-strike"
+        )
+        if (
+            strike
+            and has & {"blessed-strikes", "elemental-fury"}
+            and weapon
+            and not a.flags.get("divine_strike")
+        ):
+            a.flags["divine_strike"] = True
+            two = has & {"improved-blessed-strikes", "improved-elemental-fury"}
+            ride("2d8" if two else "1d8", "radiant" if own.get("cleric") else "cold")
+        if (sheet.get("species"), sheet.get("lineage")) == ("goliath", "fire") and a.use_of(
+            "giant:fire"
+        ):
+            a.spend("giant:fire")
+            ride("1d10", "fire", "Fire's Burn")
+        if sheet.get("lineage") == "frost" and a.use_of("giant:frost"):
+            a.spend("giant:frost")
+            ride("1d6", "cold", "Frost's Chill")
+            self.lend(
+                a, t, "Chilled", [{"k": "speed", "v": -10}], {"kind": "start", "whose": "source"}
+            )
+        if sheet.get("lineage") == "hill" and a.use_of("giant:hill") and grid.SIZE[t.size] <= 2:
+            a.spend("giant:hill")
+            self.fell(t, a)
+        if (
+            "lifedrinker" in sheet.get("invocations", [])
+            and weapon
+            and not a.flags.get("lifedrinker")
+        ):
+            a.flags["lifedrinker"] = True
+            ride("1d6", "necrotic")
+        # a smite rides on a melee weapon's hit, for a bonus action and a slot
+        smites = [
+            s
+            for s in ("divine-smite", "searing-smite", "shining-smite", "ensnaring-strike")
+            if s in ch.castable(sheet)
+        ]
+        asked = opts.get("smite")
+        way = self.wants(a, "smite")
+        if (
+            smites
+            and weapon
+            and a.bonus > 0
+            and (not ranged or unarmed or asked == "ensnaring-strike")
+        ):
+            pick = (
+                asked
+                if asked in smites
+                else smites[0]
+                if asked or way == "always" or (way == "crit" and crit)
+                else ""
+            )
+            if (pick and pick in ("divine-smite",)) or (pick and asked == pick):
+                least = table("spells")[pick]["level"]
+                level = self.slot_for(a, pick, int(opts.get("smite_level") or least))
+                if level:
+                    self.pay(a, pick, level)
+                    a.bonus -= 1
+                    s = spell(pick)
+                    self.say(f"{a.id} casts {s.name}")
+                    if s.concentration:
+                        self.hold(a, s, level, [t.id])
+                    if s.save:
+                        if not self.save(t, s.save["ability"], spell_numbers(a, pick)[0], "magic"):
+                            self.apply(s.fail, a, t, s, level=level)
+                    for o in s.always:
+                        if o["op"] == "damage":
+                            ride(self.scaled(o["dice"], s, level), o["type"], s.name)
+                            plus = o.get("plus")
+                            if plus and t.kind in plus["kinds"]:
+                                ride(plus["dice"], o["type"])
+                        else:
+                            self.apply([o], a, t, s, level=level)
+        if "hurl-through-hell" in has and a.use_of("hurl-through-hell"):
+            a.spend("hurl-through-hell")
+            if not self.save(t, "cha", spell_numbers(a)[0], "magic") and t.kind != "fiend":
+                ride("8d10", "psychic", "Hurl Through Hell")
+                self.afflict(
+                    t,
+                    "incapacitated",
+                    a,
+                    {"kind": "end", "whose": "source"},
+                    name="Hurled Through Hell",
+                )
+
+    def _cunning(self, a: Body, t: Body, opts: dict[str, Any], level: int, dice: int) -> int:
+        """A rogue's Cunning Strike: dice given up for an effect. Returns how many."""
+        pick, cost = (
+            str(opts.get("cunning", "")),
+            {"poison": 1, "trip": 1, "withdraw": 1, "daze": 2, "knock-out": 6, "obscure": 3},
+        )
+        if level < 5 or pick not in cost or cost[pick] >= dice or (cost[pick] > 1 and level < 14):
+            return 0
+        dc = 8 + a.mod("dex") + a.pb
+        if pick == "withdraw":
+            a.flags["disengaged"] = True
+            a.dash += self.speed(a) // 2
+        elif pick == "trip" and grid.SIZE[t.size] <= 2 and not self.save(t, "dex", dc):
+            self.fell(t, a)
+        elif pick == "poison" and not self.save(t, "con", dc, "poisoned"):
+            self.afflict(
+                t,
+                "poisoned",
+                a,
+                {"kind": "rounds", "rounds": 10},
+                save=("con", dc),
+                when="each",
+                name="Poison",
+            )
+        elif pick == "daze" and not self.save(t, "con", dc):
+            self.lend(a, t, "Dazed", [{"k": "one_act"}], {"kind": "end", "whose": "target"})
+        elif pick == "knock-out" and not self.save(t, "con", dc):
+            self.afflict(
+                t,
+                "unconscious",
+                a,
+                {"kind": "rounds", "rounds": 10},
+                save=("con", dc),
+                when="each",
+                on_damage="ends",
+                name="Knocked Out",
+            )
+        elif pick == "obscure" and not self.save(t, "dex", dc):
+            self.afflict(t, "blinded", a, {"kind": "end", "whose": "target"}, name="Obscured")
+        return cost[pick]
+
+    def _after_weapon(self, a: Body, t: Body, act: Act, opts: dict[str, Any]) -> None:
+        atk = act.attack or {}
+        mastery = (
+            opts.get("mastery")
+            if "tactical-master" in a.traits and opts.get("mastery") in ("push", "sap", "slow")
+            else atk.get("mastery")
+        )
+        dc = 8 + a.pb + a.mod(atk.get("ability") or "str")
+        if mastery == "push" and grid.SIZE[t.size] <= 2:
+            self.shove(t, a, 10)
+        elif mastery == "sap":
+            self.lend(
+                a,
+                t,
+                "Sapped",
+                [{"k": "dis", "on": "attack", "once": True}],
+                {"kind": "start", "whose": "source"},
+            )
+        elif mastery == "slow":
+            self.lend(
+                a, t, "Slowed", [{"k": "speed", "v": -10}], {"kind": "start", "whose": "source"}
+            )
+        elif mastery == "topple" and not self.is_(t, "prone") and not self.save(t, "con", dc):
+            self.fell(t, a)
+        elif mastery == "vex":
+            self.lend(
+                a,
+                t,
+                "Vexed",
+                [{"k": "adv_vs", "once": True, "by": a.id}],
+                {"kind": "end", "whose": "source"},
+            )
+        elif mastery == "cleave" and not a.flags.get("cleave"):
+            near = [
+                f
+                for f in self.foes(a)
+                if f.id != t.id and self.gap(f, t) <= 5 and self.gap(a, f) <= atk["reach"]
+            ]
+            if near:
+                a.flags["cleave"] = True
+                bare = act.model_copy(deep=True)
+                m = a.mod(atk["ability"])
+                if m > 0:
+                    bare.hit[0]["dice"] = re.sub(r"[+-]\d+$", "", bare.hit[0]["dice"])
+                bare.attack = {**atk, "mastery": ""}
+                self.attack(a, near[0], bare)
+        monk = ch.levels(a.sheet).get("monk", 0) if a.sheet.get("classes") else 0
+        if (
+            monk >= 5
+            and opts.get("stun", self.wants(a, "stunning-strike"))
+            and not a.flags.get("stun")
+            and a.use_of("focus")
+        ):
+            if not self.is_(t, "stunned") and t.up:
+                a.flags["stun"] = True
+                a.spend("focus")
+                if self.save(t, "con", 8 + a.pb + a.mod("wis")):
+                    self.lend(
+                        a,
+                        t,
+                        "Staggered",
+                        [{"k": "speed_mult", "v": 0.5}, {"k": "adv_vs", "once": True}],
+                        {"kind": "start", "whose": "source"},
+                    )
+                else:
+                    self.afflict(
+                        t,
+                        "stunned",
+                        a,
+                        {"kind": "start", "whose": "source"},
+                        name="Stunning Strike",
+                    )
+        if opts.get("flurry") and "open-hand-technique" in a.traits and t.up:
+            pick = opts.get("technique", "topple")
+            if pick == "push" and not self.save(t, "str", 8 + a.pb + a.mod("wis")):
+                self.shove(t, a, 15)
+            elif pick == "addle":
+                self.lend(
+                    a, t, "Addled", [{"k": "no_opportunity"}], {"kind": "start", "whose": "target"}
+                )
+            elif (
+                pick == "topple"
+                and not self.is_(t, "prone")
+                and not self.save(t, "dex", 8 + a.pb + a.mod("wis"))
+            ):
+                self.fell(t, a)
+
+    def _answer(self, t: Body, a: Body) -> None:
+        """Reactions to having been hurt by `a`."""
+        if not (t.up and a.up and self.can_react(t)):
+            return
+        if t.sheet.get("classes"):
+            if (
+                self.wants(t, "hellish-rebuke")
+                and self.gap(t, a) <= 60
+                and (lv := self.slot_for(t, "hellish-rebuke", 1))
+            ):
+                self.pay(t, "hellish-rebuke", lv)
+                t.reaction = False
+                self.say(f"{t.id} casts Hellish Rebuke")
+                s = spell("hellish-rebuke")
+                ok = self.save(a, "dex", spell_numbers(t, s.id)[0], "magic")
+                self.apply([{**o, "half": ok} for o in s.fail], t, a, s, level=lv)
+            elif "retaliation" in t.traits and self.wants(t, "retaliation") and self.gap(t, a) <= 5:
+                t.reaction = False
+                self.say(f"{t.id} retaliates")
+                self.attack(t, a, weapon_act(t, t.sheet.get("wielded") or "unarmed"))
+            elif (
+                t.sheet.get("lineage") == "storm"
+                and t.use_of("giant:storm")
+                and self.wants(t, "storms-thunder")
+            ):
+                t.spend("giant:storm")
+                t.reaction = False
+                self.hurt(a, [(self.rng.die(8), "thunder")], t, note="Storm's Thunder")
+        elif t.monster:
+            for r in stat_of(t.monster).reactions:
+                if r.uses and not t.use_of(r.id):
+                    continue
+                if re.search(r"(?:takes damage|is damaged|hits? (?:it|the))", r.trigger) and (
+                    r.save or r.attack or r.always
+                ):
+                    if any(o["op"] in ("parry", "note") for o in r.ops()):
+                        continue
+                    t.reaction = False
+                    if r.uses:
+                        t.spend(r.id)
+                    self.say(f"{t.id} answers with {r.name}")
+                    self.perform(t, r, [a.id])
+                    return
+
+    # --- damage ----------------------------------------------------------------------------
+
+    def scaled(self, expr: str, act: Act | None, level: int) -> str:
+        """Dice grown by a higher slot (or by the caster's level, for a cantrip)."""
+        if act is None or not act.scale.get("dice") or level <= act.level:
+            return expr
+        extra = act.scale["dice"]
+        n = level - act.level
+        if "d" in extra:
+            m = re.match(r"(\d+)d(\d+)(.*)$", expr)
+            e = re.match(r"(\d+)d(\d+)", extra)
+            if m and e and m[2] == e[2]:
+                return f"{int(m[1]) + int(e[1]) * n}d{m[2]}{m[3]}"
+            return f"{expr}+{int(e[1]) * n}d{e[2]}" if e else expr
+        return f"{expr}+{int(extra) * n}"
+
+    def cantrip(self, expr: str, a: Body) -> str:
+        n = 1 + (a.level >= 5) + (a.level >= 11) + (a.level >= 17)
+        return re.sub(r"^(\d+)d", lambda m: f"{int(m[1]) * n}d", expr)
+
+    def _damage_ops(
+        self,
+        ops: list[Op],
+        a: Body,
+        t: Body,
+        act: Act,
+        crit: bool,
+        adv: bool,
+        riders: list[tuple[int, str]] | None = None,
+        *,
+        level: int = 0,
+        half: bool = False,
+    ) -> int:
+        parts: list[tuple[int, str]] = []
+        first = True
+        marked = any(o.get("s") for o in ops)
+        level = level or a.flags.get("casting_level", 0)
+        for o in ops:
+            if o["op"] != "damage" or o.get("later"):
+                if o.get("later"):
+                    self._later(o, a, t, act, level)
+                continue
+            if (o.get("if_advantage") and not adv) or (
+                o.get("if_bloodied") and a.hp * 2 > a.max_hp
+            ):
+                continue
+            if o.get("kind") and o["kind"].rstrip("s") != t.kind:
+                continue
+            expr = o["dice"]
+            if act.school:
+                expr = self.cantrip(expr, a) if act.level == 0 else expr
+                if act.level and (o.get("s") or (first and not marked)):
+                    expr = self.scaled(expr, act, level)
+            top = bool(a.flags.get("overchannel")) and bool(act.school)
+            low = (
+                3
+                if o.get("weapon")
+                and (act.attack or {}).get("both")
+                and "great-weapon-fighting" in a.sheet.get("style", [])
+                else 0
+            )
+            shared = self.shared is not None and not crit and not act.attack
+            key = f"{id(o)}:{expr}"
+            if shared and self.shared is not None and key in self.shared:
+                n = self.shared[key]
+            else:
+                n = self.roll(expr, crit=crit, top=top) if not low else self._gwf(expr, crit)
+                if shared and self.shared is not None:
+                    self.shared[key] = n
+            if o.get("weapon") and "savage-attacker" in a.traits and not a.flags.get("savage"):
+                a.flags["savage"] = True
+                n = max(n, self.roll(expr, crit=crit))
+            if o.get("explode"):
+                sides = int(expr.split("d")[1])
+                more = sum(
+                    1 for _ in range(int(expr.split("d")[0])) if self.rng.die(sides) == sides
+                )
+                n += sum(self.rng.die(sides) for _ in range(min(more, spell_numbers(a, act.id)[2])))
+            if o.get("mod"):
+                n += spell_numbers(a, act.id)[2]
+            if first and act.school:
+                n += self._spell_bonus(a, act, o["type"])
+            if first:
+                n += self.plus(a, "damage", "weapon" if o.get("weapon") else "spell")
+            kind = self._best_type(t, o)
+            if o.get("half"):
+                n //= 2
+            parts.append((max(0, n), kind))
+            first = False
+        parts += riders or []
+        if not parts:
+            return 0
+        if half:
+            parts = [(n // 2, k) for n, k in parts]
+        dust = any(o.get("dust") for o in ops)
+        dealt = self.hurt(t, parts, a, crit=crit, magic=bool(act.school), dust=dust)
+        for o in ops:
+            if o.get("drain") and dealt:
+                self.mend(a, int(dealt * o["drain"]))
+            if o.get("rises") and t.hp <= 0 and t.kind == "humanoid":
+                self.say(f"{t.id} will rise as a zombie")
+        return dealt
+
+    def _gwf(self, expr: str, crit: bool) -> int:
+        m = re.match(r"(\d+)d(\d+)([+-]\d+)?$", expr)
+        if not m:
+            return self.roll(expr, crit=crit)
+        n = int(m[1]) * (2 if crit else 1)
+        return sum(max(3, self.rng.die(int(m[2]))) for _ in range(n)) + int(m[3] or 0)
+
+    def _spell_bonus(self, a: Body, act: Act, kind: str) -> int:
+        n = 0
+        for m in a.passive:
+            if m["k"] == "evoker" and act.school == "evocation" and not a.flags.get("evoked"):
+                n += m["v"]
+                a.flags["evoked"] = True
+            if m["k"] == "affinity" and m["type"] == kind and not a.flags.get("affine"):
+                n += m["v"]
+                a.flags["affine"] = True
+        if act.level == 0 and a.sheet.get("options"):
+            o = a.sheet["options"]
+            if "potent-spellcasting" in (o.get("blessed-strikes"), o.get("elemental-fury")) and set(
+                a.traits
+            ) & {"blessed-strikes", "elemental-fury"}:
+                n += a.mod("wis")
+            if act.id == "eldritch-blast" and "agonizing-blast" in a.sheet.get("invocations", []):
+                n += a.mod("cha")
+        return n
+
+    def _best_type(self, t: Body, o: Op) -> str:
+        kinds = o.get("types") or [o["type"]]
+        mods = self.mods(t)
+
+        def worth(k: str) -> int:
+            if any(m["k"] in ("immune", "absorb") and m["type"] in (k, "all") for m in mods):
+                return 0
+            if any(m["k"] == "resist" and m["type"] in (k, "all") for m in mods):
+                return 1
+            return 3 if any(m["k"] == "vulnerable" and m["type"] == k for m in mods) else 2
+
+        return str(max(kinds, key=worth))
+
+    def hurt(
+        self,
+        t: Body,
+        parts: list[tuple[int, str]],
+        a: Body | None,
+        *,
+        crit: bool = False,
+        magic: bool = False,
+        note: str = "",
+        dust: bool = False,
+        bond: bool = True,
+    ) -> int:
+        """Damage of one or more types at once, after what the target has against it."""
+        if t.dead or t.gone:
+            return 0
+        mods = self.mods(t)
+        said, total = [], 0
+        pierce = a is not None and any(m["k"] == "ignore_resist" for m in a.passive)
+        kinds: dict[str, int] = {}
+        for n, kind in parts:
+            kinds[kind] = kinds.get(kind, 0) + n
+        rage = self.raging(t)
+        for kind, n in kinds.items():
+            if any(m["k"] == "absorb" and m["type"] == kind for m in mods):
+                self.mend(t, n)
+                continue
+            if any(m["k"] == "immune" and m["type"] in (kind, "all") for m in mods):
+                said.append(f"no {kind} (immune)")
+                continue
+            physical = kind in ("bludgeoning", "piercing", "slashing")
+            soak = next((m for m in mods if m["k"] == "soak"), None)
+            if soak and not t.flags.get("soaked"):
+                t.flags["soaked"] = True
+                n = max(0, n - self.roll(soak["dice"]))
+            strong = any(
+                m["k"] == "resist" and m["type"] in (kind, "all") for m in mods
+            ) or self.is_(t, "petrified")
+            if (strong or (rage and physical)) and not (pierce and physical):
+                n //= 2
+            if any(m["k"] == "vulnerable" and m["type"] == kind for m in mods):
+                n *= 2
+            total += n
+            said.append(f"{n} {kind}")
+            for m in t.passive:
+                if m["k"] == "regen" and kind in m.get("stops", []):
+                    t.flags["no_regen"] = True
+        before = total
+        total = self._soften(t, a, total, set(kinds))
+        less = f", {total} after that" if total != before else ""
+        self.say(f"{t.id} takes {', '.join(said) or 'nothing'}{less}{f' ({note})' if note else ''}")
+        if total <= 0:
+            return 0
+        took = total
+        if t.temp:
+            used = min(t.temp, took)
+            t.temp -= used
+            took -= used
+            if t.form and t.temp == 0 and t.form.get("until_temp"):
+                self.revert(t)
+        for m in mods:
+            if m["k"] == "bond" and bond:
+                src = next(
+                    (e.source for e in t.effects if any(x["k"] == "bond" for x in e.mods)), ""
+                )
+                if src in self.st.bodies and src != t.id:
+                    self.hurt(
+                        self.b(src), [(total, "force")], None, note="Warding Bond", bond=False
+                    )
+        was_down = t.hp <= 0
+        t.hp -= took
+        if t.monster and any(o["op"] == "regurgitate" for o in self._ops_of(t)) and a is not None:
+            t.flags["belly_hurt"] = t.flags.get("belly_hurt", 0) + (
+                took if a.flags.get("swallowed_by") == t.id else 0
+            )
+        for e in list(t.effects):
+            if e.on_damage == "ends":
+                self.drop(t, e, "broken by the blow")
+            elif e.on_damage == "save" and e.save:
+                adv = e.spell == "hideous-laughter"
+                if self.save(t, e.save["ability"], e.save["dc"], "magic", adv=adv):
+                    self.drop(t, e, "shaken off")
+        if was_down:
+            t.hp = 0
+            t.stable = False
+            t.deaths[1] += 2 if crit else 1
+            if t.deaths[1] >= 3 or took >= t.max_hp:
+                self.die(t)
+        elif t.hp <= 0:
+            self._drop_to_zero(t, a, -t.hp, set(kinds), crit, total, dust)
+        elif t.conc:
+            self._keep_conc(t, total)
+        if a is not None and t.team != a.team:
+            a.flags["dealt"] = True
+        return total
+
+    def _ops_of(self, b: Body) -> list[Op]:
+        if not b.monster:
+            return []
+        stat = stat_of(b.monster)
+        return [o for act in (*stat.actions, *stat.bonus) for o in act.ops()]
+
+    def _soften(self, t: Body, a: Body | None, total: int, kinds: set[str]) -> int:
+        """Reactions that lessen a blow."""
+        if total <= 0 or a is None or not self.can_react(t) or not t.sheet.get("classes"):
+            return total
+        own = ch.levels(t.sheet)
+        from_attack = t.flags.pop("hit_by", "") == a.id
+        physical = kinds & {"bludgeoning", "piercing", "slashing"}
+        if (
+            own.get("monk", 0) >= 3
+            and from_attack
+            and self.wants(t, "deflect-attacks")
+            and (physical or own["monk"] >= 13)
+        ):
+            t.reaction = False
+            cut = self.rng.die(10) + t.mod("dex") + own["monk"]
+            self.say(f"{t.id} deflects {min(cut, total)}")
+            left = max(0, total - cut)
+            if left == 0 and t.use_of("focus") and self.gap(t, a) <= 60:
+                t.spend("focus")
+                die = ch.class_row("monk", own["monk"])["die"]
+                if not self.save(a, "dex", 8 + t.pb + t.mod("wis")):
+                    self.hurt(
+                        a,
+                        [(self.roll(f"2{die[1:]}") + t.mod("dex"), next(iter(kinds)))],
+                        t,
+                        note="deflected",
+                    )
+            return left
+        if (
+            own.get("rogue", 0) >= 5
+            and from_attack
+            and self.wants(t, "uncanny-dodge")
+            and self.sees(t, a)
+        ):
+            t.reaction = False
+            self.say(f"{t.id} rolls with it (Uncanny Dodge)")
+            return total // 2
+        if (
+            t.sheet.get("lineage") == "stone"
+            and t.use_of("giant:stone")
+            and self.wants(t, "stones-endurance")
+        ):
+            t.reaction = False
+            t.spend("giant:stone")
+            cut = self.rng.die(12) + t.mod("con")
+            self.say(f"{t.id} endures {cut}")
+            return max(0, total - cut)
+        if own.get("ranger", 0) >= 15 and self.wants(t, "superior-defense"):
+            t.reaction = False
+            return total // 2
+        return total
+
+    def _keep_conc(self, t: Body, total: int) -> None:
+        if t.conc["spell"] == "hunters-mark" and any(m["k"] == "steady_mark" for m in t.passive):
+            return
+        adv, _ = self.lean(t, "concentration")
+        if not self.save(t, "con", min(30, max(10, total // 2)), "concentration", adv=adv):
+            self.break_conc(t)
+
+    def _drop_to_zero(
+        self,
+        t: Body,
+        a: Body | None,
+        over: int,
+        kinds: set[str],
+        crit: bool,
+        total: int,
+        dust: bool,
+    ) -> None:
+        t.hp = 0
+        for e in t.effects:
+            if any(m["k"] == "death_ward" for m in e.mods):
+                self.drop(t, e, "spent")
+                t.hp = 1
+                self.say(f"{t.id} is held at the brink (Death Ward)")
+                return
+        if t.form:
+            self.revert(t)
+            if t.hp > 0:
+                return
+        if (
+            any(m["k"] == "undead_fortitude" for m in t.passive)
+            and not crit
+            and "radiant" not in kinds
+        ) and self.save(t, "con", 5 + total):
+            t.hp = 1
+            return
+        if t.sheet.get("classes"):
+            if t.use_of("relentless-endurance"):
+                t.spend("relentless-endurance")
+                t.hp = 1
+                self.say(f"{t.id} won't fall (Relentless Endurance)")
+                return
+            if "relentless-rage" in t.traits and self.raging(t):
+                dc = 10 + 5 * int(t.flags.get("relentless", 0))
+                t.flags["relentless"] = int(t.flags.get("relentless", 0)) + 1
+                if self.save(t, "con", dc):
+                    t.hp = min(t.max_hp, 2 * ch.levels(t.sheet)["barbarian"])
+                    return
+        if t.conc:
+            self.break_conc(t)
+        if (
+            a is not None
+            and a.sheet.get("classes")
+            and "dark-ones-blessing" in a.traits
+            and a.team != t.team
+        ):
+            self.give_temp(a, a.mod("cha") + ch.levels(a.sheet)["warlock"])
+        self._let_go(t)
+        if t.is_pc or (t.sheet.get("classes") and not t.summoner):
+            if over >= t.max_hp or dust:
+                self.die(t)
+            else:
+                self.say(f"{t.id} falls unconscious")
+        else:
+            self.die(t)
+
+    def die(self, t: Body) -> None:
+        t.dead, t.hp = True, 0
+        self.say(f"{t.id} {'is destroyed' if t.kind in _UNLIVING else 'falls'}")
+        if t.conc:
+            self.break_conc(t)
+        self._let_go(t)
+        for m in t.passive:
+            if m["k"] == "aura" and m["when"] == "dies" and self.depth < 3:
+                self.depth += 1
+                self._aura(t, m)
+                self.depth -= 1
+        for b in self.st.bodies.values():
+            if b.summoner == t.id and not b.summon.get("lasting"):
+                b.gone = True
+
+    def _let_go(self, t: Body) -> None:
+        """What `t` holds on others ends when it can't hold it."""
+        for b in self.st.bodies.values():
+            if b.flags.get("swallowed_by") == t.id:
+                b.flags.pop("swallowed_by")
+                b.pos = self.free_near(t.pos, b)
+            for e in list(b.effects):
+                if e.source == t.id and ("grappled" in e.conditions or "swallowed" in e.conditions):
+                    self.drop(b, e, "")
+
+    def mend(self, t: Body, n: int) -> int:
+        if t.dead or t.gone or n <= 0 or any(m["k"] == "no_heal" for m in self.mods(t)):
+            return 0
+        got = min(n, t.max_hp - t.hp)
+        if got > 0:
+            if t.hp <= 0:
+                t.deaths, t.stable = [0, 0], False
+                self.say(f"{t.id} comes round")
+            t.hp += got
+            self.say(f"{t.id} regains {got}")
+        return got
+
+    def give_temp(self, t: Body, n: int) -> None:
+        if n > t.temp:
+            t.temp = n
+            self.say(f"{t.id} has {n} temporary hit points")
+
+    # --- lasting effects -------------------------------------------------------------------
+
+    def _ends(self, until: Op, src: Body, t: Body) -> tuple[dict[str, Any], int]:
+        kind = until.get("kind", "")
+        if kind in ("start", "end"):
+            who = src if until.get("whose") == "source" else t
+            now = self.current()
+            return {"edge": kind, "who": who.id, "skip": kind == "end" and now == who.id}, 0
+        if kind == "turn":
+            return {"edge": "end", "who": self.current() or t.id}, 0
+        if kind == "rounds":
+            return {}, int(until["rounds"])
+        return {}, 0
+
+    def lend(self, src: Body, t: Body, name: str, mods: list[Mod], until: Op, **more: Any) -> Eff:
+        ends, rounds = self._ends(until, src, t)
+        t.effects = [e for e in t.effects if not (e.name == name and e.source == src.id)]
+        e = Eff(
+            id=self.next_id(),
+            name=name,
+            source=src.id,
+            mods=[dict(m) for m in mods],
+            ends=ends,
+            rounds=rounds,
+            **more,
+        )
+        t.effects.append(e)
+        return e
+
+    def afflict(
+        self,
+        t: Body,
+        condition: str,
+        src: Body,
+        until: Op,
+        *,
+        name: str = "",
+        save: tuple[str, int] | None = None,
+        when: str = "",
+        **more: Any,
+    ) -> Eff | None:
+        if self.immune_to(t, condition):
+            self.say(f"{t.id} can't be {condition}")
+            return None
+        if condition == "exhaustion":
+            t.exhaustion += 1
+            return None
+        if condition == "prone" and self.is_(t, "prone"):
+            return None
+        ends, rounds = self._ends(until, src, t)
+        if condition == "grappled":
+            until = {}
+        e = Eff(
+            id=self.next_id(),
+            name=name or condition.title(),
+            source=src.id,
+            conditions=[condition],
+            ends=ends,
+            rounds=rounds,
+            save={"ability": save[0], "dc": save[1]} if save else None,
+            when=when,
+            **more,
+        )
+        t.effects.append(e)
+        self.say(f"{t.id} is {condition}")
+        if condition in OUT and t.conc:
+            self.break_conc(t)
+        return e
+
+    def fell(self, t: Body, src: Body) -> None:
+        self.afflict(t, "prone", src, {})
+
+    def drop(self, t: Body, e: Eff, why: str) -> None:
+        gone = {e.id}
+        for x in t.effects:
+            if x.link in gone:
+                gone.add(x.id)
+        t.effects = [x for x in t.effects if x.id not in gone]
+        if why:
+            self.say(f"{e.name} on {t.id} {why}")
+        if e.spell in ("polymorph", "true-polymorph", "shapechange", "animal-shapes") and t.form:
+            self.revert(t)
+        if e.name == "Haste":
+            self.afflict(t, "incapacitated", t, {"kind": "end", "whose": "target"}, name="Lethargy")
+
+    def hold(self, a: Body, act: Act, level: int, targets: list[str], **more: Any) -> None:
+        """Starts concentrating on a spell, letting go of the last."""
+        if a.conc:
+            self.break_conc(a)
+        a.conc = {"spell": act.id, "level": level, "targets": targets, "rounds": act.rounds, **more}
+
+    def break_conc(self, a: Body) -> None:
+        name = (
+            table("spells")[a.conc["spell"]]["name"]
+            if a.conc.get("spell") in table("spells")
+            else "the spell"
+        )
+        fuse = a.conc.get("fuse")
+        a.conc = {}
+        self.say(f"{a.id} loses {name}")
+        for b in self.st.bodies.values():
+            for e in [e for e in b.effects if e.conc == a.id]:
+                if e in b.effects:
+                    self.drop(b, e, "")
+            if b.summoner == a.id and b.summon.get("conc"):
+                b.gone = True
+        self.st.zones = [z for z in self.st.zones if z.conc != a.id]
+        if fuse:
+            self._explode(a, fuse)
+
+    # --- ops -------------------------------------------------------------------------------
+
+    def apply(
+        self,
+        ops: list[Op],
+        a: Body,
+        t: Body,
+        act: Act,
+        *,
+        level: int = 0,
+        dealt: int = 0,
+        half: bool = False,
+        dc: int = 0,
+    ) -> int:
+        """Everything a list of ops does to one target. Returns the damage dealt."""
+        if not ops:
+            return dealt
+        level = level or act.level
+        only = next((o["kind"] for o in ops if o["op"] == "only"), "")
+        if only and only not in (t.kind, "creature"):
+            return dealt
+        dealt = self._damage_ops(ops, a, t, act, False, False, level=level, half=half) or dealt
+        last: Eff | None = None
+        for o in ops:
+            if t.dead or t.gone:
+                break
+            if o.get("size_max") and list(grid.SIZE).index(t.size) > list(grid.SIZE).index(
+                o["size_max"]
+            ):
+                continue
+            if o.get("charge") and a.flags.get("charged", 0) < o["charge"]:
+                continue
+            if o.get("kind") and o["kind"].rstrip("s") != t.kind:
+                continue
+            fn = getattr(self, f"op_{o['op']}", None)
+            if fn is not None:
+                last = fn(o, a, t, act, level, dealt, last, dc) or last
+        return dealt
+
+    def _dc(self, a: Body, act: Act, dc: int) -> int:
+        if dc:
+            return dc
+        if act.save and act.save.get("dc"):
+            return int(act.save["dc"])
+        return (
+            spell_numbers(a, act.id)[0]
+            if act.school or a.sheet.get("classes")
+            else 8 + a.pb + max(a.mod("str"), a.mod("dex"))
+        )
+
+    def _lasting(self, o: Op, a: Body, act: Act, dc: int) -> dict[str, Any]:
+        """What a condition or modifier keeps of the act that made it."""
+        ability = o.get("save") or (act.save or {}).get("ability")
+        out: dict[str, Any] = {"spell": act.id if act.school else "", "level": act.level}
+        if act.concentration:
+            out["conc"] = a.id
+        if (o.get("save_ends") or o.get("save_on_damage")) and ability:
+            out["save"] = {"ability": ability, "dc": self._dc(a, act, dc)}
+            out["when"] = o.get("save_ends", "")
+        out["then"] = o.get("then", [])
+        out["on_damage"] = (
+            "ends" if o.get("breaks_on_damage") else "save" if o.get("save_on_damage") else ""
+        )
+        out["on_act"] = bool(o.get("breaks_on_act"))
+        out["flees"], out["dominated"] = bool(o.get("flees")), bool(o.get("dominated"))
+        if o.get("escape"):
+            out["escape"] = {"dc": o["escape"], "skill": "athletics"}
+        if o.get("escape_check"):
+            out["escape"] = {
+                "dc": o["escape_check"].get("dc") or self._dc(a, act, dc),
+                "skill": o["escape_check"]["skill"],
+            }
+        return out
+
+    def op_note(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        """A rule in its own words, for the narrator: said once, and only when it happens."""
+        if o["text"] not in self.log:
+            self.say(o["text"])
+
+    def op_condition(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> Eff | None:
+        until = o.get("until") or {}
+        more = self._lasting(o, a, act, dc)
+        save = more.pop("save", None)
+        if until.get("kind") == "duration" and not act.concentration:
+            until = {"kind": "rounds", "rounds": act.rounds or 10}
+        if o.get("max_rounds") and not until:
+            until = {"kind": "rounds", "rounds": o["max_rounds"]}
+        if o["name"] == "grappled":
+            if self.is_(t, "grappled") and any(
+                "grappled" in e.conditions and e.source == a.id for e in t.effects
+            ):
+                return last
+            more["escape"] = more.get("escape") or {
+                "dc": 8 + a.pb + a.mod("str"),
+                "skill": "athletics",
+            }
+        if until.get("kind") in ("grapple", "with_last") and last is not None:
+            more["link"] = last.id
+        elif until.get("kind") == "grapple":
+            more["link"] = next(
+                (e.id for e in t.effects if "grappled" in e.conditions and e.source == a.id), 0
+            )
+        got = self.afflict(
+            t,
+            o["name"],
+            a,
+            until,
+            name=act.name,
+            save=(save["ability"], save["dc"]) if save else None,
+            **more,
+        )
+        return got if o["name"] != "restrained" or until.get("kind") != "grapple" else last
+
+    def op_mod(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> Eff | None:
+        until = o.get("until") or {}
+        more = self._lasting(o, a, act, dc)
+        if until.get("kind") in ("duration", "long", "") and not act.concentration:
+            until = (
+                {"kind": "rounds", "rounds": act.rounds or 14400}
+                if until.get("kind") or not more.get("save")
+                else {}
+            )
+        if until.get("kind") == "with_last" and last is not None:
+            more["link"] = last.id
+        mods = []
+        for m in o["mods"]:
+            m = dict(m)
+            if m["k"] == "sanctuary":
+                m["dc"] = self._dc(a, act, dc)
+            if m["k"] == "dis_against_source":
+                m["source"] = a.id
+            if m["k"] == "temp_each_turn":
+                m["v"] = spell_numbers(a, act.id)[2]
+            if m["k"] == "tick" and m.get("save"):
+                m["dc"] = self._dc(a, act, dc)
+            if m["k"] in ("tick", "breath") and act.scale.get("dice"):
+                m["dice"] = self.scaled(m["dice"], act, level)
+            if m["k"] == "breath":
+                m["dc"] = self._dc(a, act, dc)
+            if m["k"] in ("attack", "damage") and act.id == "magic-weapon":
+                m["v"] = 3 if level >= 6 else 2 if level >= 3 else 1
+            mods.append(m)
+        got = self.lend(a, t, act.name, mods, until, **more)
+        return got
+
+    def op_heal(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        expr = self.scaled(o["dice"], act, level)
+        top = any(m["k"] == "heal_max" for m in self.mods(t)) or "supreme-healing" in a.traits
+        n = self.roll(expr, top=top)
+        if o.get("mod"):
+            n += spell_numbers(a, act.id)[2]
+        if act.level and "disciple-of-life" in a.traits:
+            n += 2 + level
+        got = self.mend(a if o.get("me") else t, n)
+        if got and act.level and t.id != a.id and "blessed-healer" in a.traits:
+            self.mend(a, 2 + level)
+
+    def op_temp(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        n = self.roll(self.scaled(o["dice"], act, level))
+        self.give_temp(t, n + (spell_numbers(a, act.id)[2] if o.get("mod") else 0))
+
+    def op_move(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        self.shove(t, a, -o["feet"] if o["way"] == "pull" else o["feet"])
+
+    def op_exhaustion(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        if not self.immune_to(t, "exhaustion"):
+            t.exhaustion += o["n"]
+            self.say(f"{t.id} has {t.exhaustion} Exhaustion")
+            if t.exhaustion >= 6:
+                self.die(t)
+
+    def op_max_hp_loss(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        t.max_hp = max(1, t.max_hp - dealt)
+        t.flags["max_lost"] = t.flags.get("max_lost", 0) + dealt
+        t.hp = min(t.hp, t.max_hp)
+
+    def op_drain(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        self.mend(a, dealt)
+
+    def op_kill(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        if t.hp <= o["max_hp"]:
+            self.die(t)
+        else:
+            self.apply(o["else"], a, t, act, level=level)
+
+    def op_if_hp(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        self.apply(o["then"] if t.hp <= o["max"] else o["else"], a, t, act, level=level, dc=dc)
+
+    def op_divine_word(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        if t.kind in ("celestial", "elemental", "fey", "fiend"):
+            self.say(f"{t.id} is cast back to its own plane")
+            t.gone = True
+        elif t.hp <= 20:
+            self.die(t)
+        elif t.hp <= 50:
+            names, rounds = (
+                (("blinded", "deafened", "stunned"), 600)
+                if t.hp <= 30
+                else (("blinded", "deafened"), 100)
+                if t.hp <= 40
+                else (("deafened",), 10)
+            )
+            for c in names:
+                self.afflict(t, c, a, {"kind": "rounds", "rounds": rounds}, name=act.name)
+
+    def op_prismatic(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        n = self.rng.die(8)
+        for ray in [n] if n < 8 else [self.rng.die(7), self.rng.die(7)]:
+            if ray <= 5:
+                kind = ("fire", "acid", "lightning", "poison", "cold")[ray - 1]
+                self.hurt(t, [(self.roll("12d6"), kind)], a, magic=True)
+            elif ray == 6:
+                self.afflict(
+                    t,
+                    "restrained",
+                    a,
+                    {},
+                    save=("con", self._dc(a, act, dc)),
+                    when="three",
+                    then=[{"op": "condition", "name": "petrified", "until": {}}],
+                    name=act.name,
+                )
+            else:
+                self.afflict(t, "blinded", a, {"kind": "start", "whose": "source"}, name=act.name)
+
+    def op_flee(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        if t.reaction and not self.any(t, OUT):
+            t.reaction = False
+            self.run_from(t, a, self.speed(t))
+
+    def op_break_conc(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        if t.conc:
+            self.break_conc(t)
+
+    def op_cure(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        for e in list(t.effects):
+            if set(e.conditions) & set(o["names"]) and e in t.effects:
+                self.drop(t, e, "ends")
+
+    def op_cure_one(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        for name in o["names"]:
+            e = next((e for e in t.effects if name in e.conditions), None)
+            if e:
+                self.drop(t, e, "ends")
+                return
+
+    def op_restore(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        for name in ("petrified", "charmed", "cursed"):
+            e = next((e for e in t.effects if name in e.conditions), None)
+            if e:
+                self.drop(t, e, "ends")
+                return
+        if t.flags.get("max_lost"):
+            t.max_hp += t.flags.pop("max_lost")
+        elif t.exhaustion:
+            t.exhaustion -= 1
+
+    def op_heal_full(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        self.mend(t, t.max_hp)
+
+    def op_heal_pool(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        left = a.flags.setdefault("pool", o["n"])
+        a.flags["pool"] = left - self.mend(t, min(left, t.max_hp - t.hp))
+
+    def op_max_hp(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        n = (
+            self.roll(o["dice"])
+            if o.get("dice")
+            else o["v"] + act.scale.get("v", 0) * max(0, level - act.level)
+        )
+        t.effects = [e for e in t.effects if e.name != act.name]
+        self.lend(
+            a,
+            t,
+            act.name,
+            [{"k": "max_hp", "v": n}],
+            {"kind": "rounds", "rounds": act.rounds or 14400},
+        )
+        t.max_hp += n
+        t.hp += n
+        if t.hp == n:
+            t.deaths = [0, 0]
+
+    def op_stabilize(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        if t.hp <= 0:
+            t.stable, t.deaths = True, [0, 0]
+            self.say(f"{t.id} is stable")
+
+    def op_revive(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        return None  # the dead are never `t` here: `cast` handles it
+
+    def op_teleport(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        self.teleport(a, o["feet"], a.flags.pop("goal", None))
+        if o.get("attack"):
+            self.op_do(
+                {"op": "do", "attack": o["attack"], "times": 1}, a, t, act, level, dealt, last, dc
+            )
+
+    def op_take(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        for name in o["actions"] if o.get("all") else o["actions"][:1]:
+            self.basic(a, name)
+
+    def op_do(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        """Move and strike with something of its own ("moves up to half its Speed, and it makes
+        one Rend attack")."""
+        foes = self.foes(a)
+        if not foes:
+            return
+        target = t if t.team != a.team and t.up else min(foes, key=lambda f: self.gap(a, f))
+        if o.get("move"):
+            quiet, a.flags["disengaged"] = (
+                a.flags.get("disengaged"),
+                bool(o.get("free")) or bool(a.flags.get("disengaged")),
+            )
+            self.approach(
+                a, target, self._attack_named(a, o.get("attack", "")), self.speed(a) * o["move"]
+            )
+            a.flags["disengaged"] = quiet
+        strike = self._attack_named(a, o.get("attack", ""))
+        if o.get("attack") is not None and strike:
+            for _ in range(o.get("times", 1)):
+                if target.up and self.reaches(a, target, strike):
+                    self.attack(a, target, strike)
+
+    def _attack_named(self, a: Body, name: str) -> Act | None:
+        acts = self.acts_of(a)
+        found = [
+            x for x in acts if x.attack and (not name or x.name.lower() == name.strip().lower())
+        ]
+        return found[0] if found else next((x for x in acts if x.attack), None)
+
+    def op_cast(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        from uro_5e.content import slug
+
+        for name in o["spells"]:
+            sid = slug(name)
+            if sid in table("spells"):
+                s = spell(sid)
+                targets = (
+                    [a.id] if s.target.get("self") or s.target.get("who") == "ally" else [t.id]
+                )
+                self.cast(a, sid, targets, level=max(s.level, o.get("level", 0)), free=True)
+                return
+
+    def op_swallow(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        if grid.SIZE[t.size] < grid.SIZE[a.size]:
+            for e in [e for e in t.effects if "grappled" in e.conditions]:
+                self.drop(t, e, "")
+            t.flags["swallowed_by"] = a.id
+            belly = next((x for x in act.ops() if x["op"] == "belly"), None)
+            got = self.lend(a, t, "Swallowed", [], {})
+            got.conditions = ["blinded", "restrained", "swallowed"]
+            if belly:
+                got.mods = [
+                    {
+                        "k": "tick",
+                        "dice": belly["dice"],
+                        "type": belly["type"],
+                        "edge": "start",
+                        "whose": "source",
+                    }
+                ]
+            t.pos = a.pos
+            self.say(f"{a.id} swallows {t.id}")
+
+    def op_bleed(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        self.lend(
+            a,
+            t,
+            "Wound",
+            [{"k": "tick", "dice": o["dice"], "type": "necrotic", "edge": "start"}],
+            {"kind": "rounds", "rounds": 10},
+        )
+
+    def op_polymorph(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        most = o.get("max_cr") or (a.level if o.get("own_level") else t.level)
+        beasts = [r for r in rows("monsters") if r["type"] == "Beast" and cr_value(r["cr"]) <= most]
+        want = a.flags.pop("form", "")
+        pick = next((r for r in beasts if r["id"] == want), None)
+        if pick is None:
+            by_cr = sorted(beasts, key=lambda r: (cr_value(r["cr"]), r["hp"]))
+            pick = by_cr[-1] if t.team == a.team else by_cr[0]
+        self.lend(a, t, act.name, [], {}, spell=act.id, conc=a.id if act.concentration else "")
+        self.become(t, pick["id"], temp=pick["hp"], until_temp=True)
+
+    def op_extra_turns(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        a.flags["time_stop"] = self.roll(o["dice"])
+
+    def op_dispel(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        m = spell_numbers(a, act.id)[2]
+        for e in list(t.effects):
+            if (
+                e.spell
+                and e in t.effects
+                and (e.level <= level or self.rng.d20() + m >= 10 + e.level)
+            ):
+                self.drop(t, e, "is dispelled")
+        for z in list(self.st.zones):
+            if (
+                self.in_zone(t, z)
+                and z.spell
+                and (z.level <= level or self.rng.d20() + m >= 10 + z.level)
+            ):
+                self.st.zones.remove(z)
+                self.say(f"{z.name} is dispelled")
+
+    # --- shape -----------------------------------------------------------------------------
+
+    def become(
+        self,
+        t: Body,
+        monster_id: str,
+        *,
+        temp: int = 0,
+        until_temp: bool = False,
+        keep_mind: bool = False,
+    ) -> None:
+        if t.form:
+            self.revert(t)
+        keys = (
+            "monster",
+            "size",
+            "ac",
+            "speeds",
+            "abilities",
+            "saves",
+            "skills",
+            "passive",
+            "traits",
+            "uses",
+            "kind",
+        )
+        t.form = {k: getattr(t, k) for k in keys} | {"until_temp": until_temp}
+        new = from_monster(monster_id, t.id, t.owner, t.team)
+        for k in keys:
+            if k != "kind":
+                setattr(t, k, getattr(new, k))
+        if keep_mind:
+            old = t.form
+            for x in ("int", "wis", "cha"):
+                t.abilities[x] = old["abilities"][x]
+            t.saves = {
+                k: max(v, old["saves"].get(k, v)) if k in ("int", "wis", "cha") else v
+                for k, v in t.saves.items()
+            }
+            t.traits = [*t.traits, *old["traits"]]
+        t.pos = self.free_near(t.pos, t)
+        self.give_temp(t, temp)
+        self.say(f"{t.id} becomes a {new.name}")
+
+    def revert(self, t: Body) -> None:
+        old, t.form = t.form, {}
+        for k, v in old.items():
+            if k != "until_temp":
+                setattr(t, k, v)
+        t.temp = 0
+        t.effects = [
+            e
+            for e in t.effects
+            if e.spell not in ("polymorph", "true-polymorph", "shapechange", "animal-shapes")
+        ]
+        self.say(f"{t.id} returns to its own shape")
+
+    # --- moving ----------------------------------------------------------------------------
+
+    def speed(self, b: Body, way: str = "") -> int:
+        if any(
+            self.is_(b, c)
+            for c in ("grappled", "restrained", "paralyzed", "petrified", "stunned", "unconscious")
+        ):
+            return 0
+        base = max(b.speeds.values()) if not way else b.speeds.get(way, 0)
+        times = 1.0
+        for m in self.mods(b):
+            if m["k"] == "speed":
+                base += m["v"]
+            elif m["k"] == "fly":
+                base = max(base, m["v"])
+            elif m["k"] == "speed_mult":
+                times *= m["v"]
+        for z in self.st.zones:
+            if z.spec.get("slow") and z.team != b.team and self.in_zone(b, z):
+                times *= 0.5
+        return max(0, int((base - 5 * b.exhaustion) * times) // 5 * 5)
+
+    def flying(self, b: Body) -> bool:
+        return b.speeds.get("fly", 0) > 0 or any(m["k"] == "fly" for m in self.mods(b))
+
+    def left(self, b: Body) -> int:
+        return max(0, int(self.speed(b) + b.dash - b.moved))
+
+    def _blocked(self, b: Body) -> Any:
+        walls = {tuple(c) for c in self.st.walls}
+        for z in self.st.zones:
+            if z.spec.get("solid") or (z.spec.get("cage") and not self.in_zone(b, z)):
+                walls |= {tuple(c) for c in z.cells}
+            if (
+                z.spec.get("bars")
+                and z.team != b.team
+                and b.kind not in z.spec["bars"]
+                and not self.in_zone(b, z)
+            ):
+                src = self.b(z.source)
+                walls |= grid.area_cells(z.area, src.pos, src.pos, grid.SIZE[src.size])
+        caged = [z for z in self.st.zones if z.spec.get("cage") and self.in_zone(b, z)]
+        taken = {
+            c
+            for o in self.alive()
+            if o.id != b.id and self.team(o) != self.team(b) and not self.away(o)
+            for c in grid.cells_of(o.pos, grid.SIZE[o.size])
+        }
+        held = {tuple(c) for z in caged for c in z.cells}
+        return lambda c: c in walls or c in taken or bool(held and c not in held)
+
+    def _cost(self, b: Body) -> Any:
+        free = self.flying(b) or any(m["k"] == "free_move" for m in self.mods(b))
+        rough = set() if free else {tuple(c) for c in self.st.rough}
+        for z in self.st.zones:
+            if z.spec.get("difficult") and not any(m["k"] == "free_move" for m in self.mods(b)):
+                if z.spec.get("follow"):
+                    if z.team != b.team and z.source in self.st.bodies:
+                        src = self.b(z.source)
+                        rough |= grid.area_cells(z.area, src.pos, src.pos, grid.SIZE[src.size])
+                else:
+                    rough |= {tuple(c) for c in z.cells}
+        crawl = 2 if self.is_(b, "prone") else 1
+        return lambda c: (2 if c in rough else 1) + (crawl - 1)
+
+    def reachable(self, b: Body, feet: float) -> dict[Cell, tuple[float, Cell | None]]:
+        return grid.paths(b.pos, grid.SIZE[b.size], feet, self._blocked(b), self._cost(b))
+
+    def free_near(self, at: Cell, b: Body) -> Cell:
+        walls = {tuple(c) for c in self.st.walls}
+        taken = {
+            c for o in self.alive() if o.id != b.id for c in grid.cells_of(o.pos, grid.SIZE[o.size])
+        }
+        n = grid.SIZE[b.size]
+        spots = [
+            (x, y)
+            for x in range(grid.WIDTH)
+            for y in range(grid.HEIGHT)
+            if all(
+                grid.inside(c) and c not in taken and c not in walls
+                for c in grid.cells_of((x, y), n)
+            )
+        ]
+        return grid.nearest(spots, at) or at
+
+    def _empty(self, b: Body, cell: Cell) -> bool:
+        taken = {
+            c
+            for o in self.alive()
+            if o.id != b.id and not self.away(o)
+            for c in grid.cells_of(o.pos, grid.SIZE[o.size])
+        }
+        return not any(c in taken for c in grid.cells_of(cell, grid.SIZE[b.size]))
+
+    def walk(self, b: Body, to: Cell, feet: float) -> bool:
+        """Goes to a square, square by square: what it passes may strike or burn it."""
+        seen = self.reachable(b, feet)
+        if to not in seen or not self._empty(b, to):
+            return False
+        for cell in grid.trail(seen, to)[1:]:
+            before = b.pos
+            if not self._provoke(b, before, cell):
+                return False
+            cost = seen[cell][0] - seen[before][0] if before in seen else 5
+            old = {z.id for z in self.st.zones if self.in_zone(b, z)}
+            b.pos = cell
+            b.moved += cost
+            for z in list(self.st.zones):
+                now = self.in_zone(b, z)
+                if now and z.spec.get("per_step"):
+                    s = z.spec["per_step"]
+                    self.hurt(
+                        b,
+                        [(self.roll(s["dice"]), s["type"])],
+                        self.st.bodies.get(z.source),
+                        magic=True,
+                        note=z.name,
+                    )
+                if now and z.id not in old:
+                    self.zone_hits(z, b, "enter")
+            for z in list(self.st.zones):
+                if z.spec.get("follow") and z.source == b.id:
+                    for o in self.foes(b):
+                        if self.in_zone(o, z):
+                            self.zone_hits(z, o, "enter")
+            for o in self.st.bodies.values():  # what it drags along
+                if any("grappled" in e.conditions and e.source == b.id for e in o.effects):
+                    o.pos = before
+                if o.flags.get("swallowed_by") == b.id:
+                    o.pos = cell
+            if not b.up or self.speed(b) == 0:
+                break
+        return True
+
+    def _provoke(self, b: Body, before: Cell, cell: Cell) -> bool:
+        """Opportunity attacks for leaving someone's reach. False when it no longer can move."""
+        if b.flags.get("disengaged") or any(m["k"] == "no_provoke" for m in self.mods(b)):
+            return True
+        n = grid.SIZE[b.size]
+        for f in self.foes(b):
+            strike = self._melee(f)
+            if strike is None or not self.can_react(f, "opportunity") or not self.sees(f, b):
+                continue
+            if any(m["k"] == "no_opportunity" for m in self.mods(f)):
+                continue
+            reach = (strike.attack or {}).get("reach", 5)
+            size = grid.SIZE[f.size]
+            if grid.gap(f.pos, size, before, n) <= reach < grid.gap(f.pos, size, cell, n):
+                f.reaction = False
+                self.say(f"{f.id} strikes as {b.id} moves away")
+                self.attack(f, b, strike)
+                if not b.up or self.speed(b) == 0:
+                    return False
+        return True
+
+    def _melee(self, b: Body) -> Act | None:
+        if b.sheet.get("classes") and not b.form:
+            w = b.sheet.get("wielded") or "unarmed"
+            act = weapon_act(b, w)
+            return act if (act.attack or {})["kind"] != "ranged" else weapon_act(b, "unarmed")
+        acts = [x for x in self.acts_of(b) if x.attack and x.attack["kind"] in ("melee", "both")]
+        return acts[0] if acts else None
+
+    def reaches(self, a: Body, t: Body, act: Act) -> bool:
+        atk = act.attack
+        if atk is None:
+            far = act.target.get("range", 0) or 5
+            return self.gap(a, t) <= far and self.cover(a, t) < 99
+        far = max(atk.get("reach", 5) if atk["kind"] != "ranged" else 0, atk.get("long", 0))
+        return self.gap(a, t) <= far and self.cover(a, t) < 99
+
+    def approach(self, b: Body, t: Body, act: Act | None, feet: float | None = None) -> bool:
+        """Moves only as far as it must to reach `t` with `act`. True when it can."""
+        if act is not None and self.reaches(b, t, act):
+            near = (
+                act.attack is None
+                or act.attack["kind"] != "both"
+                or self.gap(b, t) <= act.attack["reach"]
+            )
+            if near or self.left(b) == 0:
+                return True
+        budget = float(self.left(b) if feet is None else feet)
+        if self.is_(b, "prone") and self.speed(b) > 0 and feet is None:
+            self.stand(b)
+            budget = self.left(b)
+        if budget < 5:
+            return act is not None and self.reaches(b, t, act)
+        seen = self.reachable(b, budget)
+        size, tsize = grid.SIZE[b.size], grid.SIZE[t.size]
+        atk = (act.attack or {}) if act else {}
+        want = atk.get("reach", 5) if not atk or atk["kind"] != "ranged" else atk.get("range", 30)
+        if act is not None and act.attack is None:
+            want = act.target.get("range", 5) or 5
+        origin = b.pos
+        spots = sorted(
+            (c for c in seen if self._empty(b, c)),
+            key=lambda c: (max(0, grid.gap(c, size, t.pos, tsize) - want), seen[c][0], c),
+        )
+        for c in spots[:40]:
+            b.pos = c
+            clear = self.cover(b, t) < 99
+            b.pos = origin
+            if clear or grid.gap(c, size, t.pos, tsize) > want:
+                if c != origin:
+                    start = grid.gap(origin, size, t.pos, tsize)
+                    self.walk(b, c, budget)
+                    b.flags["charged"] = max(b.flags.get("charged", 0), start - self.gap(b, t))
+                break
+        return b.up and act is not None and self.reaches(b, t, act)
+
+    def run_from(self, b: Body, t: Body, feet: float) -> None:
+        seen = self.reachable(b, feet)
+        size, tsize = grid.SIZE[b.size], grid.SIZE[t.size]
+        spots = [c for c in seen if self._empty(b, c)]
+        far = max(
+            spots, key=lambda c: (grid.gap(c, size, t.pos, tsize), -seen[c][0], c), default=b.pos
+        )
+        if far != b.pos:
+            self.walk(b, far, feet)
+
+    def shove(self, t: Body, a: Body, feet: int) -> None:
+        """Pushes away from `a` (or pulls, for a negative number) in a straight line."""
+        dx, dy = t.pos[0] - a.pos[0], t.pos[1] - a.pos[1]
+        sx, sy = (dx > 0) - (dx < 0), (dy > 0) - (dy < 0)
+        if feet < 0:
+            sx, sy = -sx, -sy
+        blocked = self._blocked(t)
+        size, start = grid.SIZE[t.size], t.pos
+        old = {z.id for z in self.st.zones if self.in_zone(t, z)}
+        for _ in range(abs(feet) // 5):
+            to = (t.pos[0] + sx, t.pos[1] + sy)
+            if any(
+                not grid.inside(c) or blocked(c) for c in grid.cells_of(to, size)
+            ) or not self._empty(t, to):
+                break
+            t.pos = to
+        if t.pos != start:
+            self.say(
+                f"{t.id} is {'pulled' if feet < 0 else 'pushed'} {grid.gap(start, 1, t.pos, 1)} ft"
+            )
+            for e in [
+                e for e in t.effects if "grappled" in e.conditions and e.source in self.st.bodies
+            ]:
+                if self.gap(self.b(e.source), t) > 10:
+                    self.drop(t, e, "breaks")
+            for z in list(self.st.zones):
+                if z.id not in old and self.in_zone(t, z):
+                    self.zone_hits(z, t, "enter")
+
+    def teleport(self, b: Body, feet: int, to: Cell | None) -> None:
+        if to is None:
+            foes = self.foes(b)
+            held = self.is_(b, "restrained") or self.is_(b, "grappled")
+            near = [f for f in foes if self.gap(f, b) <= 5]
+            n = feet // 5
+            spots = [
+                (x, y)
+                for x in range(b.pos[0] - n, b.pos[0] + n + 1)
+                for y in range(b.pos[1] - n, b.pos[1] + n + 1)
+                if grid.inside((x, y))
+                and self._empty(b, (x, y))
+                and (x, y) not in {tuple(c) for c in self.st.walls}
+            ]
+            if (held or near or b.sheet.get("classes")) and spots and foes:
+                to = max(
+                    spots,
+                    key=lambda c: (min(grid.gap(c, 1, f.pos, grid.SIZE[f.size]) for f in foes), c),
+                )
+            elif spots and foes:
+                to = min(
+                    spots,
+                    key=lambda c: (min(grid.gap(c, 1, f.pos, grid.SIZE[f.size]) for f in foes), c),
+                )
+        if to is not None:
+            if grid.gap(b.pos, 1, to, 1) > feet or not self._empty(b, to):
+                raise Refused(f"that spot is out of reach or taken (up to {feet} feet)")
+            b.pos = to
+            for e in [e for e in b.effects if "grappled" in e.conditions]:
+                self.drop(b, e, "")
+            self.say(f"{b.id} teleports")
+
+    def stand(self, b: Body) -> bool:
+        cost = self.speed(b) // 2
+        if not self.is_(b, "prone") or self.speed(b) == 0 or self.left(b) < cost:
+            return False
+        if any("prone" in e.conditions and e.spell == "hideous-laughter" for e in b.effects):
+            return False
+        b.effects = [e for e in b.effects if "prone" not in e.conditions]
+        b.moved += cost
+        self.say(f"{b.id} stands up")
+        return True
+
+    # --- zones -----------------------------------------------------------------------------
+
+    def zone_hits(self, z: Zone, b: Body, why: str) -> None:
+        """What a zone does to one creature, when it does."""
+        if not b.up or self.away(b) or z not in self.st.zones or self.depth > 6:
+            return
+        if why not in z.spec.get("on", []) and why != "forced":
+            return
+        friend = self.team(b) == z.team
+        if friend and z.spec.get("allies") and z.act:
+            if b.id not in z.touched:
+                z.touched.append(b.id)
+                self.apply(z.spec["allies"], self.b(z.source), b, z.act, level=z.level)
+            return
+        if z.who == "enemy" and friend:
+            return
+        if b.id in z.touched:
+            return
+        src, act = self.st.bodies.get(z.source), z.act
+        if src is None or act is None:
+            return
+        if z.spec.get("one") and any(
+            e.spell == z.spell for o in self.st.bodies.values() for e in o.effects
+        ):
+            return
+        z.touched.append(b.id)
+        self.depth += 1
+        self.say(f"{z.name}:")
+        ok = bool(act.save) and self.save(b, act.save["ability"], z.dc, "magic")  # type: ignore[index]
+        n = 0
+        if not ok:
+            n = self.apply(act.fail, src, b, act, level=z.level, dc=z.dc)
+        elif any(o["op"] == "half" for o in act.success):
+            n = self._damage_ops(
+                [o for o in act.fail if o["op"] == "damage"],
+                src,
+                b,
+                act,
+                False,
+                False,
+                level=z.level,
+                half=True,
+            )
+        z.dealt += n
+        self.depth -= 1
+        if z.spec.get("pool") and z.dealt >= z.spec["pool"] and z in self.st.zones:
+            self.st.zones.remove(z)
+
+    def lay(self, a: Body, act: Act, level: int, at: Cell, toward: Cell) -> Zone:
+        spec = dict(act.zone or {})
+        area = dict(act.target.get("area") or {"shape": "sphere", "size": 5})
+        if act.scale.get("size") and level > act.level:
+            area["size"] += act.scale["size"] * (level - act.level)
+        cells = (
+            []
+            if spec.get("follow")
+            else sorted(
+                grid.area_cells(
+                    area, at, toward, grid.SIZE[a.size] if act.target.get("origin") == "self" else 1
+                )
+            )
+        )
+        rounds = spec.get("rounds") or act.rounds or 10
+        z = Zone(
+            id=self.next_id(),
+            name=act.name,
+            spell=act.id,
+            source=a.id,
+            team=self.team(a),
+            level=level,
+            dc=self._dc(a, act, 0),
+            cells=cells,
+            at=at,
+            spec=spec,
+            area=area,
+            who=act.target.get("who", "any"),
+            act=act,
+            rounds=rounds,
+            conc=a.id if act.concentration else "",
+        )
+        self.st.zones.append(z)
+        return z
+
+    def _drift(self, z: Zone, feet: int, away: Cell) -> None:
+        dx, dy = z.at[0] - away[0], z.at[1] - away[1]
+        n = max(abs(dx), abs(dy)) or 1
+        step = (round(dx / n * feet / 5) or (1 if not dy else 0), round(dy / n * feet / 5))
+        self.move_zone(z, (z.at[0] + step[0], z.at[1] + step[1]))
+
+    def move_zone(self, z: Zone, to: Cell) -> None:
+        dx, dy = to[0] - z.at[0], to[1] - z.at[1]
+        before = {b.id for b in self.alive() if self.in_zone(b, z)}
+        z.at = to
+        z.cells = [c for c in ((c[0] + dx, c[1] + dy) for c in z.cells) if grid.inside(c)]
+        for b in self.alive():
+            if b.id not in before and self.in_zone(b, z):
+                self.zone_hits(
+                    z,
+                    b,
+                    "enter"
+                    if "enter" in z.spec.get("on", [])
+                    else "forced"
+                    if z.spec.get("ram")
+                    else "enter",
+                )
+
+    # --- slots -----------------------------------------------------------------------------
+
+    def slot_for(self, b: Body, spell_id: str, least: int) -> int | None:
+        """The slot level a spell would be cast with, None when it can't be. A free casting (a
+        species' or a class's) counts as its own level."""
+        if any(m["k"] in ("no_magic", "no_spells") for m in self.mods(b)) or self.silenced(
+            b, spell_id
+        ):
+            return None
+        if not b.sheet.get("classes"):
+            return None
+        if spell_id not in ch.castable(b.sheet):
+            return None
+        own = table("spells")[spell_id]["level"]
+        if own == 0:
+            return 0
+        least = max(least, own)
+        if b.use_of(f"free:{spell_id}") and least == own:
+            return int(own)
+        slots = b.sheet["slots"]
+        for level in range(least, 10):
+            if slots.get(str(level), 0) > 0:
+                return level
+        _n, pact_level = ch.pact(b.sheet)
+        if b.sheet.get("pact", 0) > 0 and pact_level >= own:
+            return int(pact_level)
+        return None
+
+    def silenced(self, b: Body, spell_id: str) -> bool:
+        if any(z.spec.get("antimagic") and self.in_zone(b, z) for z in self.st.zones):
+            return True
+        voiced = "V" in table("spells")[spell_id]["components"].split("(")[0]
+        return voiced and any(z.spec.get("silent") and self.in_zone(b, z) for z in self.st.zones)
+
+    def pay(self, b: Body, spell_id: str, level: int) -> None:
+        own = table("spells")[spell_id]["level"]
+        if own == 0:
+            return
+        if b.use_of(f"free:{spell_id}") and level == own:
+            b.spend(f"free:{spell_id}")
+            return
+        if "boon-of-spell-recall" in b.traits and level <= 4 and self.rng.die(4) == level:
+            return
+        slots = b.sheet["slots"]
+        if slots.get(str(level), 0) > 0:
+            slots[str(level)] -= 1
+        else:
+            b.sheet["pact"] = max(0, b.sheet.get("pact", 0) - 1)
+
+    # --- casting ---------------------------------------------------------------------------
+
+    def cast(
+        self,
+        a: Body,
+        spell_id: str,
+        targets: list[str],
+        *,
+        level: int = 0,
+        at: Cell | None = None,
+        free: bool = False,
+        opts: dict[str, Any] | None = None,
+    ) -> None:
+        """A spell, once it's paid for."""
+        opts = opts or {}
+        act = spell(spell_id)
+        level = max(level, act.level)
+        a.flags["casting_level"] = level
+        self.say(f"{a.id} casts {act.name}" + (f" (level {level})" if level > act.level else ""))
+        self._reveal(a)
+        if self._countered(a, act, level):
+            return
+        if opts.get("form"):
+            a.flags["form"] = opts["form"]
+        if act.target.get("again") and act.target.get("first") is False:
+            self.hold_or_keep(a, act, level, [], again=True)
+            return
+
+        # a globe keeps lesser spells out
+        def shut(b: Body) -> bool:
+            return any(
+                (
+                    z.spec.get("globe", -1) + (z.level - 6 if z.spec.get("globe") else 0) >= level
+                    or z.spec.get("antimagic")
+                )
+                and self.in_zone(b, z)
+                and not self.in_zone(a, z)
+                for z in self.st.zones
+                if z.spec.get("globe") or z.spec.get("antimagic")
+            )
+
+        if act.target.get("summon"):
+            self.hold_or_keep(a, act, level, [])
+            self.summon(a, act, level, opts)
+            return
+        fuse = act.target.get("fuse")
+        area = act.target.get("area")
+        spot = at or (self.b(targets[0]).pos if targets else a.pos)
+        if fuse:
+            self.hold(
+                a, act, level, [], fuse={"at": spot, "dice": 0, "level": level, "spell": act.id}
+            )
+            return
+        if act.concentration or act.target.get("again"):
+            self.hold_or_keep(a, act, level, targets, again=bool(act.target.get("again")), at=spot)
+        if act.zone:
+            self_origin = act.target.get("origin") == "self"
+            z = self.lay(
+                a, act, level, a.pos if self_origin or act.zone.get("follow") else spot, spot
+            )
+            for b in self.alive():
+                if self.in_zone(b, z) and not shut(b):
+                    self.zone_hits(z, b, "cast")
+            if act.zone.get("on") or not (act.fail or act.always):
+                return
+        if (area and not act.zone) or (area and act.zone and not act.zone.get("on")):
+            chosen = self.in_area(a, act, spot, opts)
+        else:
+            chosen = [self.b(t) for t in targets if t in self.st.bodies]
+        chosen = [b for b in chosen if not shut(b)]
+        if act.target.get("self") and not chosen:
+            chosen = [a]
+        if any(o["op"] == "revive" for o in act.always):
+            for b in chosen:
+                if b.dead:
+                    b.dead, b.hp, b.deaths = False, 1, [0, 0]
+                    self.say(f"{b.id} lives again")
+            return
+        if a.flags.get("goal") is None and at is not None:
+            a.flags["goal"] = at
+        self._resolve(a, act, chosen, level, opts)
+        a.flags.pop("goal", None)
+        a.flags.pop("pool", None)
+        a.flags.pop("overchannel", None)
+
+    def hold_or_keep(
+        self,
+        a: Body,
+        act: Act,
+        level: int,
+        targets: list[str],
+        *,
+        again: bool = False,
+        at: Cell | None = None,
+    ) -> None:
+        if act.concentration:
+            self.hold(
+                a,
+                act,
+                level,
+                targets,
+                **({"again": act.target.get("again"), "at": at} if again else {}),
+            )
+        elif again:
+            a.flags["again"] = {
+                "spell": act.id,
+                "level": level,
+                "cost": act.target.get("again"),
+                "rounds": act.rounds,
+            }
+
+    def in_area(self, a: Body, act: Act, spot: Cell, opts: dict[str, Any]) -> list[Body]:
+        mine = act.target.get("origin") == "self"
+        origin = a.pos if mine or act.target["area"]["shape"] == "emanation" else spot
+        cells = grid.area_cells(act.target["area"], origin, spot, grid.SIZE[a.size] if mine else 1)
+        got = [
+            b
+            for b in self.st.bodies.values()
+            if not (b.dead or b.gone or b.fled)
+            and not self.away(b)
+            and any(c in cells for c in grid.cells_of(b.pos, grid.SIZE[b.size]))
+        ]
+        who = act.target.get("who", "any")
+        if who == "enemy" and not act.target.get("open"):
+            # "each creature" catches friends too: only a spell that lets you choose spares them
+            chooses = re.search(r"of your choice|you choose|you designate", act.text) is not None
+            if chooses or act.cost == "none":
+                got = [b for b in got if self.team(b) != self.team(a)]
+        if mine or act.target["area"]["shape"] == "emanation":
+            got = [b for b in got if b.id != a.id]
+        spare = opts.get("spare", [])
+        if "careful" in opts.get("metamagic", []):
+            spare = [b.id for b in got if self.team(b) == self.team(a)][: max(1, a.mod("cha"))]
+        if "sculpt-spells" in a.traits and act.school == "evocation":
+            spare = [*spare, *[b.id for b in got if self.team(b) == self.team(a)][: 1 + act.level]]
+        got = [b for b in got if b.id not in spare]
+        if act.target.get("count"):
+            got = got[: act.target["count"]]
+        return got
+
+    def _resolve(
+        self, a: Body, act: Act, chosen: list[Body], level: int, opts: dict[str, Any]
+    ) -> None:
+        dc, bonus, _ = spell_numbers(a, act.id)
+        meta = opts.get("metamagic", [])
+        if self.eff(a, "Innate Sorcery"):
+            dc += 1
+        if act.target.get("weapon"):  # True Strike: a weapon's attack with the casting ability
+            w = weapon_act(a, a.sheet.get("wielded") or "unarmed")
+            ability = ch.castable(a.sheet).get(act.id, "cha")
+            shift = a.mod(ability) - a.mod((w.attack or {}).get("ability", "str"))
+            w.attack = {**(w.attack or {}), "bonus": w.attack["bonus"] + max(0, shift)}  # type: ignore[index]
+            w.hit[0] = {
+                **w.hit[0],
+                "dice": w.hit[0]["dice"] + (f"+{shift}" if shift > 0 else ""),
+                "types": [w.hit[0]["type"], "radiant"],
+            }
+            extra = (a.level >= 5) + (a.level >= 11) + (a.level >= 17)
+            if extra:
+                w.hit.append({"op": "damage", "dice": f"{extra}d6", "type": "radiant"})
+            for t in chosen[:1]:
+                self.attack(a, t, w)
+            return
+        if act.attack:
+            n = act.attacks + act.scale.get("attacks", 0) * max(0, level - act.level)
+            if act.target.get("beams"):
+                n = 1 + (a.level >= 5) + (a.level >= 11) + (a.level >= 17)
+            strike = act.model_copy(update={"attack": {**act.attack, "bonus": bonus}, "always": []})
+            if act.target.get("beams"):
+                strike = strike.model_copy(
+                    update={"level": 1, "scale": {}}
+                )  # its beams grow, not its dice
+            if self.eff(a, "Innate Sorcery"):
+                strike.attack["advantage"] = True  # type: ignore[index]
+            pool = [t for t in chosen if t.up] or []
+            for i in range(n):
+                live = [t for t in pool if t.up] or [
+                    f for f in self.foes(a) if self.reaches(a, f, strike)
+                ]
+                if not live:
+                    break
+                t = live[i % len(live)]
+                if (
+                    self.attack(a, t, strike)
+                    and act.id == "eldritch-blast"
+                    and (
+                        "repelling-blast" in a.sheet.get("invocations", [])
+                        and grid.SIZE[t.size] <= 2
+                    )
+                ):
+                    self.shove(t, a, 10)
+            return
+        if act.id == "magic-missile":
+            n = act.attacks + max(0, level - act.level)
+            live = [t for t in chosen if t.up]
+            share: dict[str, int] = {}
+            for i in range(n):
+                if live:
+                    share[live[i % len(live)].id] = share.get(live[i % len(live)].id, 0) + 1
+            for tid, darts in share.items():
+                t = self.b(tid)
+                if any(e.name == "Shield" for e in t.effects):
+                    self.say(f"{t.id}'s Shield stops the darts")
+                    continue
+                self.hurt(
+                    t, [(sum(self.roll("1d4+1") for _ in range(darts)), "force")], a, magic=True
+                )
+            return
+        self.shared = {}
+        for t in chosen:
+            if act.target.get("kinds") and t.kind not in act.target["kinds"]:
+                self.say(f"{act.name} has no hold on {t.id}")
+                continue
+            if act.always:
+                self.apply(act.always, a, t, act, level=level, dc=dc)
+            if not act.save or not (act.fail or act.success):
+                continue
+            hostile = self.team(t) != self.team(a)
+            if (
+                not hostile
+                and act.target.get("who") == "any"
+                and any(o["op"] == "polymorph" for o in act.fail)
+            ):
+                self.apply(act.fail, a, t, act, level=level, dc=dc)
+                continue
+            if t.kind in act.target.get("auto_ok", []):
+                ok = True
+            elif t.kind in act.target.get("auto_fail", []):
+                ok = False
+            elif act.id == "sleep" and any(m["k"] == "no_sleep" for m in self.mods(t)):
+                ok = True
+            else:
+                ability = act.save["ability"]
+                cover = 0 if ability != "dex" or act.target.get("no_cover") else self.cover(a, t)
+                conditions = [o["name"] for o in act.fail if o["op"] == "condition"]
+                ok = self.save(
+                    t,
+                    ability,
+                    dc - (cover if cover < 99 else 0),
+                    "magic",
+                    *conditions,
+                    adv=bool(act.target.get("fighting_adv")) and hostile,
+                    dis=t.kind in act.target.get("dis_kinds", [])
+                    or ("heightened" in meta and t is chosen[0]),
+                )
+            self._saved(a, t, act, ok, level, dc)
+        self.shared = None
+
+    def _saved(self, a: Body, t: Body, act: Act, ok: bool, level: int, dc: int) -> None:
+        half = any(o["op"] == "half" for o in act.success)
+        evade = (
+            act.save
+            and act.save["ability"] == "dex"
+            and half
+            and any(m["k"] == "evasion" for m in self.mods(t))
+            and not self.any(t, OUT)
+        )
+        damage = [o for o in act.fail if o["op"] == "damage"]
+        if not ok:
+            if evade:
+                self._damage_ops(damage, a, t, act, False, False, level=level, half=True)
+                self.apply(
+                    [o for o in act.fail if o["op"] != "damage"], a, t, act, level=level, dc=dc
+                )
+            else:
+                self.apply(act.fail, a, t, act, level=level, dc=dc)
+        else:
+            if half and not evade:
+                self._damage_ops(
+                    [o for o in damage if not o.get("later")],
+                    a,
+                    t,
+                    act,
+                    False,
+                    False,
+                    level=level,
+                    half=True,
+                )
+            elif (
+                act.level == 0
+                and act.school
+                and damage
+                and any(m["k"] == "potent" for m in a.passive)
+            ):
+                self._damage_ops(damage, a, t, act, False, False, level=level, half=True)
+            self.apply([o for o in act.success if o["op"] != "half"], a, t, act, level=level, dc=dc)
+
+    def _countered(self, a: Body, act: Act, level: int) -> bool:
+        if act.level == 0:
+            return False
+        for f in self.foes(a):
+            if "counterspell" in (
+                ch.castable(f.sheet)
+                if f.sheet.get("classes")
+                else stat_of(f.monster).casting.get("spells", {})
+                if f.monster
+                else {}
+            ):
+                if (
+                    not self.can_react(f, "counterspell")
+                    or self.gap(f, a) > 60
+                    or not self.sees(f, a)
+                    or level < 2
+                ):
+                    continue
+                if f.sheet.get("classes"):
+                    lv = self.slot_for(f, "counterspell", 3)
+                    if not lv:
+                        continue
+                    self.pay(f, "counterspell", lv)
+                elif f.uses.get("spell:counterspell", 1) <= 0:
+                    continue
+                elif "spell:counterspell" in f.uses:
+                    f.spend("spell:counterspell")
+                f.reaction = False
+                self.say(f"{f.id} casts Counterspell")
+                if not self.save(a, "con", spell_numbers(f, "counterspell")[0], "magic"):
+                    self.say(f"{act.name} fizzles")
+                    if a.sheet.get("classes") and act.level:
+                        key = str(level)
+                        if key in a.sheet["slots"]:
+                            a.sheet["slots"][key] = min(
+                                ch.slot_table(a.sheet).get(key, 0), a.sheet["slots"][key] + 1
+                            )
+                    return True
+        return False
+
+    def summon(self, a: Body, act: Act, level: int, opts: dict[str, Any]) -> None:
+        from uro_5e.summons import make
+
+        for i, body in enumerate(make(a, act, level, opts)):
+            body.id = f"{a.id}#{self.next_id()}"
+            body.owner, body.team, body.summoner = a.owner, a.team, a.id
+            body.summon.setdefault("conc", act.concentration)
+            body.pos = self.free_near((a.pos[0] + 1 + i, a.pos[1]), body)
+            self.st.bodies[body.id] = body
+            at = self.st.order.index(a.id) + 1 if a.id in self.st.order else len(self.st.order)
+            self.st.order.insert(at, body.id)
+            if self.st.turn >= at:
+                self.st.turn += 1
+            self.say(f"{body.name} appears at {a.id}'s side")
+
+    def _explode(self, a: Body, fuse: dict[str, Any]) -> None:
+        act = spell(fuse["spell"])
+        grown = act.model_copy(deep=True)
+        grown.fail[0]["dice"] = f"{12 + fuse['dice']}d6"
+        self.say(f"{act.name} goes off")
+        for b in self.in_area(a, grown, tuple(fuse["at"]), {}):
+            ok = self.save(b, "dex", spell_numbers(a, act.id)[0], "magic")
+            self._saved(a, b, grown, ok, fuse["level"], 0)
+
+    # --- a stat block's act ----------------------------------------------------------------
+
+    def acts_of(self, b: Body) -> list[Act]:
+        """What a body can do with an action, attacks first."""
+        if b.own_acts:
+            return b.own_acts
+        if b.monster:
+            return stat_of(b.monster).actions
+        if b.sheet.get("classes"):
+            return [
+                weapon_act(b, w)
+                for w in dict.fromkeys(
+                    [b.sheet.get("wielded") or "unarmed", *b.sheet["weapons"], "unarmed"]
+                )
+            ]
+        return []
+
+    def perform(self, a: Body, act: Act, targets: list[str], at: Cell | None = None) -> None:
+        """An act that isn't a spell: an attack roll, a save, or something done."""
+        if act.attack:
+            for t in targets[:1]:
+                self.attack(a, self.b(t), act)
+            return
+        chosen = [self.b(t) for t in targets if t in self.st.bodies]
+        area = act.target.get("area")
+        if area:
+            spot = at or (chosen[0].pos if chosen else a.pos)
+            mine = area["shape"] in ("cone", "line", "emanation", "cube") and not act.target.get(
+                "range"
+            )
+            origin = a.pos if mine else spot
+            cells = grid.area_cells(area, origin, spot, grid.SIZE[a.size] if mine else 1)
+            everyone = act.target.get("who") != "enemy"
+            chosen = [
+                b
+                for b in self.alive()
+                if b.id != a.id
+                and not self.away(b)
+                and any(c in cells for c in grid.cells_of(b.pos, grid.SIZE[b.size]))
+                and (everyone or self.team(b) != self.team(a))
+            ]
+        if not chosen:
+            chosen = [a]
+        if act.save and act.save.get("dc"):
+            self.say(f"{a.id} uses {act.name}")
+            self.shared = {}
+            for b in chosen:
+                if b.id == a.id:
+                    continue
+                if f"safe:{act.id}:{a.id}" in b.flags:
+                    continue
+                conditions = [o["name"] for o in act.fail if o["op"] == "condition"]
+                ok = self.save(
+                    b,
+                    act.save["ability"],
+                    act.save["dc"],
+                    "magic" if act.school else "",
+                    *conditions,
+                )
+                if ok and any(o["op"] == "immune_after" for o in act.ops()):
+                    b.flags[f"safe:{act.id}:{a.id}"] = True
+                self._saved(a, b, act, ok, 0, act.save["dc"])
+            self.shared = None
+            for b in chosen:
+                if b.id != a.id:
+                    self.apply(act.always, a, b, act)
+        else:
+            self.say(f"{a.id} uses {act.name}")
+            for b in chosen[: act.target.get("count") or 1]:
+                self.apply(act.always, a, b, act)
+
+    def _aura(self, a: Body, m: Mod) -> None:
+        act = Act.model_validate(m["act"])
+        self.perform(a, act, [])
+
+    # --- turns -----------------------------------------------------------------------------
+
+    def current(self) -> str | None:
+        return self.st.order[self.st.turn] if self.st.order else None
+
+    def _later(self, o: Op, a: Body, t: Body, act: Act, level: int) -> None:
+        dice = self.scaled(o["dice"], act, level) if o.get("s") else o["dice"]
+        tick = {
+            "k": "tick",
+            "dice": dice,
+            "type": o["type"],
+            "edge": o["later"]["edge"],
+            "once": not o["later"].get("every"),
+        }
+        until: Op = {} if o["later"].get("every") else {"kind": "rounds", "rounds": 3}
+        self.lend(a, t, f"{act.name} (lingering)", [tick], until)
+
+    def _ticks(self, who: Body, edge: str) -> None:
+        """What burns, bleeds or gnaws at the start or end of someone's turn."""
+        for b in list(self.st.bodies.values()):
+            for e in list(b.effects):
+                if e not in b.effects:
+                    continue
+                for m in list(e.mods):
+                    if m["k"] != "tick" or m["edge"] != edge:
+                        continue
+                    if (e.source if m.get("whose") == "source" else b.id) != who.id:
+                        continue
+                    if m.get("fresh_until") == self.st.round:
+                        continue
+                    src = self.st.bodies.get(e.source)
+                    if m.get("save") and edge == "end":
+                        if self.save(b, m["save"], m["dc"], "magic"):
+                            self.drop(b, e, "ends")
+                            break
+                    self.hurt(b, [(self.roll(m["dice"]), m["type"])], src, note=e.name)
+                    if (
+                        m.get("save")
+                        and edge == "start"
+                        and b.up
+                        and self.save(b, m["save"], m["dc"], "magic")
+                    ):
+                        self.drop(b, e, "ends")
+                        break
+                    if m.get("once"):
+                        self.drop(b, e, "")
+                        break
+
+    def begin(self, b: Body) -> None:
+        """The start of a turn."""
+        if b.hp <= 0 or b.dead or b.gone or b.fled:
+            return
+        b.action, b.bonus, b.reaction, b.moved, b.dash = 1, 1, True, 0, 0
+        keep = {
+            k: v
+            for k, v in b.flags.items()
+            if k
+            in (
+                "again",
+                "relentless",
+                "max_lost",
+                "swallowed_by",
+                "belly_hurt",
+                "inspired",
+                "hidden",
+                "turns",
+                "surged_used",
+            )
+            or k.startswith("safe:")
+        }
+        b.flags = keep
+        b.flags["turns"] = b.flags.get("turns", 0) + 1
+        for z in self.st.zones:
+            z.touched = []
+        self._expire(b, "start")
+        for m in self.mods(b):
+            if m["k"] == "regen" and b.hp > 0 and not b.flags.get("no_regen"):
+                if not m.get("bloodied") or b.hp * 2 <= b.max_hp:
+                    self.mend(b, m["v"])
+            if m["k"] == "temp_each_turn":
+                self.give_temp(b, m["v"])
+            if m["k"] == "haste":
+                b.flags["haste"] = True
+        self._ticks(b, "start")
+        if b.monster:
+            stat = stat_of(b.monster)
+            b.legendary = stat.legendary_uses
+            for act in (*stat.actions, *stat.bonus):
+                if act.id in b.spent and act.recharge and self.rng.die(6) >= act.recharge:
+                    b.spent.remove(act.id)
+        for o in self.foes(b):
+            for m in o.passive:
+                if m["k"] == "aura" and m["when"] == "start" and b.up:
+                    act = Act.model_validate(m["act"])
+                    size = (act.target.get("area") or {}).get("size", 5)
+                    if self.gap(o, b) <= size and f"safe:{act.id}:{o.id}" not in b.flags:
+                        assert act.save
+                        ok = self.save(
+                            b,
+                            act.save["ability"],
+                            act.save["dc"],
+                            *[x["name"] for x in act.fail if x["op"] == "condition"],
+                        )
+                        if ok:
+                            b.flags[f"safe:{act.id}:{o.id}"] = True
+                        self._saved(o, b, act, ok, 0, act.save["dc"])
+        for z in list(self.st.zones):
+            if z.source == b.id:
+                z.turns += 1
+                z.rounds -= 1
+                if z.rounds <= 0:
+                    self.st.zones.remove(z)
+                    continue
+                if z.spec.get("drift"):
+                    self._drift(z, z.spec["drift"], b.pos)
+                if "tick" in z.spec.get("on", []):
+                    for o in [x for x in self.alive() if self.in_zone(x, z)]:
+                        self.zone_hits(z, o, "tick")
+                script = z.spec.get("script", [])
+                if script and z.turns < 10:
+                    for o in [x for x in self.foes(b) if self.in_zone(x, z)]:
+                        self.apply(
+                            script[min(z.turns, len(script) - 1)], b, o, z.act or spell(z.spell)
+                        )
+        for z in list(self.st.zones):
+            if self.in_zone(b, z):
+                self.zone_hits(z, b, "start")
+        if any(m["k"] == "lose_acts" for m in self.mods(b)):
+            b.action = b.bonus = 0
+        if any(m["k"] == "lose_turn" for m in self.mods(b)):
+            b.action = b.bonus = 0
+            b.moved = 9999
+        if "heroic-warrior" in b.traits and not b.sheet.get("inspiration"):
+            b.sheet["inspiration"] = True
+        if b.conc:
+            b.conc["rounds"] -= 1
+            if b.conc["rounds"] <= 0:
+                self.break_conc(b)
+            elif b.conc.get("fuse"):
+                b.conc["fuse"]["dice"] += 1
+
+    def _expire(self, who: Body, edge: str) -> None:
+        for b in self.st.bodies.values():
+            for e in list(b.effects):
+                if e not in b.effects:
+                    continue
+                if e.ends.get("edge") == edge and e.ends.get("who") == who.id:
+                    if e.ends.get("skip"):
+                        e.ends["skip"] = False
+                        continue
+                    self.drop(b, e, "")
+                elif edge == "start" and e.rounds and e.source == who.id:
+                    e.rounds -= 1
+                    if e.rounds <= 0:
+                        self.drop(b, e, "wears off")
+
+    def finish(self, b: Body) -> None:
+        """The end of a turn: saves to shake things off, what burns, whose turn is next."""
+        if b.up:
+            self._ticks(b, "end")
+            for e in list(b.effects):
+                if e.when and e.save and e in b.effects and b.up:
+                    self._shake(b, e)
+            for z in list(self.st.zones):
+                if b.up and self.in_zone(b, z):
+                    self.zone_hits(z, b, "end")
+                elif b.up and z.spec.get("margin") and z.who == "any":
+                    cells = [tuple(c) for c in z.cells]
+                    if any(grid.gap(b.pos, 1, c, 1) <= z.spec["margin"] for c in cells):  # type: ignore[arg-type]
+                        if b.id != z.source and z.act:
+                            self._damage_ops(
+                                [o for o in z.act.fail if o["op"] == "damage"],
+                                self.b(z.source),
+                                b,
+                                z.act,
+                                False,
+                                False,
+                                level=z.level,
+                            )
+            for m in b.passive:
+                if m["k"] == "burn_aura":
+                    for o in self.foes(b):
+                        if self.gap(b, o) <= m["feet"]:
+                            self.hurt(
+                                o, [(self.roll(m["dice"]), m["type"])], b, note="standing too close"
+                            )
+                if m["k"] == "aura" and m["when"] == "own_end":
+                    self._aura(b, m)
+            if any(m["k"] == "blink" for m in self.mods(b)) and self.rng.die(6) >= 4:
+                self.lend(
+                    b, b, "Blinked away", [{"k": "ethereal"}], {"kind": "start", "whose": "target"}
+                )
+            if "self-restoration" in b.traits:
+                e2 = next(
+                    (
+                        e
+                        for e in b.effects
+                        if set(e.conditions) & {"charmed", "frightened", "poisoned"}
+                    ),
+                    None,
+                )
+                if e2:
+                    self.drop(b, e2, "ends")
+        if b.flags.get("belly_hurt"):
+            spit = next((o for o in self._ops_of(b) if o["op"] == "regurgitate"), None)
+            if (
+                spit
+                and b.flags["belly_hurt"] >= spit["damage"]
+                and not self.save(b, "con", spit["dc"])
+            ):
+                for t in self.st.bodies.values():
+                    if t.flags.get("swallowed_by") == b.id:
+                        t.flags.pop("swallowed_by")
+                        t.effects = [e for e in t.effects if e.name != "Swallowed"]
+                        t.pos = self.free_near(b.pos, t)
+                        self.fell(t, b)
+            b.flags["belly_hurt"] = 0
+        rage = self.eff(b, "Rage")
+        if (
+            rage
+            and "persistent-rage" not in b.traits
+            and (
+                not (b.flags.get("dealt") or b.flags.get("rage_fed") or b.flags.get("attacked"))
+                or b.hp <= 0
+            )
+        ):
+            self.drop(b, rage, "burns out")
+        self._expire(b, "end")
+        for a in self.alive():
+            again = a.flags.get("again")
+            if again and a.id == b.id:
+                again["rounds"] -= 1
+                if again["rounds"] <= 0:
+                    a.flags.pop("again")
+
+    def _shake(self, b: Body, e: Eff) -> None:
+        assert e.save
+        ok = self.save(
+            b, e.save["ability"], e.save["dc"], "magic" if e.spell else "", *e.conditions
+        )
+        if e.when == "three":
+            e.tally[0 if ok else 1] += 1
+            if e.tally[0] >= 3:
+                self.drop(b, e, "ends")
+            elif e.tally[1] >= 3:
+                self._worsen(b, e)
+        elif ok:
+            self.drop(b, e, "ends")
+        elif e.when == "next":
+            self._worsen(b, e)
+
+    def _worsen(self, b: Body, e: Eff) -> None:
+        src = self.st.bodies.get(e.source, b)
+        then = [
+            {k: v for k, v in o.items() if k != "save_ends"} if not o.get("save_ends") else o
+            for o in e.then
+        ]
+        act = spell(e.spell).model_copy() if e.spell else Act(id="then", name=e.name)
+        if e.save:
+            act = act.model_copy(update={"save": dict(e.save)})
+        self.drop(b, e, "")
+        self.apply(then, src, b, act, level=e.level, dc=(e.save or {}).get("dc", 0))
+        e.when = ""
+
+    def death_save(self, b: Body) -> None:
+        """A dying character's turn."""
+        if b.stable or b.dead:
+            return
+        adv, dis = self.lean(b, "death")
+        roll, _ = self.d20(b, adv, dis)
+        good = next((m["v"] for m in b.passive if m["k"] == "death_good"), 20)
+        self.show(b, "death save", [roll], 0, 10, "success" if roll >= 10 else "failure")
+        if roll >= good:
+            self.mend(b, 1)
+        elif roll == 1:
+            b.deaths[1] += 2
+        elif roll + self.plus(b, "save", "death") >= 10:
+            b.deaths[0] += 1
+        else:
+            b.deaths[1] += 1
+        self.say(f"{b.id} death save {roll}: {b.deaths[0]} good, {b.deaths[1]} bad")
+        if b.deaths[0] >= 3:
+            b.stable, b.deaths = True, [0, 0]
+            self.say(f"{b.id} is stable")
+        elif b.deaths[1] >= 3:
+            self.die(b)
+
+    def advance(self) -> None:
+        """On to the next in the order, with the legendary acts between turns."""
+        done = self.current()
+        for _ in range(len(self.st.order) + 1):
+            if self.over():
+                return
+            self.st.turn += 1
+            if self.st.turn >= len(self.st.order):
+                self.st.turn = 0
+                self.st.round += 1
+            b = self.b(self.st.order[self.st.turn])
+            if done:
+                self._legendary(done)
+                done = None
+            if self.over():
+                return
+            if (
+                b.dead
+                or b.gone
+                or b.fled
+                or (b.hp <= 0 and (b.stable or not (b.is_pc or b.sheet.get("classes"))))
+            ):
+                self._expire(b, "start")
+                self._expire(b, "end")
+                continue
+            self.begin(b)
+            if b.up or (b.hp <= 0 and not b.dead):
+                return
+        return
+
+    def _legendary(self, done: str) -> None:
+        for b in self.alive():
+            if (
+                not b.legendary
+                or b.id == done
+                or self.any(b, OUT)
+                or not b.monster
+                or not self.foes(b)
+            ):
+                continue
+            from uro_5e.planner import legendary
+
+            legendary(self, b)
+
+    def teams_up(self) -> set[str]:
+        out = set()
+        for b in self.st.bodies.values():
+            if b.summoner or b.dead or b.fled or b.gone or b.hp <= 0:
+                continue
+            if any(m["k"] == "indifferent" for m in self.mods(b)):
+                continue
+            out.add(b.team)
+        return out
+
+    def over(self) -> bool:
+        return len(self.teams_up()) <= 1
+
+    # --- the plain actions -----------------------------------------------------------------
+
+    def basic(self, b: Body, name: str) -> None:
+        if name == "dash":
+            b.dash += self.speed(b)
+            self.say(f"{b.id} dashes")
+        elif name == "disengage":
+            b.flags["disengaged"] = True
+            self.say(f"{b.id} disengages")
+        elif name == "dodge":
+            b.flags["dodge"] = True
+            self.lend(b, b, "Dodge", [], {"kind": "start", "whose": "target"})
+            self.say(f"{b.id} dodges")
+        elif name == "hide":
+            seen = [f for f in self.foes(b) if self.sees(f, b) and self.cover(f, b) < 5]
+            if not seen or b.sheet.get("species") == "halfling":
+                if self.check(b, "stealth", 15):
+                    b.flags["hidden"] = True
+                    self.say(f"{b.id} is hidden")
+            else:
+                self.say(f"{b.id} finds nowhere to hide")
+
+    def grapple(self, a: Body, t: Body, how: str) -> None:
+        """An Unarmed Strike's other uses: grapple, shove or push."""
+        if list(grid.SIZE).index(t.size) > list(grid.SIZE).index(a.size) + 1:
+            raise Refused("they are too big for that")
+        dc = 8 + a.pb + a.mod("str")
+        ability = "str" if t.saves.get("str", 0) >= t.saves.get("dex", 0) else "dex"
+        self.say(f"{a.id} tries to {how} {t.id}")
+        if self.save(t, ability, dc):
+            return
+        if how == "grapple":
+            self.afflict(
+                t, "grappled", a, {}, escape={"dc": dc, "skill": "athletics"}, name="Grapple"
+            )
+        elif how == "shove":
+            self.fell(t, a)
+        else:
+            self.shove(t, a, 5)
+
+    def escape(self, b: Body) -> None:
+        e = next((e for e in b.effects if e.escape), None)
+        if e is None or e.escape is None:
+            raise Refused("nothing holds you that a check would break")
+        skill = e.escape["skill"]
+        if (
+            skill == "athletics"
+            and "grappled" in e.conditions
+            and b.skills.get("acrobatics", b.mod("dex")) > b.skills.get("athletics", b.mod("str"))
+        ):
+            skill = "acrobatics"
+        if self.check(b, skill, e.escape["dc"], "escape"):
+            self.drop(b, e, "is broken")
+
+
+def build(encounter_id: str, combatants: list[Any], rng: Rng, config: Any) -> Fight:
+    """The fight as it opens: everyone placed, initiative rolled."""
+    kind, walls, rough = grid.ground(rng)
+    st = Fight(encounter_id=encounter_id, ground=kind, walls=walls, rough=rough)
+    teams = list(dict.fromkeys(c.team for c in combatants))
+    for c in combatants:
+        for body in bodies_for(c):
+            st.bodies[body.id] = body
+    play = Play(st, rng)
+    for side, team in enumerate(teams):
+        mine = [b for b in play.st.bodies.values() if b.team == team]
+        for i, b in enumerate(mine):
+            far = 9 if side % 2 == 0 else 15
+            step = (i + 1) // 2 * (1 if i % 2 else -1) * max(2, grid.SIZE[b.size])
+            b.pos = (-99, -99)
+            b.pos = play.free_near((far, grid.HEIGHT // 2 + step), b)
+    rolled: list[tuple[int, int, int, str]] = []
+    for i, b in enumerate(play.st.bodies.values()):
+        adv, dis = play.lean(b, "initiative")
+        roll, _ = play.d20(b, adv, dis)
+        rolled.append(
+            (roll + b.init_bonus + play.plus(b, "initiative"), b.abilities.get("dex", 10), -i, b.id)
+        )
+    play.st.order = [r[3] for r in sorted(rolled, reverse=True)]
+    for b in play.st.bodies.values():
+        if b.use_of("uncanny-metabolism") and b.use_of("focus") == 0:
+            b.spend("uncanny-metabolism")
+            b.sheet["uses"]["focus"] = ch.levels(b.sheet)["monk"]
+        if "superior-inspiration" in b.traits:
+            b.sheet["uses"]["bardic-inspiration"] = max(2, b.use_of("bardic-inspiration"))
+        if "persistent-rage" in b.traits and b.use_of("rage") == 0:
+            b.sheet["uses"]["rage"] = ch.resources(b.sheet)["rage"]["max"]
+    play.begin(play.b(play.st.order[0]))
+    return play.st
+
+
+def bodies_for(c: Any) -> list[Body]:
+    """The bodies one actor brings: itself, or every one of its group."""
+    sheet = c.sheet
+    if sheet.get("classes"):
+        import copy
+
+        body = from_character(copy.deepcopy(sheet), c.actor_id, c.team)
+        body.is_pc = c.is_pc
+        return [body]
+    monster_id = sheet.get("monster", "commoner")
+    if monster_id not in table("monsters"):
+        monster_id = "commoner"
+    out = []
+    for i, hp in enumerate(sheet.get("hps") or [sheet.get("hp", 1)]):
+        body = from_monster(
+            monster_id, c.actor_id if i == 0 else f"{c.actor_id}#{i + 1}", c.actor_id, c.team, hp=hp
+        )
+        body.is_pc = c.is_pc
+        body.uses |= {k: v for k, v in sheet.get("uses", {}).items() if k in body.uses}
+        body.sheet = {"kind": "monster", "monster": monster_id}
+        out.append(body)
+    return out
+
+
+def attack_count(b: Body) -> int:
+    if any(m["k"] == "one_attack" for e in b.effects for m in e.mods):
+        return 1
+    return attacks_of(b)

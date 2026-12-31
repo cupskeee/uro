@@ -1,0 +1,797 @@
+[
+ {
+  "name": "Ammunition",
+  "under": "Properties",
+  "text": [
+   "You can use a weapon that has the Ammunition property to make a ranged attack only if you have ammunition to fire from it. The type of ammunition required is specified with the weapon’s range. Each attack expends one piece of ammunition. Drawing the ammunition is part of the attack (you need a free hand to load a one-handed weapon). After a fight, you can spend 1 minute to recover half the ammunition (round down) you used in the fight; the rest is lost."
+  ]
+ },
+ {
+  "name": "Finesse",
+  "under": "Properties",
+  "text": [
+   "When making an attack with a Finesse weapon, use your choice of your Strength or Dexterity modifier for the attack and damage rolls. You must use the same modifier for both rolls."
+  ]
+ },
+ {
+  "name": "Heavy",
+  "under": "Properties",
+  "text": [
+   "You have Disadvantage on attack rolls with a Heavy weapon if it’s a Melee weapon and your Strength score isn’t at least 13 or if it’s a Ranged weapon and your Dexterity score isn’t at least 13."
+  ]
+ },
+ {
+  "name": "Light",
+  "under": "Properties",
+  "text": [
+   "When you take the Attack action on your turn and attack with a Light weapon, you can make one extra attack as a Bonus Action later on the same turn. That extra attack must be made with a different Light weapon, and you don’t add your ability modifier to the extra attack’s damage unless that modifier is negative. For example, you can attack with a Shortsword in one hand and a Dagger in the other using the Attack action and a Bonus Action, but you don’t add your Strength or Dexterity modifier to the damage roll of the Bonus Action unless that modifier is negative."
+  ]
+ },
+ {
+  "name": "Loading",
+  "under": "Properties",
+  "text": [
+   "You can fire only one piece of ammunition from a Loading weapon when you use an action, a Bonus Action, or a Reaction to fire it, regardless of the number of attacks you can normally make."
+  ]
+ },
+ {
+  "name": "Range",
+  "under": "Properties",
+  "text": [
+   "A Range weapon has a range in parentheses after the Ammunition or Thrown property. The range lists two numbers. The first is the weapon’s normal range in feet, and the second is the weapon’s long range. When attacking a target beyond normal range, you have Disadvantage on the attack roll. You can’t attack a target beyond the long range."
+  ]
+ },
+ {
+  "name": "Reach",
+  "under": "Properties",
+  "text": [
+   "A Reach weapon adds 5 feet to your reach when you attack with it, as well as when determining your reach for Opportunity Attacks with it."
+  ]
+ },
+ {
+  "name": "Thrown",
+  "under": "Properties",
+  "text": [
+   "If a weapon has the Thrown property, you can throw the weapon to make a ranged attack, and you can draw that weapon as part of the attack. If the weapon is a Melee weapon, use the same ability modifier for the attack and damage rolls that you use for a melee attack with that weapon."
+  ]
+ },
+ {
+  "name": "Two-Handed",
+  "under": "Properties",
+  "text": [
+   "A Two-Handed weapon requires two hands when you attack with it."
+  ]
+ },
+ {
+  "name": "Versatile",
+  "under": "Properties",
+  "text": [
+   "A Versatile weapon can be used with one or two hands. A damage value in parentheses appears with the property. The weapon deals that damage when used with two hands to make a melee attack."
+  ]
+ },
+ {
+  "name": "Cleave",
+  "under": "Mastery Properties",
+  "text": [
+   "If you hit a creature with a melee attack roll using this weapon, you can make a melee attack roll with the weapon against a second creature within 5 feet of the first that is also within your reach. On a hit, the second creature takes the weapon’s damage, but don’t add your ability modifier to that damage unless that modifier is negative. You can make this extra attack only once per turn."
+  ]
+ },
+ {
+  "name": "Graze",
+  "under": "Mastery Properties",
+  "text": [
+   "If your attack roll with this weapon misses a creature, you can deal damage to that creature equal to the ability modifier you used to make the attack roll. This damage is the same type dealt by the weapon, and the damage can be increased only by increasing the ability modifier."
+  ]
+ },
+ {
+  "name": "Nick",
+  "under": "Mastery Properties",
+  "text": [
+   "When you make the extra attack of the Light property, you can make it as part of the Attack action instead of as a Bonus Action. You can make this extra attack only once per turn."
+  ]
+ },
+ {
+  "name": "Push",
+  "under": "Mastery Properties",
+  "text": [
+   "If you hit a creature with this weapon, you can push the creature up to 10 feet straight away from yourself if it is Large or smaller."
+  ]
+ },
+ {
+  "name": "Sap",
+  "under": "Mastery Properties",
+  "text": [
+   "If you hit a creature with this weapon, that creature has Disadvantage on its next attack roll before the start of your next turn."
+  ]
+ },
+ {
+  "name": "Slow",
+  "under": "Mastery Properties",
+  "text": [
+   "If you hit a creature with this weapon and deal damage to it, you can reduce its Speed by 10 feet until the start of your next turn. If the creature is hit more than once by weapons that have this property, the Speed reduction doesn’t exceed 10 feet."
+  ]
+ },
+ {
+  "name": "Topple",
+  "under": "Mastery Properties",
+  "text": [
+   "If you hit a creature with this weapon, you can force the creature to make a Constitution saving throw (DC 8 plus the ability modifier used to make the attack roll and your Proficiency Bonus). On a failed save, the creature has the Prone condition."
+  ]
+ },
+ {
+  "name": "Vex",
+  "under": "Mastery Properties",
+  "text": [
+   "If you hit a creature with this weapon and deal damage to the creature, you have Advantage on your next attack roll against that creature before the end of your next turn."
+  ]
+ },
+ {
+  "name": "Light, Medium, or Heavy Armor",
+  "under": "Armor Training",
+  "text": [
+   "If you wear Light, Medium, or Heavy armor and lack training with it, you have Disadvantage on any D20 Test that involves Strength or Dexterity, and you can’t cast spells."
+  ]
+ },
+ {
+  "name": "Shield",
+  "under": "Armor Training",
+  "text": [
+   "You gain the Armor Class benefit of a Shield only if you have training with it."
+  ]
+ },
+ {
+  "name": "Alchemist’s Supplies (50 GP) Brewer’s Supplies (20 GP) Calligrapher’s Supplies (10 GP) Carpenter’s Tools (8 GP) Cartographer’s Tools (15 GP) Cobbler’s Tools (5 GP) Cook’s Utensils (1 GP) Glassblower’s Tools (30 GP) Jeweler’s Tools (25 GP) Leatherworker’s Tools (5 GP) Mason’s Tools (10 GP) Painter’s Supplies (10 GP) Potter’s Tools (10 GP) Smith’s Tools (20 GP) Tinker’s Tools (50 GP) Weaver’s Tools (1 GP) Woodcarver’s Tools (1 GP)",
+  "under": "Artisan’s Tools",
+  "text": []
+ },
+ {
+  "name": "Disguise Kit (25 GP) Forgery Kit (15 GP) Gaming Set (Varies) Herbalism Kit (5 GP) Musical Instrument (Varies) Navigator’s Tools (25 GP) Poisoner’s Kit (50 GP) Thieves’ Tools (25 GP)",
+  "under": "Other Tools",
+  "text": []
+ },
+ {
+  "name": "Acid (25 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "When you take the Attack action, you can replace one of your attacks with throwing a vial of Acid. Target one creature or object you can see within 20 feet of yourself. The target must succeed on a Dexterity saving throw (DC 8 plus your Dexterity modifier and Proficiency Bonus) or take 2d6 Acid damage."
+  ]
+ },
+ {
+  "name": "Alchemist’s Fire (50 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "When you take the Attack action, you can replace one of your attacks with throwing a flask of Alchemist’s Fire. Target one creature or object you can see within 20 feet of yourself. The target must succeed on a Dexterity saving throw (DC 8 plus your Dexterity modifier and Proficiency Bonus) or take 1d4 Fire damage and start burning (see “Rules Glossary”)."
+  ]
+ },
+ {
+  "name": "Ammunition (Varies)",
+  "under": "Adventuring Gear",
+  "text": [
+   "Ammunition is required by a weapon that has the Ammunition property. A weapon’s description specifies the type of ammunition used by the weapon. The Ammunition table lists the different types and the amount you get when you buy them. The table also lists the item that is typically used to store each type; storage must be bought separately."
+  ]
+ },
+ {
+  "name": "Antitoxin (50 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "As a Bonus Action, you can drink a vial of Antitoxin to gain Advantage on saving throws to avoid or end the Poisoned condition for 1 hour."
+  ]
+ },
+ {
+  "name": "Arcane Focus (Varies)",
+  "under": "Adventuring Gear",
+  "text": [
+   "An Arcane Focus takes one of the forms in the Arcane Focuses table and is bejeweled or carved to channel arcane magic. A Sorcerer, Warlock, or Wizard can use such an item as a Spellcasting Focus."
+  ]
+ },
+ {
+  "name": "Backpack (2 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Backpack holds up to 30 pounds within 1 cubic foot. It can also serve as a saddlebag."
+  ]
+ },
+ {
+  "name": "Ball Bearings (1 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "As a Utilize action, you can spill Ball Bearings from their pouch. They spread to cover a level, 10-footsquare area within 10 feet of yourself. A creature that enters this area for the first time on a turn must succeed on a DC 10 Dexterity saving throw or have the Prone condition. It takes 10 minutes to recover the Ball Bearings."
+  ]
+ },
+ {
+  "name": "Barrel (2 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Barrel holds up to 40 gallons of liquid or up to 4 cubic feet of dry goods."
+  ]
+ },
+ {
+  "name": "Basket (4 SP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Basket holds up to 40 pounds within 2 cubic feet."
+  ]
+ },
+ {
+  "name": "Bedroll (1 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Bedroll sleeps one Small or Medium creature. While in a Bedroll, you automatically succeed on saving throws against extreme cold (see “Gameplay Toolbox”)."
+  ]
+ },
+ {
+  "name": "Bell (1 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "When rung as a Utilize action, a Bell produces a sound that can be heard up to 60 feet away."
+  ]
+ },
+ {
+  "name": "Blanket (5 SP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "While wrapped in a blanket, you have Advantage on saving throws against extreme cold (see “Gameplay Toolbox”)."
+  ]
+ },
+ {
+  "name": "Block and Tackle (1 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Block and Tackle allows you to hoist up to four times the weight you can normally lift."
+  ]
+ },
+ {
+  "name": "Book (25 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Book contains fiction or nonfiction. If you consult an accurate nonfiction Book about its topic, you gain a +5 bonus to Intelligence (Arcana, History, Nature, or Religion) checks you make about that topic."
+  ]
+ },
+ {
+  "name": "Bottle, Glass (2 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Glass Bottle holds up to 11/2 pints."
+  ]
+ },
+ {
+  "name": "Bucket (5 CP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Bucket holds up to half a cubic foot of contents."
+  ]
+ },
+ {
+  "name": "Burglar’s Pack (16 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Burglar’s Pack contains the following items: Backpack, Ball Bearings, Bell, 10 Candles, Crowbar, Hooded Lantern, 7 flasks of Oil, 5 days of Rations, Rope, Tinderbox, and Waterskin."
+  ]
+ },
+ {
+  "name": "Caltrops (1 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "As a Utilize action, you can spread Caltrops from their bag to cover a 5-foot-square area within 5 feet of yourself. A creature that enters this area for the first time on a turn must succeed on a DC 15 Dexterity saving throw or take 1 Piercing damage and have its Speed reduced to 0 until the start of its next turn. It takes 10 minutes to recover the Caltrops."
+  ]
+ },
+ {
+  "name": "Candle (1 CP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "For 1 hour, a lit Candle sheds Bright Light in a 5-foot radius and Dim Light for an additional 5 feet."
+  ]
+ },
+ {
+  "name": "Case, Crossbow Bolt (1 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Crossbow Bolt Case holds up to 20 Bolts."
+  ]
+ },
+ {
+  "name": "Case, Map or Scroll (1 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Map or Scroll Case holds up to 10 sheets of paper or 5 sheets of parchment."
+  ]
+ },
+ {
+  "name": "Chain (5 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "As a Utilize action, you can wrap a Chain around an unwilling creature within 5 feet of yourself that has the Grappled, Incapacitated, or Restrained condition if you succeed on a DC 13 Strength (Athletics) check. If the creature’s legs are bound, the creature has the Restrained condition until it escapes. Escaping the Chain requires the creature to make a successful DC 18 Dexterity (Acrobatics) check as an action. Bursting the Chain requires a successful DC 20 Strength (Athletics) check as an action."
+  ]
+ },
+ {
+  "name": "Chest (5 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Chest holds up to 12 cubic feet of contents."
+  ]
+ },
+ {
+  "name": "Climber’s Kit (25 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Climber’s Kit includes boot tips, gloves, pitons, and a harness. As a Utilize action, you can use the Climber’s Kit to anchor yourself; when you do, you can’t fall more than 25 feet from the anchor point, and you can’t move more than 25 feet from there without undoing the anchor as a Bonus Action."
+  ]
+ },
+ {
+  "name": "Clothes, Fine (15 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "Fine Clothes are made of expensive fabrics and adorned with expertly crafted details. Some events and locations admit only people wearing these clothes."
+  ]
+ },
+ {
+  "name": "Clothes, Traveler’s (2 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "Traveler’s Clothes are resilient garments designed for travel in various environments."
+  ]
+ },
+ {
+  "name": "Component Pouch (25 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Component Pouch is watertight and filled with compartments that hold all the free Material components of your spells."
+  ]
+ },
+ {
+  "name": "Costume (5 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "While wearing a Costume, you have Advantage on any ability check you make to impersonate the person or type of person it represents."
+  ]
+ },
+ {
+  "name": "Crowbar (2 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "Using a Crowbar gives you Advantage on Strength checks where the Crowbar’s leverage can be applied."
+  ]
+ },
+ {
+  "name": "Diplomat’s Pack (39 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Diplomat’s Pack contains the following items: Chest, Fine Clothes, Ink, 5 Ink Pens, Lamp, 2 Map or Scroll Cases, 4 flasks of Oil, 5 sheets of Paper, 5 sheets of Parchment, Perfume, and Tinderbox."
+  ]
+ },
+ {
+  "name": "Druidic Focus (Varies)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Druidic Focus takes one of the forms in the Druidic Focuses table and is carved, tied with ribbon, or painted to channel primal magic. A Druid or Ranger can use such an object as a Spellcasting Focus."
+  ]
+ },
+ {
+  "name": "Dungeoneer’s Pack (12 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Dungeoneer’s Pack contains the following items: Backpack, Caltrops, Crowbar, 2 flasks of Oil, 10 days of Rations, Rope, Tinderbox, 10 Torches, and Waterskin."
+  ]
+ },
+ {
+  "name": "Entertainer’s Pack (40 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "An Entertainer’s Pack contains the following items: Backpack, Bedroll, Bell, Bullseye Lantern, 3 Costumes, Mirror, 8 flasks of Oil, 9 days of Rations, Tinderbox, and Waterskin."
+  ]
+ },
+ {
+  "name": "Explorer’s Pack (10 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "An Explorer’s Pack contains the following items: Backpack, Bedroll, 2 flasks of Oil, 10 days of Rations, Rope, Tinderbox, 10 Torches, and Waterskin."
+  ]
+ },
+ {
+  "name": "Flask (2 CP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Flask holds up to 1 pint."
+  ]
+ },
+ {
+  "name": "Grappling Hook (2 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "As a Utilize action, you can throw the Grappling Hook at a railing, a ledge, or another catch within 50 feet of yourself, and the hook catches on if you succeed on a DC 13 Dexterity (Acrobatics) check. If you tied a Rope to the hook, you can then climb it."
+  ]
+ },
+ {
+  "name": "Healer’s Kit (5 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Healer’s Kit has ten uses. As a Utilize action, you can expend one of its uses to stabilize an Unconscious creature that has 0 Hit Points without needing to make a Wisdom (Medicine) check."
+  ]
+ },
+ {
+  "name": "Holy Symbol (Varies)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Holy Symbol takes one of the forms in the Holy Symbol table and is bejeweled or painted to channel divine magic. A Cleric or Paladin can use a Holy Symbol as a Spellcasting Focus.",
+   "The table indicates whether a Holy Symbol needs to be held, worn, or borne on fabric (such as a tabard or banner) or a Shield."
+  ]
+ },
+ {
+  "name": "Holy Water (25 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "When you take the Attack action, you can replace one of your attacks with throwing a flask of Holy Water. Target one creature you can see within 20 feet of yourself. The target must succeed on a Dexterity saving throw (DC 8 plus your Dexterity modifier and Proficiency Bonus) or take 2d8 Radiant damage if it is a Fiend or an Undead."
+  ]
+ },
+ {
+  "name": "Hunting Trap (5 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "As a Utilize action, you can set a Hunting Trap, which is a sawtooth steel ring that snaps shut when a creature steps on a pressure plate in the center. The trap is affixed by a heavy chain to an immobile object, such as a tree or a spike driven into the ground. A creature that steps on the plate must succeed on a DC 13 Dexterity saving throw or take 1d4 Piercing damage and have its Speed reduced to 0 until the start of its next turn. Thereafter, until the creature breaks free of the trap, its movement is limited by the length of the chain (typically 3 feet). A creature can use its action to make a DC 13 Strength (Athletics) check, freeing itself or another creature within its reach on a success. Each failed check deals 1 Piercing damage to the trapped creature."
+  ]
+ },
+ {
+  "name": "Ink (10 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "Ink comes in a 1-ounce bottle, which provides enough ink to write about 500 pages."
+  ]
+ },
+ {
+  "name": "Ink Pen (2 CP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "Using Ink, an Ink Pen is used to write or draw."
+  ]
+ },
+ {
+  "name": "Jug (2 CP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Jug holds up to 1 gallon."
+  ]
+ },
+ {
+  "name": "Ladder (1 SP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Ladder is 10 feet tall. You must climb to move up or down it."
+  ]
+ },
+ {
+  "name": "Lamp (5 SP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Lamp burns Oil as fuel to cast Bright Light in a 15-foot radius and Dim Light for an additional 30 feet."
+  ]
+ },
+ {
+  "name": "Lantern, Bullseye (10 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Bullseye Lantern burns Oil as fuel to cast Bright Light in a 60-foot Cone and Dim Light for an additional 60 feet."
+  ]
+ },
+ {
+  "name": "Lantern, Hooded (5 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Hooded Lantern burns Oil as fuel to cast Bright Light in a 30-foot radius and Dim Light for an additional 30 feet. As a Bonus Action, you can lower the hood, reducing the light to Dim Light in a 5-foot radius, or raise it again."
+  ]
+ },
+ {
+  "name": "Lock (10 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Lock comes with a key. Without the key, a creature can use Thieves’ Tools to pick this Lock with a successful DC 15 Dexterity (Sleight of Hand) check."
+  ]
+ },
+ {
+  "name": "Magnifying Glass (100 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Magnifying Glass grants Advantage on any ability check made to appraise or inspect a highly detailed item. Lighting a fire with a Magnifying Glass requires light as bright as sunlight to focus, tinder to ignite, and about 5 minutes for the fire to ignite."
+  ]
+ },
+ {
+  "name": "Manacles (2 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "As a Utilize action, you can use Manacles to bind an unwilling Small or Medium creature within 5 feet of yourself that has the Grappled, Incapacitated, or Restrained condition if you succeed on a DC 13 Dexterity (Sleight of Hand) check. While bound, a creature has Disadvantage on attack rolls, and the creature is Restrained if the Manacles are attached to a chain or hook that is fixed in place. Escaping the Manacles requires a successful DC 20 Dexterity (Sleight of Hand) check as an action. Bursting them requires a successful DC 25 Strength (Athletics) check as an action.",
+   "Each set of Manacles comes with a key. Without the key, a creature can use Thieves’ Tools to pick the Manacles’ lock with a successful DC 15 Dexterity (Sleight of Hand) check."
+  ]
+ },
+ {
+  "name": "Map (1 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "If you consult an accurate Map, you gain a +5 bonus to Wisdom (Survival) checks you make to find your way in the place represented on it."
+  ]
+ },
+ {
+  "name": "Mirror (5 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A handheld steel Mirror is useful for personal cosmetics but also for peeking around corners and reflecting light as a signal."
+  ]
+ },
+ {
+  "name": "Net (1 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "When you take the Attack action, you can replace one of your attacks with throwing a Net. Target a creature you can see within 15 feet of yourself. The target must succeed on a Dexterity saving throw (DC 8 plus your Dexterity modifier and Proficiency Bonus) or have the Restrained condition until it escapes. The target succeeds automatically if it is Huge or larger.",
+   "To escape, the target or a creature within 5 feet of it must take an action to make a DC 10 Strength (Athletics) check, freeing the Restrained creature on a success. Destroying the Net (AC 10; 5 HP; Immunity to Bludgeoning, Poison, and Psychic damage) also frees the target, ending the effect."
+  ]
+ },
+ {
+  "name": "Oil (1 SP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "You can douse a creature, object, or space with Oil or use it as fuel, as detailed below.",
+   "Dousing a Creature or an Object. When you take the Attack action, you can replace one of your attacks with throwing an Oil flask. Target one creature or object within 20 feet of yourself. The target must succeed on a Dexterity saving throw (DC 8 plus your Dexterity modifier and Proficiency Bonus) or be covered in oil. If the target takes Fire damage before the oil dries (after 1 minute), the target takes an extra 5 Fire damage from burning oil.",
+   "Dousing a Space. You can take the Utilize action to pour an Oil flask on level ground to cover a 5-foot-square area within 5 feet of yourself. If lit, the oil burns until the end of the turn 2 rounds from when the oil was lit (or 12 seconds) and deals 5 Fire damage to any creature that enters the area or ends its turn there. A creature can take this damage only once per turn.",
+   "Fuel. Oil serves as fuel for Lamps and Lanterns. Once lit, a flask of Oil burns for 6 hours in a Lamp or Lantern. That duration doesn’t need to be consecutive; you can extinguish the burning Oil (as a Utilize action) and rekindle it again until it has burned for a total of 6 hours."
+  ]
+ },
+ {
+  "name": "Paper (2 SP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "One sheet of Paper can hold about 250 handwritten words."
+  ]
+ },
+ {
+  "name": "Parchment (1 SP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "One sheet of Parchment can hold about 250 handwritten words."
+  ]
+ },
+ {
+  "name": "Perfume (5 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "Perfume comes in a 4-ounce vial. For 1 hour after applying Perfume to yourself, you have Advantage on Charisma (Persuasion) checks made to influence an Indifferent Humanoid within 5 feet of yourself."
+  ]
+ },
+ {
+  "name": "Poison, Basic (100 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "As a Bonus Action, you can use a vial of Basic Poison to coat one weapon or up to three pieces of ammunition. A creature that takes Piercing or Slashing damage from the poisoned weapon or ammunition takes an extra 1d4 Poison damage. Once applied, the poison retains potency for 1 minute or until its damage is dealt, whichever comes first."
+  ]
+ },
+ {
+  "name": "Pole (5 CP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Pole is 10 feet long. You can use it to touch something up to 10 feet away. If you must make a Strength (Athletics) check as part of a High or Long Jump, you can use the Pole to vault, giving yourself Advantage on the check."
+  ]
+ },
+ {
+  "name": "Pot, Iron (2 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "An Iron Pot holds up to 1 gallon."
+  ]
+ },
+ {
+  "name": "Potion of Healing (50 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "This potion is a magic item. As a Bonus Action, you can drink it or administer it to another creature within 5 feet of yourself. The creature that drinks the magical red fluid in this vial regains 2d4 + 2 Hit Points."
+  ]
+ },
+ {
+  "name": "Pouch (5 SP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Pouch holds up to 6 pounds within one-fifth of a cubic foot."
+  ]
+ },
+ {
+  "name": "Priest’s Pack (33 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Priest’s Pack contains the following items: Backpack, Blanket, Holy Water, Lamp, 7 days of Rations, Robe, and Tinderbox."
+  ]
+ },
+ {
+  "name": "Quiver (1 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Quiver holds up to 20 Arrows."
+  ]
+ },
+ {
+  "name": "Ram, Portable (4 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "You can use a Portable Ram to break down doors. When doing so, you gain a +4 bonus to the Strength check. One other character can help you use the ram, giving you Advantage on this check."
+  ]
+ },
+ {
+  "name": "Rations (5 SP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "Rations consist of travel-ready food, including jerky, dried fruit, hardtack, and nuts. See “Malnutrition” in “Rules Glossary” for the risks of not eating."
+  ]
+ },
+ {
+  "name": "Robe (1 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Robe has vocational or ceremonial significance. Some events and locations admit only people wearing a Robe bearing certain colors or symbols."
+  ]
+ },
+ {
+  "name": "Rope (1 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "As a Utilize action, you can tie a knot with Rope if you succeed on a DC 10 Dexterity (Sleight of Hand) check. The Rope can be burst with a successful DC 20 Strength (Athletics) check.",
+   "You can bind an unwilling creature with the Rope only if the creature has the Grappled, Incapacitated, or Restrained condition. If the creature’s legs are bound, the creature has the Restrained condition until it escapes. Escaping the Rope requires the creature to make a successful DC 15 Dexterity (Acrobatics) check as an action."
+  ]
+ },
+ {
+  "name": "Sack (1 CP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Sack holds up to 30 pounds within 1 cubic foot."
+  ]
+ },
+ {
+  "name": "Scholar’s Pack (40 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Scholar’s Pack contains the following items: Backpack, Book, Ink, Ink Pen, Lamp, 10 flasks of Oil, 10 sheets of Parchment, and Tinderbox."
+  ]
+ },
+ {
+  "name": "Shovel (2 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "Working for 1 hour, you can use a Shovel to dig a hole that is 5 feet on each side in soil or similar material."
+  ]
+ },
+ {
+  "name": "Signal Whistle (5 CP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "When blown as a Utilize action, a Signal Whistle produces a sound that can be heard up to 600 feet away."
+  ]
+ },
+ {
+  "name": "Spell Scroll (Cantrip, 30 GP; Level 1, 50 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Spell Scroll (Cantrip) or Spell Scroll (Level 1) is a magic item that bears the words of a cantrip or level 1 spell, respectively, determined by the scroll’s creator. If the spell is on your class’s spell list, you can read the scroll and cast the spell using its normal casting time and without providing any Material components.",
+   "If the spell requires a saving throw or an attack roll, the spell save DC is 13, and the attack bonus is +5. The scroll disintegrates when the casting is completed."
+  ]
+ },
+ {
+  "name": "Spikes, Iron (1 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "Iron Spikes come in bundles of ten. As a Utilize action, you can use a blunt object, such as a Light Hammer, to hammer a spike into wood, earth, or a similar material. You can do so to jam a door shut or to then tie a Rope or Chain to the Spike."
+  ]
+ },
+ {
+  "name": "Spyglass (1,000 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "Objects viewed through a Spyglass are magnified to twice their size."
+  ]
+ },
+ {
+  "name": "String (1 SP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "String is 10 feet long. You can tie a knot in it as a Utilize action."
+  ]
+ },
+ {
+  "name": "Tent (2 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Tent sleeps up to two Small or Medium creatures."
+  ]
+ },
+ {
+  "name": "Tinderbox (5 SP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Tinderbox is a small container holding flint, fire steel, and tinder (usually dry cloth soaked in light oil) used to kindle a fire. Using it to light a Candle, Lamp, Lantern, or Torch—or anything else with exposed fuel—takes a Bonus Action. Lighting any other fire takes 1 minute."
+  ]
+ },
+ {
+  "name": "Torch (1 CP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Torch burns for 1 hour, casting Bright Light in a 20-foot radius and Dim Light for an additional 20 feet. When you take the Attack action, you can attack with the Torch, using it as a Simple Melee weapon. On a hit, the target takes 1 Fire damage."
+  ]
+ },
+ {
+  "name": "Vial (1 GP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Vial holds up to 4 ounces."
+  ]
+ },
+ {
+  "name": "Waterskin (2 SP)",
+  "under": "Adventuring Gear",
+  "text": [
+   "A Waterskin holds up to 4 pints. If you don’t drink sufficient water, you risk dehydration (see “Rules Glossary”)."
+  ]
+ },
+ {
+  "name": "Speed",
+  "under": "Large Vehicles",
+  "text": [
+   "A ship sailing against a strong wind moves at half speed. In a dead calm (no wind), waterborne ships can’t move under sail and must be rowed. Keelboats and Rowboats are used on lakes and rivers. If going downstream, add the speed of the current (typically 3 miles per hour) to the speed of the vehicle. These vehicles can’t be rowed against any significant current, but they can be pulled upstream by draft animals on the shores. A Rowboat can be carried and weighs 100 pounds."
+  ]
+ },
+ {
+  "name": "Crew",
+  "under": "Large Vehicles",
+  "text": [
+   "A ship larger than a Keelboat or Rowboat needs a crew of skilled hirelings (see “Hirelings” later in “Equipment”) to function. The minimum number of skilled hirelings needed to crew a ship depends on the type of ship, as shown in the table."
+  ]
+ },
+ {
+  "name": "Passengers",
+  "under": "Large Vehicles",
+  "text": [
+   "The table lists the number of Small and Medium passengers the ship can accommodate using hammocks. A ship outfitted with private accommodations can carry one-fifth as many passengers. A passenger usually pays 5 SP per day for a hammock, but prices can vary from ship to ship. A small private cabin usually costs 2 GP per day."
+  ]
+ },
+ {
+  "name": "Damage Threshold",
+  "under": "Large Vehicles",
+  "text": [
+   "If a vehicle has a damage threshold (see “Rules Glossary”), it’s noted in the table."
+  ]
+ },
+ {
+  "name": "Ship Repair",
+  "under": "Large Vehicles",
+  "text": [
+   "Repairs to a damaged ship can be made while the vessel is berthed. Repairing 1 Hit Point of damage requires 1 day and costs 20 GP for materials and labor. If the repairs are made in a location where supplies and skilled labor are abundant, such as a city shipyard, the repair time and cost are halved."
+  ]
+ },
+ {
+  "name": "Attune during a Short Rest",
+  "under": "Attunement",
+  "text": [
+   "Attuning to an item requires you to spend a Short Rest focused on only that item while being in physical contact with it (this can’t be the same Short Rest used to learn the item’s properties). This focus can take the form of weapon practice (for a Weapon), meditation (for a Wand), or some other appropriate activity. If the Short Rest is interrupted, the Attunement attempt fails. Otherwise, at the end of the Short Rest, you’re attuned to the magic item and can access its full magical capabilities."
+  ]
+ },
+ {
+  "name": "No More Than Three Items",
+  "under": "Attunement",
+  "text": [
+   "You can be attuned to no more than three magic items at a time. Any attempt to attune to a fourth item fails; you must end your Attunement to an item first. Additionally, you can’t attune to more than one copy of an item. For example, you can’t attune to more than one Ring of Protection at a time."
+  ]
+ },
+ {
+  "name": "Ending Attunement",
+  "under": "Attunement",
+  "text": [
+   "Your Attunement to an item ends if you no longer satisfy the prerequisites for Attunement, if the item has been more than 100 feet away for at least 24 hours, if you die, or if another creature attunes to the item. You can also voluntarily end Attunement by spending another Short Rest focused on the item unless the item is cursed."
+  ]
+ },
+ {
+  "name": "Multiple Items of the Same Kind",
+  "under": "Wearing and Wielding Items",
+  "text": [
+   "You can’t wear more than one of certain magic items. You can’t normally wear more than one pair of footwear, one pair of gloves or gauntlets, one pair of bracers, one suit of armor, one item of headwear, or one cloak. The GM might make exceptions."
+  ]
+ },
+ {
+  "name": "Paired Items",
+  "under": "Wearing and Wielding Items",
+  "text": [
+   "Items that come in pairs—such as boots, bracers, gauntlets, and gloves—impart their benefits only if both items of the pair are worn. For example, a character wearing a Boot of Striding and Springing on one foot and a Boot of Elvenkind on the other foot gains no benefit from either."
+  ]
+ }
+]
