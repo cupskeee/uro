@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/two-timelines.webp" alt="One harbour town in two timelines: lamplit at dusk on the left, a flooded ruin on the right. A gold line between them forks in two." width="100%">
+  <img src="docs/images/four-timelines.webp" alt="One harbour town in four timelines: lamplit at dusk, burning under a falling star, frozen in ice, and rebuilt as a city of light. One gold line branches to separate them." width="100%">
 </p>
 
 <h1 align="center">The world engine for AI-narrated RPGs</h1>
