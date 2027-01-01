@@ -34,6 +34,9 @@ _HARD = {
 }
 
 
+_HELD = ("paralyzed", "petrified", "stunned", "unconscious", "banished", "incapacitated")
+
+
 def mean(expr: str) -> float:
     total = 0.0
     for sign, n, sides in re.findall(r"([+-]?)(\d+)(?:d(\d+))?", expr.replace(" ", "")):
@@ -175,6 +178,13 @@ def turn(play: Play, b: Body) -> None:
     if b.hp <= 0:
         play.death_save(b)
         return
+    fear = next((e for e in b.effects if e.flees), None)
+    other = [e for e in b.effects if e is not fear and {*e.conditions} & {*_HELD}]
+    if fear and fear.source in play.st.bodies and not other:  # turned, it can do nothing but run
+        b.action = 1
+        play.basic(b, "dash")
+        play.run_from(b, play.b(fear.source), play.left(b))
+        return
     maze = next((e for e in b.effects if e.spell == "maze" and e.escape), None)
     if maze:
         play.escape(b)
@@ -197,11 +207,6 @@ def turn(play: Play, b: Body) -> None:
         return
     if b.summon.get("passive"):
         play.basic(b, "dodge")
-        return
-    fear = next((e for e in b.effects if "frightened" in e.conditions and e.flees), None)
-    if fear and fear.source in play.st.bodies:
-        play.basic(b, "dash")
-        play.run_from(b, play.b(fear.source), play.left(b))
         return
     if play.is_(b, "prone"):
         play.stand(b)

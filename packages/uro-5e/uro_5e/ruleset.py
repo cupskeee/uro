@@ -338,6 +338,8 @@ class Fifth:
                 options=[
                     {"rest": "short", "hit_dice": sum(sheet["hit_dice"].values())},
                     {"rest": "long"},
+                    *([{"rest": "rite"}] if sheet["uses"].get("magical-cunning") else []),
+                    *([{"land": x} for x in ch.LANDS] if "druid" in sheet["classes"] else []),
                 ],
             )
         )
@@ -391,7 +393,7 @@ class Fifth:
                     standing=True,
                     prompt=f"The {n} spells you have prepared as a {c}",
                     options=[
-                        {"spell": s, "level": lv, "now": s in sheet["prepared"]}
+                        {"spell": s, "level": lv, "now": s in sheet["known"][c]["prepared"]}
                         for s, lv in class_spells(c).items()
                         if 0 < lv <= top
                     ],
@@ -424,7 +426,14 @@ class Fifth:
             return ch.level_up(new, str(answer.get("class", "")), answer)
         if choice_id == "rest":
             if answer.get("rest") == "long":
+                if answer.get("land"):  # a druid of the land chooses anew each morning
+                    if answer["land"] not in ch.LANDS:
+                        raise ch.bad("land", f"one of {', '.join(ch.LANDS)}")
+                    new["options"]["land"] = answer["land"]
+                    ch._grow(new)
                 return ch.long_rest(new)
+            if answer.get("rest") == "rite":
+                return ch.rite(new)
             if answer.get("rest") == "short":
                 spend = answer.get("hit_dice")
                 return ch.short_rest(new, int(spend) if spend is not None else None)
@@ -452,7 +461,8 @@ class Fifth:
                     if wrong
                     else f"at most {n}",
                 )
-            new["prepared"] = [s for s in new["prepared"] if s not in listed] + asked
+            new["known"][name]["prepared"] = asked
+            ch.together(new)
             return new
         if choice_id == "use":
             return self._drink(new, slug(str(answer.get("item", ""))))

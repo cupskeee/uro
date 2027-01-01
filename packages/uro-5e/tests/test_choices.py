@@ -146,6 +146,7 @@ def test_a_beast_casts_nothing_before_druid_18_but_keeps_its_features() -> None:
     step(play, me, "use:wild-shape", None, {"form": "wolf"})
     with pytest.raises(fg.Refused, match="in this shape"):
         step(play, me, "cast:moonbeam", "foe0", {})
+    play.begin(me)
     kinds = {a.kind for a in legal(play, me)}
     assert "use:return-to-form" in kinds and not any(k.startswith("cast:") for k in kinds)
 

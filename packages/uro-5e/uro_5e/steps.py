@@ -13,7 +13,15 @@ from uro_core.rulesets.base import ActionSpec
 
 from uro_5e import character as ch
 from uro_5e import grid
-from uro_5e.bodies import Body, armor_class, monster_sheet, spells_of, two_handed, weapon_act
+from uro_5e.bodies import (
+    Body,
+    armor_class,
+    monster_sheet,
+    spells_of,
+    two_handed,
+    unburdened,
+    weapon_act,
+)
 from uro_5e.compile import Act, spell
 from uro_5e.compile import monster as stat_of
 from uro_5e.content import class_spells, cr_value, table
@@ -32,6 +40,8 @@ BONUS_USES = (
     "step-of-the-wind",
     "flurry",
     "martial-arts",
+    "rage-on",
+    "font-of-magic",
     "wholeness-of-body",
     "natures-veil",
     "clouds-jaunt",
@@ -43,8 +53,8 @@ BONUS_USES = (
     "cunning-disengage",
     "cunning-hide",
     "intimidating-presence",
-    "sacred-weapon",
     "merge-with-shadows",
+    "return-to-form",
 )
 ACTION_USES = (
     "divine-spark",
@@ -152,7 +162,8 @@ def uses_now(play: Play, b: Body) -> dict[str, str]:
         if own.get("rogue", 0) >= 3 and b.moved == 0:
             out["steady-aim"] = "self"
         if own.get("monk"):
-            out["martial-arts"] = "foe"
+            if unburdened(b.sheet):
+                out["martial-arts"] = "foe"
             if own["monk"] >= 2:
                 out |= {"patient-defense": "self", "step-of-the-wind": "self"}
                 if b.use_of("focus"):
@@ -168,13 +179,19 @@ def uses_now(play: Play, b: Body) -> dict[str, str]:
         ):
             if b.use_of(key):
                 out[key] = "self"
+        if b.form and "wild-shape" in has:
+            out["return-to-form"] = "self"
+        if play.raging(b) and not b.flags.get("rage_fed"):
+            out["rage-on"] = "self"
+        if own.get("sorcerer", 0) >= 2 and b.use_of("sorcery-points") >= 2:
+            out["font-of-magic"] = "self"
         if b.use_of("giant:cloud"):
             out["clouds-jaunt"] = "self"
         if any(m["k"] == "bonus_dash" for m in play.mods(b)):
             out["quick-dash"] = "self"
     if b.action > 0:
         if b.use_of("channel-divinity-cleric"):
-            out |= {"divine-spark": "any", "turn-undead": "self"}
+            out |= {"divine-spark": "other", "turn-undead": "self"}
             if "preserve-life" in has:
                 out["preserve-life"] = "self"
         if b.use_of("channel-divinity-paladin"):
@@ -186,14 +203,18 @@ def uses_now(play: Play, b: Body) -> dict[str, str]:
             out["lands-aid"] = "foe"
         if b.use_of("tireless"):
             out["tireless"] = "self"
+        if b.use_of("divine-intervention"):
+            out["divine-intervention"] = "any"
         if b.use_of("breath-weapon"):
             out["breath-weapon"] = "foe"
         if any(m["k"] == "breath" for m in play.mods(b)):
             out["dragons-breath"] = "foe"
     if b.use_of("action-surge") and not b.flags.get("surged"):
         out["action-surge"] = "self"
-    if b.form and "wild-shape" in has:
-        out["return-to-form"] = "self"
+    if own.get("monk", 0) >= 18 and b.use_of("focus") >= 3 and not play.eff(b, "Superior Defense"):
+        out["superior-defense"] = "self"
+    if own.get("sorcerer", 0) >= 2 and any(b.sheet["slots"].values()):
+        out["spell-to-points"] = "self"
     return out
 
 
@@ -217,7 +238,11 @@ def legal(play: Play, b: Body) -> list[ActionSpec]:
         for sid in sorted(spells_of(b), key=lambda s: (spell(s).level, s)):
             s = spell(sid)
             room = (
-                b.action > 0 if s.cost == "action" else b.bonus > 0 if s.cost == "bonus" else False
+                b.action > b.flags.get("surge_left", 0)
+                if s.cost == "action"
+                else b.bonus > 0
+                if s.cost == "bonus"
+                else False
             )
             if s.target.get("on_hit") or not room:
                 continue
@@ -245,8 +270,8 @@ def legal(play: Play, b: Body) -> list[ActionSpec]:
                 if who == "foe"
                 else allies
                 if who == "ally"
-                else [*foes, *allies]
-                if who == "any"
+                else [x for x in (*foes, *allies) if who == "any" or x != b.id]
+                if who in ("any", "other")
                 else []
             )
             out.append(ActionSpec(kind=f"use:{key}", targets=targets))
@@ -486,12 +511,17 @@ def _walk(play: Play, b: Body, to: grid.Cell) -> None:
         raise Refused(f"you can't get to {list(to)} with the {play.left(b)} feet you have left")
 
 
-def _action(b: Body) -> None:
+def _action(b: Body, magic: bool = False) -> None:
+    if magic and b.action <= b.flags.get("surge_left", 0):
+        raise Refused("the action from an Action Surge can't be a Magic action")
     if any(m["k"] == "one_act" for e in b.effects for m in e.mods) and b.bonus <= 0:
         raise Refused("you can take an action or a Bonus Action this turn, not both")
     if b.action <= 0:
         raise Refused("you have no action left this turn")
     b.action -= 1
+    # the action an Action Surge gives is never a Magic action, so others use it up first
+    if not magic and b.flags.get("surge_left"):
+        b.flags["surge_left"] = 0
 
 
 def _bonus(b: Body) -> None:
@@ -705,14 +735,27 @@ def _cast(play: Play, b: Body, sid: str, target: str | None, data: dict[str, Any
     meta = _meta(b, data)
     ids, at = _aim(play, b, s, level, target, data)
     quick = "quickened" in meta and s.cost == "action"
+    if quick and b.flags.get("leveled"):
+        raise Refused("a spell can't be Quickened after one of level 1 or higher this turn")
     if s.cost == "bonus" or quick:
         _bonus(b)
     else:
-        _action(b)
-    _pay_meta(b, meta)
+        _action(b, magic=True)
+    _pay_meta(play, b, meta)
     play.pay(b, sid, level)
+    if quick:
+        b.flags["leveled"] = True
     if data.get("overchannel") and "overchannel" in b.traits and 1 <= level <= 5:
         b.flags["overchannel"] = True
+        before = b.use_of("overchannelled")
+        b.sheet["uses"]["overchannelled"] = before + 1
+        if before:  # the first is free; each after costs more, and nothing wards it off
+            hurt = play.roll(f"{(1 + before) * level}d12")
+            b.hp = max(0, b.hp - hurt)
+            play.say(f"{b.id} is torn by the power: {hurt}")
+            if b.hp <= 0:
+                play._drop_to_zero(b, None, 0, {"necrotic"}, False, hurt, False)
+                return
     play.cast(b, sid, ids, level=level, at=at, opts={**data, "metamagic": meta})
 
 
@@ -761,7 +804,9 @@ def _aim(
             raise Refused("there is no one to cast it on")
     if most is not None and len(ids) > most:
         raise Refused(f"{s.name} reaches at most {most}")
-    reach = s.target.get("range", 0) * (2 if "distant" in _meta(b, data) else 1)
+    reach = s.target.get("range", 0)
+    if "distant" in _meta(b, data):
+        reach = 30 if reach <= 5 and not s.attack else reach * 2
     if (s.attack and s.attack["kind"] == "melee" and s.target.get("range", 5) <= 5) or (
         reach == 5 and ids and ids[0] != b.id
     ):
@@ -815,8 +860,10 @@ def _meta(b: Body, data: dict[str, Any]) -> list[str]:
     return asked
 
 
-def _pay_meta(b: Body, meta: list[str]) -> None:
-    if len(meta) > (2 if ch.levels(b.sheet).get("sorcerer", 0) >= 7 else 1):
+def _pay_meta(play: Play, b: Body, meta: list[str]) -> None:
+    free = [m for m in meta if m in ("empowered", "seeking")]  # these join any other
+    flowing = ch.levels(b.sheet).get("sorcerer", 0) >= 7 and play.eff(b, "Innate Sorcery")
+    if len(meta) - len(free) > (2 if flowing else 1):
         raise Refused("that is too many Metamagic options for one spell")
     cost = sum(META_COST[m] for m in meta)
     if cost > b.use_of("sorcery-points"):
@@ -926,13 +973,40 @@ def _use(play: Play, b: Body, key: str, target: str | None, data: dict[str, Any]
     if key == "rage":
         b.spend("rage")
         b.flags["rage_fed"] = True
-        play.lend(b, b, "Rage", [], _rounds(100))
+        play.lend(b, b, "Rage", [{"k": "no_spells"}], _rounds(100))
+        if own["barbarian"] >= 7:  # Instinctive Pounce
+            b.dash += play.speed(b) // 2
         if b.conc:
             play.break_conc(b)
         play.say(f"{b.id} rages")
         for e in [e for e in b.effects if set(e.conditions) & {"charmed", "frightened"}]:
             if "mindless-rage" in b.traits:
                 play.drop(b, e, "ends")
+    elif key == "rage-on":
+        b.flags["rage_fed"] = True
+    elif key == "superior-defense":
+        b.spend("focus", 3)
+        kinds = ("acid", "bludgeoning", "cold", "fire", "lightning", "necrotic", "piercing",
+                 "poison", "psychic", "radiant", "slashing", "thunder")  # fmt: skip
+        mods = [{"k": "resist", "type": t} for t in kinds]
+        play.lend(b, b, "Superior Defense", mods, _rounds(10))
+    elif key == "spell-to-points":
+        have = [int(k) for k, n in b.sheet["slots"].items() if n > 0]
+        level = data.get("level") or min(have)
+        if level not in have:
+            raise Refused(f"you have no level {level} slot")
+        most = ch.class_row("sorcerer", own["sorcerer"])["points"]
+        b.sheet["slots"][str(level)] -= 1
+        b.sheet["uses"]["sorcery-points"] = min(most, b.use_of("sorcery-points") + level)
+    elif key == "font-of-magic":
+        level = data.get("level") or 1
+        cost = {1: (2, 2), 2: (3, 3), 3: (5, 5), 4: (6, 7), 5: (7, 9)}.get(level, (99, 99))
+        if b.use_of("sorcery-points") < cost[0] or own["sorcerer"] < cost[1]:
+            raise Refused(f"you can't make a level {level} slot now")
+        b.spend("sorcery-points", cost[0])
+        b.sheet["slots"][str(level)] = b.sheet["slots"].get(str(level), 0) + 1
+    elif key == "divine-intervention":
+        _intervene(play, b, target, data)
     elif key == "second-wind":
         b.spend("second-wind")
         play.mend(b, play.rng.die(10) + own["fighter"])
@@ -953,30 +1027,20 @@ def _use(play: Play, b: Body, key: str, target: str | None, data: dict[str, Any]
             raise Refused("they aren't hurt")
         b.spend("lay-on-hands", n)
         play.mend(who, n)
-        if data.get("cure"):
-            b.spend("lay-on-hands", 5)
-            play.op_cure(
-                {
-                    "names": [
-                        "poisoned",
-                        *(
-                            ["blinded", "charmed", "deafened", "frightened", "paralyzed", "stunned"]
-                            if own["paladin"] >= 14
-                            else []
-                        ),
-                    ]
-                },
-                b,
-                who,
-                spell("cure-wounds"),
-                0,
-                0,
-                None,
-                0,
-            )
+        if data.get("cure"):  # 5 points for each condition
+            names = ["poisoned"]
+            if own["paladin"] >= 14:
+                names += ["blinded", "charmed", "deafened", "frightened", "paralyzed", "stunned"]
+            for name in names:
+                if play.is_(who, name) and b.use_of("lay-on-hands") >= 5:
+                    b.spend("lay-on-hands", 5)
+                    for e in [e for e in who.effects if name in e.conditions]:
+                        play.drop(who, e, "ends")
     elif key == "bardic-inspiration":
         if who.id == b.id:
             raise Refused("inspire someone else")
+        if play.gap(b, who) > 60:
+            raise Refused("that reaches 60 feet")
         b.spend("bardic-inspiration")
         who.flags["inspired"] = ch.class_row("bard", own["bard"])["die"]
         play.say(f"{b.id} inspires {who.id}")
@@ -1024,7 +1088,8 @@ def _use(play: Play, b: Body, key: str, target: str | None, data: dict[str, Any]
         paid = b.use_of("focus") > 0 and data.get("focus", True)
         if paid:
             b.spend("focus")
-        play.basic(b, "disengage")
+        if key == "patient-defense" or paid:
+            play.basic(b, "disengage")
         if key == "step-of-the-wind":
             play.basic(b, "dash")
         elif paid:
@@ -1091,12 +1156,15 @@ def _use(play: Play, b: Body, key: str, target: str | None, data: dict[str, Any]
     elif key == "action-surge":
         b.spend(key)
         b.action += 1
-        b.flags["surged"] = True
+        b.flags["surged"], b.flags["surge_left"] = True, 1
         play.say(f"{b.id} surges")
     elif key == "divine-spark":
         b.spend("channel-divinity-cleric")
         n = 1 + (own["cleric"] >= 7) + (own["cleric"] >= 13) + (own["cleric"] >= 18)
-        total = play.roll(f"{n}d8") + b.mod("wis")
+        if who.id == b.id:
+            raise Refused("that is for another creature")
+        top = who.team == b.team and "supreme-healing" in b.traits
+        total = play.roll(f"{n}d8", top=top) + b.mod("wis")
         if play.gap(b, who) > 30:
             raise Refused("that reaches 30 feet")
         if who.team == b.team:
@@ -1119,10 +1187,10 @@ def _use(play: Play, b: Body, key: str, target: str | None, data: dict[str, Any]
                         f, [(play.roll(f"{max(1, b.mod('wis'))}d8"), "radiant")], b, magic=True
                     )
                 got = play.afflict(
-                    f, "frightened", b, _rounds(10), name="Turned", flees=True, on_damage="ends"
+                    f, "incapacitated", b, _rounds(10), name="Turned", flees=True, on_damage="ends"
                 )
-                if got:
-                    got.conditions.append("incapacitated")
+                if got and not play.immune_to(f, "frightened"):
+                    got.conditions.append("frightened")
     elif key == "preserve-life":
         b.spend("channel-divinity-cleric")
         pool = 5 * own["cleric"]
@@ -1141,12 +1209,19 @@ def _use(play: Play, b: Body, key: str, target: str | None, data: dict[str, Any]
     elif key == "abjure-foes":
         b.spend("channel-divinity-paladin")
         dc = 8 + b.pb + b.mod("cha")
-        for f in play.foes(b)[: max(1, b.mod("cha"))]:
-            if play.gap(b, f) <= 60 and not play.save(f, "wis", dc, "frightened"):
-                play.afflict(f, "frightened", b, _rounds(10), name="Abjured", on_damage="ends")
+        near = sorted((f for f in play.foes(b) if play.gap(b, f) <= 60),
+                      key=lambda f: (play.gap(b, f), f.id))  # fmt: skip
+        for f in near[: max(1, b.mod("cha"))]:
+            if not play.save(f, "wis", dc, "frightened"):
+                mods = [{"k": "one_act"}]
+                play.afflict(
+                    f, "frightened", b, _rounds(10), name="Abjured", on_damage="ends", mods=mods
+                )
     elif key == "lands-aid":
         b.spend("wild-shape")
         t = _target(play, b, target)
+        if play.gap(b, t) > 60:
+            raise Refused("that reaches 60 feet")
         n = 2 + (own["druid"] >= 10) + (own["druid"] >= 14)
         dc = 8 + b.pb + b.mod("wis")
         total = play.roll(f"{n}d6")
@@ -1154,8 +1229,10 @@ def _use(play: Play, b: Body, key: str, target: str | None, data: dict[str, Any]
             if play.gap(t, f) <= 10:
                 ok = play.save(f, "con", dc, "magic")
                 play.hurt(f, [(total // (2 if ok else 1), "necrotic")], b, magic=True)
-        hurt = min(play.allies(b), key=lambda x: x.hp / x.max_hp)
-        play.mend(hurt, play.roll(f"{n}d6"))
+        near = [x for x in play.allies(b) if play.gap(t, x) <= 10]
+        if near:
+            hurt = min(near, key=lambda x: x.hp / x.max_hp)
+            play.mend(hurt, play.roll(f"{n}d6"))
     elif key == "tireless":
         b.spend(key)
         play.give_temp(b, max(1, play.rng.die(8) + b.mod("wis")))
@@ -1170,6 +1247,17 @@ def _use(play: Play, b: Body, key: str, target: str | None, data: dict[str, Any]
             ok = play.save(f, "dex", m["dc"] - play.cover(b, f) % 99, "magic")
             kind = play._best_type(f, {"type": m["types"][0], "types": m["types"]})
             play.hurt(f, [(total // (2 if ok else 1), kind)], b, magic=True)
+
+
+def _intervene(play: Play, b: Body, target: str | None, data: dict[str, Any]) -> None:
+    """Divine Intervention: any cleric spell of level 5 or lower, for nothing."""
+    sid = str(data.get("spell") or "mass-cure-wounds")
+    if not 0 < class_spells("cleric").get(sid, 0) <= 5 or spell(sid).cost == "reaction":
+        raise Refused("name a cleric spell of level 1 to 5 as `spell`")
+    s = spell(sid)
+    ids, at = _aim(play, b, s, s.level, target, data)
+    b.spend("divine-intervention")
+    play.cast(b, sid, ids, free=True, at=at, opts={"choice": data.get("choice", "")})
 
 
 def _item(play: Play, b: Body, name: str, target: str | None, data: dict[str, Any]) -> None:

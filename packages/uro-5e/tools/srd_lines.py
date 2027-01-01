@@ -163,7 +163,7 @@ class Joiner:
                 a, b = tail[1].lower(), head[1].lower()
                 whole = self.words[a + b]
                 hyphenated = self.words[f"{a}-{b}"]
-                keep = a.isdigit() or hyphenated > whole
+                keep = a[0].isdigit() or hyphenated > whole  # "5-foot-wide"
                 out = (out if keep else out[:-1]) + text
             elif out.endswith(("—", "–")):
                 out += text

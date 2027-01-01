@@ -199,7 +199,9 @@ def _monster(srd: Srd, name: str, kind: list[Line], block: list[Line]) -> dict[s
     row["speed"] = grab(r"Speed (.+?) (?:MOD|M ?O ?D)")[1]
     row["abilities"], row["saves"] = {}, {}
     for a in ABILITIES:
-        got = re.search(rf"{a}\s*(\d+)\s*([+-]\d)\s*([+-]?\d+)", text, re.I)
+        got = re.search(rf"{a}\s*(\d+)\s*([+-]\d+)\s*([+-]\d+)", text, re.I) or re.search(
+            rf"{a}\s*(\d+)\s*([+-]\d)\s*(\d+)", text, re.I
+        )
         if not got:
             raise SystemExit(f"monster {name!r}: no {a} in {text!r}")
         row["abilities"][a], row["saves"][a] = int(got[1]), int(got[3])
@@ -295,7 +297,7 @@ def entries(
 
 CLASS_PAGES = {
     "Barbarian": (28, 30), "Bard": (31, 35), "Cleric": (36, 40), "Druid": (41, 46),
-    "Fighter": (47, 49), "Monk": (49, 52), "Paladin": (53, 56), "Ranger": (57, 61),
+    "Fighter": (47, 49), "Monk": (49, 52), "Paladin": (53, 57), "Ranger": (57, 61),
     "Rogue": (61, 64), "Sorcerer": (64, 70), "Warlock": (70, 76), "Wizard": (77, 82),
 }  # fmt: skip
 

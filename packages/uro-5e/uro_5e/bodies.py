@@ -321,10 +321,12 @@ def passives(sheet: dict[str, Any]) -> list[Mod]:
             {"k": "regen", "v": 5 + a["con"], "bloodied": True},
         ]
     if "natures-ward" in has:
-        out += [{"k": "condition_immune", "name": "poisoned"}, {"k": "resist", "type": "fire"}]
+        ward = ch.LANDS[ch.land(sheet)][0]
+        out += [{"k": "condition_immune", "name": "poisoned"}, {"k": "resist", "type": ward}]
     if "elemental-affinity" in has:
-        add({"k": "resist", "type": "fire"})
-        add({"k": "affinity", "type": "fire", "v": a["cha"]})
+        kind = sheet["options"].get("elemental-affinity", "fire")
+        add({"k": "resist", "type": kind})
+        add({"k": "affinity", "type": kind, "v": a["cha"]})
     if "fiendish-resilience" in has:
         add({"k": "resist", "type": sheet["options"].get("fiendish-resilience", "fire")})
     if "empowered-evocation" in has:
@@ -345,6 +347,10 @@ def passives(sheet: dict[str, Any]) -> list[Mod]:
         add({"k": "adv_vs_grappled"})
     if own.get("ranger", 0) >= 13:
         add({"k": "steady_mark"})
+    if own.get("ranger", 0) >= 18:
+        add({"k": "blindsight", "v": 30})
+    if "devils-sight" in sheet.get("invocations", []):
+        add({"k": "sense", "name": "darkvision", "v": 120})
     if own.get("paladin", 0) >= 6:
         feet = 30 if own["paladin"] >= 18 else 10
         gifts: list[Mod] = [{"k": "save", "v": max(1, a["cha"])}]
@@ -352,7 +358,7 @@ def passives(sheet: dict[str, Any]) -> list[Mod]:
             gifts.append({"k": "condition_immune", "name": "frightened"})
         if own["paladin"] >= 7:
             gifts.append({"k": "condition_immune", "name": "charmed"})
-        add({"k": "ally_aura", "feet": feet, "mods": gifts})
+        add({"k": "ally_aura", "feet": feet, "mods": gifts, "only": "aura-of-protection"})
     if "defense" in sheet["style"] and sheet.get("armor"):
         add({"k": "ac", "v": 1})
     if "alert" in has:
@@ -379,7 +385,9 @@ def training(sheet: dict[str, Any]) -> set[str]:
     for i, name in enumerate(ch.levels(sheet)):
         text = table("classes")[name]["traits"]["Armor Training"].lower()
         got = {w for w in ("light", "medium", "heavy", "shield") if w in text}
-        out |= got if i == 0 else got - {"heavy"}
+        if i:  # a later class teaches less
+            got = {"shield"} if name == "barbarian" else got - {"heavy"}
+        out |= got
     if sheet["options"].get("divine-order") == "protector":
         out.add("heavy")
     if sheet["options"].get("primal-order") == "warden":
@@ -419,7 +427,9 @@ def two_handed(sheet: dict[str, Any]) -> bool:
 
 def proficient(sheet: dict[str, Any], weapon: dict[str, Any]) -> bool:
     group, props = weapon["group"], weapon["properties"]
-    for name in ch.levels(sheet):
+    for i, name in enumerate(ch.levels(sheet)):
+        if i and name not in ("barbarian", "fighter", "paladin", "ranger"):
+            continue  # a later class teaches weapons only if it is a warrior's
         text = table("classes")[name]["traits"]["Weapon Proficiencies"]
         if group.startswith("Simple") and "Simple" in text:
             return True
@@ -430,6 +440,21 @@ def proficient(sheet: dict[str, Any], weapon: dict[str, Any]) -> bool:
     options = sheet["options"]
     return bool(
         options.get("divine-order") == "protector" or options.get("primal-order") == "warden"
+    )
+
+
+def unburdened(sheet: dict[str, Any]) -> bool:
+    """A monk's arts want no armour and no shield."""
+    return not sheet.get("armor") and not sheet.get("shield")
+
+
+def pact_weapon(sheet: dict[str, Any], weapon_id: str) -> bool:
+    w = table("weapons").get(weapon_id)
+    return bool(
+        w
+        and "Melee" in w["group"]
+        and weapon_id == sheet.get("wielded")
+        and "pact-of-the-blade" in sheet.get("invocations", [])
     )
 
 
@@ -468,7 +493,7 @@ def from_character(sheet: dict[str, Any], body_id: str, team: str, name: str = "
         walk += 10
     if "monk" in own and not armor and not sheet.get("shield"):
         walk += ch.class_row("monk", own["monk"]).get("speed", 0)
-    if armor and armor["strength"] > a["str"] and sheet["species"] != "dwarf":
+    if armor and armor["strength"] > a["str"]:
         walk -= 10
     speeds = {"walk": walk}
     if own.get("ranger", 0) >= 6 or "second-story-work" in has:
@@ -538,7 +563,7 @@ def dice(n: str, plus: int = 0) -> str:
 def weapon_act(body: Body, weapon_id: str, *, offhand: bool = False, thrown: bool = False) -> Act:
     """A character's attack with one weapon ("unarmed" for a fist), as an Act."""
     sheet, own = body.sheet, ch.levels(body.sheet)
-    monk = own.get("monk", 0)
+    monk = own.get("monk", 0) if unburdened(sheet) else 0
     martial_die = ch.class_row("monk", monk)["die"] if monk else ""
     if weapon_id == "unarmed":
         ability = "dex" if monk and body.mod("dex") > body.mod("str") else "str"
@@ -574,9 +599,7 @@ def weapon_act(body: Body, weapon_id: str, *, offhand: bool = False, thrown: boo
         or (monk and melee and (w["group"].startswith("Simple") or "Light" in props))
     ) and (body.mod("dex") > body.mod(ability)):
         ability = "dex"
-    pact_blade = "pact-of-the-blade" in sheet.get("invocations", []) and weapon_id == sheet.get(
-        "wielded"
-    )
+    pact_blade = pact_weapon(sheet, weapon_id)
     if pact_blade and body.mod("cha") > body.mod(ability):
         ability = "cha"
     die = one_hand = w["damage"]
@@ -603,7 +626,7 @@ def weapon_act(body: Body, weapon_id: str, *, offhand: bool = False, thrown: boo
         and die[0] == "1"
     ):
         die = martial_die
-    bonus = m + (body.pb if proficient(sheet, w) else 0)
+    bonus = m + (body.pb if pact_blade or proficient(sheet, w) else 0)
     flat = (
         0
         if "d" not in die
@@ -660,7 +683,9 @@ def attacks_of(body: Body) -> int:
     if "three-extra-attacks" in has:
         n = 4
     invocations = body.sheet.get("invocations", [])
-    if "thirsting-blade" in invocations:
+    if "thirsting-blade" in invocations and pact_weapon(
+        body.sheet, body.sheet.get("wielded") or ""
+    ):
         n = max(n, 3 if "devouring-blade" in invocations else 2)
     return n
 
