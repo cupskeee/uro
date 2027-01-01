@@ -89,7 +89,7 @@ from uro_core.pipeline.prompts import DEFAULT_ENV, PromptEnv
 from uro_core.pipeline.recall import RecallBundle
 from uro_core.ports.projections import ProjectionQueries
 from uro_core.providers.base import Message
-from uro_core.rulesets.base import Cue, ThreatScale
+from uro_core.rulesets.base import Cue, ThreatScale, join_threat, read_threat
 from uro_core.timeline.models import ClaimView, ThreadView
 
 logger = logging.getLogger(__name__)
@@ -652,6 +652,7 @@ def build_extractor_messages(
     system = (env or DEFAULT_ENV).render(
         "extractor.system.j2",
         threat_words=list(threat.words) if threat else [],
+        threat_kinds=list(threat.kinds) if threat else [],
         threat_measures=threat.measures if threat else "",
         threat_examples=threat.examples if threat else "",
         cues=[c.model_dump() for c in cues or []],
@@ -770,11 +771,13 @@ async def run_gauntlet(
     policy: ExtractionPolicy | None = None,
     narration: str | None = None,
     threat_words: tuple[str, ...] = (),
+    threat_kinds: tuple[str, ...] = (),
 ) -> list[DomainEvent]:
     """Validate proposals into committable events (docs/13). Downgrade-or-drop only.
 
     `threat_words` is the bound ruleset's threat scale (D-116): a proposed `threat` is kept only
-    when it is one of them, so with no scale no word is ever recorded.
+    when it is one of them, or one of its `threat_kinds`, or a word and a kind (D-163), so with no
+    scale no word is ever recorded.
 
     `narration` (the prose the claims were extracted from) lets the gauntlet check provenance: a
     claim labelled 'narrator' whose words come from a character's quoted speech is recorded as
@@ -814,7 +817,7 @@ async def run_gauntlet(
     actors_by_key: dict[str, list[str]] = {}  # canonical name OR alias → actor ids (may be several)
     # actors who may still take a danger word: known, not a player character, and with none yet
     actor_rows = (await store.query_across([branch_id], ["actors"]))[branch_id]["actors"]
-    untagged = {r["actor_id"] for r in actor_rows if not r["threat"] and r["role"] != "pc"}
+    noted = {r["actor_id"]: r["threat"] for r in actor_rows if r["role"] != "pc"}
     foes = {r["actor_id"] for r in actor_rows if r.get("provenance") == FOE_PROVENANCE}
     for a in await store.list_actors(branch_id):
         if a.actor_id in foes:
@@ -897,10 +900,17 @@ async def run_gauntlet(
     def _note_threat(actor_id: str, threat: str) -> None:
         # A known person described after they were named (live pass: "Halvard Brenn" one beat, "the
         # hulking veteran in battered plate" the next): the first danger word shown is recorded.
-        word = threat.strip().lower()
-        if word in threat_words and actor_id in untagged and policy.extract_actors:
-            untagged.discard(actor_id)
-            events.append(actor_threat_noted(actor_id=actor_id, threat=word))
+        # A kind and a word may come apart too ("the ogre Grusk", and later how deadly): what is
+        # missing is filled in beside what was first noted, which stands (D-163).
+        was = noted.get(actor_id)
+        new = read_threat(threat, threat_words, threat_kinds)
+        if was is None or not new or not policy.extract_actors:
+            return
+        scale = ThreatScale(words=threat_words, measures="", kinds=threat_kinds)
+        both = join_threat(scale, was, new)
+        if both != was:
+            noted[actor_id] = both
+            events.append(actor_threat_noted(actor_id=actor_id, threat=both))
 
     def _enrich(actor_id: str, rel: str, dst: str | None) -> None:
         # Attach an affiliation the proposal states but the (linked) actor lacks — graph enrichment.
@@ -980,7 +990,7 @@ async def run_gauntlet(
                 tier=1,
                 role=role.strip(),
                 provenance="emergent",
-                threat=threat.strip().lower() if threat.strip().lower() in threat_words else "",
+                threat=read_threat(threat, threat_words, threat_kinds),
             )
         )
         actors_by_key.setdefault(key, []).append(aid)

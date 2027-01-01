@@ -34,7 +34,6 @@ from uro_5e.bodies import (
     weapon_act,
 )
 from uro_5e.compile import Act, Op, spell
-from uro_5e.compile import monster as stat_of
 from uro_5e.content import cr_value, rows, table
 
 T = TypeVar("T")
@@ -841,7 +840,7 @@ class Play:
         if short < 5 and self._shield(t):
             return True
         if t.monster and self.can_react(t, "parry") and not ranged:
-            for r in stat_of(t.monster).reactions:
+            for r in t.stat.reactions:
                 ward = next((o for o in r.ops() if o["op"] == "parry"), None)
                 if ward and short < ward["ac"]:
                     t.reaction = False
@@ -882,7 +881,7 @@ class Play:
         """A mage's Protective Magic: Counterspell or Shield as a reaction, so many times a day."""
         if not b.monster or b.sheet.get("classes"):
             return None
-        for r in stat_of(b.monster).reactions:
+        for r in b.stat.reactions:
             if re.search(rf"casts [^.]*\b{name}\b", r.text) and (not r.uses or b.use_of(r.id)):
                 return r
         return None
@@ -1313,7 +1312,7 @@ class Play:
                 t.reaction = False
                 self.hurt(a, [(self.rng.die(8), "thunder")], t, note="Storm's Thunder")
         elif t.monster:
-            for r in stat_of(t.monster).reactions:
+            for r in t.stat.reactions:
                 if r.uses and not t.use_of(r.id):
                     continue
                 if re.search(r"(?:takes damage|is damaged|hits? (?:it|the))", r.trigger) and (
@@ -1631,7 +1630,7 @@ class Play:
     def _ops_of(self, b: Body) -> list[Op]:
         if not b.monster:
             return []
-        stat = stat_of(b.monster)
+        stat = b.stat
         return [o for act in (*stat.actions, *stat.bonus, *stat.legendary) for o in act.ops()]
 
     def _soften(self, t: Body, a: Body | None, total: int, kinds: list[str]) -> int:
@@ -2553,6 +2552,7 @@ class Play:
             self.revert(t)
         keys = (
             "monster",
+            "change",
             "size",
             "ac",
             "speeds",
@@ -3677,7 +3677,7 @@ class Play:
             if ward or "counterspell" in (
                 ch.castable(f.sheet)
                 if f.sheet.get("classes")
-                else stat_of(f.monster).casting.get("spells", {})
+                else f.stat.casting.get("spells", {})
                 if f.monster
                 else {}
             ):
@@ -3748,7 +3748,7 @@ class Play:
         if b.own_acts:
             return b.own_acts
         if b.monster:
-            return stat_of(b.monster).actions
+            return b.stat.actions
         if b.sheet.get("classes"):
             return [
                 weapon_act(b, w)
@@ -3940,7 +3940,7 @@ class Play:
             b.flags.pop("no_regen", None)  # burned, it loses one turn's healing
         self._ticks(b, "start")
         if b.monster:
-            stat = stat_of(b.monster)
+            stat = b.stat
             b.legendary = stat.legendary_uses
             for act in (*stat.actions, *stat.bonus):
                 if act.id in b.spent and act.recharge and self.rng.die(6) >= act.recharge:
@@ -4400,14 +4400,20 @@ def bodies_for(c: Any) -> list[Body]:
     monster_id = sheet.get("monster", "commoner")
     if monster_id not in table("monsters"):
         monster_id = "commoner"
+    change = sheet.get("change") or {}
     out = []
     for i, hp in enumerate(sheet.get("hps") or [sheet.get("hp", 1)]):
         body = from_monster(
-            monster_id, c.actor_id if i == 0 else f"{c.actor_id}#{i + 1}", c.actor_id, c.team, hp=hp
+            monster_id,
+            c.actor_id if i == 0 else f"{c.actor_id}#{i + 1}",
+            c.actor_id,
+            c.team,
+            hp=hp,
+            change=change,
         )
         body.is_pc = c.is_pc
         body.uses |= {k: v for k, v in sheet.get("uses", {}).items() if k in body.uses}
-        body.sheet = {"kind": "monster", "monster": monster_id}
+        body.sheet = {"kind": "monster", "monster": monster_id, "change": change}
         body.dead = hp <= 0  # beaten before, it is a body on the ground
         out.append(body)
     return out

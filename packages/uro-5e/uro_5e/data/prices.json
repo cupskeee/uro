@@ -1,0 +1,979 @@
+[
+ {
+  "id": "alchemists-supplies",
+  "name": "Alchemist’s Supplies",
+  "kind": "Tools",
+  "cost": "50 GP",
+  "weight": "8 lb.",
+  "ability": "Intelligence",
+  "text": [
+   "Utilize: Identify a substance (DC 15), or start a fire (DC 15)",
+   "Craft: Acid, Alchemist’s Fire, Component Pouch, Oil, Paper, Perfume"
+  ]
+ },
+ {
+  "id": "brewers-supplies",
+  "name": "Brewer’s Supplies",
+  "kind": "Tools",
+  "cost": "20 GP",
+  "weight": "9 lb.",
+  "ability": "Intelligence",
+  "text": [
+   "Utilize: Detect poisoned drink (DC 15), or identify alcohol (DC 10)",
+   "Craft: Antitoxin"
+  ]
+ },
+ {
+  "id": "calligraphers-supplies",
+  "name": "Calligrapher’s Supplies",
+  "kind": "Tools",
+  "cost": "10 GP",
+  "weight": "5 lb.",
+  "ability": "Dexterity",
+  "text": [
+   "Utilize: Write text with impressive flourishes that guard against forgery (DC 15)",
+   "Craft: Ink, Spell Scroll"
+  ]
+ },
+ {
+  "id": "carpenters-tools",
+  "name": "Carpenter’s Tools",
+  "kind": "Tools",
+  "cost": "8 GP",
+  "weight": "6 lb.",
+  "ability": "Strength",
+  "text": [
+   "Utilize: Seal or pry open a door or container (DC 20)",
+   "Craft: Club, Greatclub, Quarterstaff, Barrel, Chest, Ladder, Pole, Portable Ram, Torch"
+  ]
+ },
+ {
+  "id": "cartographers-tools",
+  "name": "Cartographer’s Tools",
+  "kind": "Tools",
+  "cost": "15 GP",
+  "weight": "6 lb.",
+  "ability": "Wisdom",
+  "text": [
+   "Utilize: Draft a map of a small area (DC 15)",
+   "Craft: Map"
+  ]
+ },
+ {
+  "id": "cobblers-tools",
+  "name": "Cobbler’s Tools",
+  "kind": "Tools",
+  "cost": "5 GP",
+  "weight": "5 lb.",
+  "ability": "Dexterity",
+  "text": [
+   "Utilize: Modify footwear to give Advantage on the wearer’s next Dexterity (Acrobatics) check (DC 10)",
+   "Craft: Climber’s Kit"
+  ]
+ },
+ {
+  "id": "cooks-utensils",
+  "name": "Cook’s Utensils",
+  "kind": "Tools",
+  "cost": "1 GP",
+  "weight": "8 lb.",
+  "ability": "Wisdom",
+  "text": [
+   "Utilize: Improve food’s flavor (DC 10), or detect spoiled or poisoned food (DC 15)",
+   "Craft: Rations"
+  ]
+ },
+ {
+  "id": "glassblowers-tools",
+  "name": "Glassblower’s Tools",
+  "kind": "Tools",
+  "cost": "30 GP",
+  "weight": "5 lb.",
+  "ability": "Intelligence",
+  "text": [
+   "Utilize: Discern what a glass object held in the past 24 hours (DC 15)",
+   "Craft: Glass Bottle, Magnifying Glass, Spyglass, Vial"
+  ]
+ },
+ {
+  "id": "jewelers-tools",
+  "name": "Jeweler’s Tools",
+  "kind": "Tools",
+  "cost": "25 GP",
+  "weight": "2 lb.",
+  "ability": "Intelligence",
+  "text": [
+   "Utilize: Discern a gem’s value (DC 15)",
+   "Craft: Arcane Focus, Holy Symbol"
+  ]
+ },
+ {
+  "id": "leatherworkers-tools",
+  "name": "Leatherworker’s Tools",
+  "kind": "Tools",
+  "cost": "5 GP",
+  "weight": "5 lb.",
+  "ability": "Dexterity",
+  "text": [
+   "Utilize: Add a design to a leather item (DC 10)",
+   "Craft: Sling, Whip, Hide Armor, Leather Armor, Studded Leather Armor, Backpack, Crossbow Bolt Case, Map or Scroll Case, Parchment, Pouch, Quiver, Waterskin"
+  ]
+ },
+ {
+  "id": "masons-tools",
+  "name": "Mason’s Tools",
+  "kind": "Tools",
+  "cost": "10 GP",
+  "weight": "8 lb.",
+  "ability": "Strength",
+  "text": [
+   "Utilize: Chisel a symbol or hole in stone (DC 10)",
+   "Craft: Block and Tackle"
+  ]
+ },
+ {
+  "id": "painters-supplies",
+  "name": "Painter’s Supplies",
+  "kind": "Tools",
+  "cost": "10 GP",
+  "weight": "5 lb.",
+  "ability": "Wisdom",
+  "text": [
+   "Utilize: Paint a recognizable image of something you’ve seen (DC 10)",
+   "Craft: Druidic Focus, Holy Symbol"
+  ]
+ },
+ {
+  "id": "potters-tools",
+  "name": "Potter’s Tools",
+  "kind": "Tools",
+  "cost": "10 GP",
+  "weight": "3 lb.",
+  "ability": "Intelligence",
+  "text": [
+   "Utilize: Discern what a ceramic object held in the past 24 hours (DC 15)",
+   "Craft: Jug, Lamp"
+  ]
+ },
+ {
+  "id": "smiths-tools",
+  "name": "Smith’s Tools",
+  "kind": "Tools",
+  "cost": "20 GP",
+  "weight": "8 lb.",
+  "ability": "Strength",
+  "text": [
+   "Utilize: Pry open a door or container (DC 20)",
+   "Craft: Any Melee weapon (except Club, Greatclub, Quarterstaff, and Whip), Medium armor (except Hide), Heavy armor, Ball Bearings, Bucket, Caltrops, Chain, Crowbar, Firearm Bullets, Grappling Hook, Iron Pot, Iron Spikes, Sling Bullets"
+  ]
+ },
+ {
+  "id": "tinkers-tools",
+  "name": "Tinker’s Tools",
+  "kind": "Tools",
+  "cost": "50 GP",
+  "weight": "10 lb.",
+  "ability": "Dexterity",
+  "text": [
+   "Utilize: Assemble a Tiny item composed of scrap, which falls apart in 1 minute (DC 20)",
+   "Craft: Musket, Pistol, Bell, Bullseye Lantern, Flask, Hooded Lantern, Hunting Trap, Lock, Manacles, Mirror, Shovel, Signal Whistle, Tinderbox"
+  ]
+ },
+ {
+  "id": "weavers-tools",
+  "name": "Weaver’s Tools",
+  "kind": "Tools",
+  "cost": "1 GP",
+  "weight": "5 lb.",
+  "ability": "Dexterity",
+  "text": [
+   "Utilize: Mend a tear in clothing (DC 10), or sew a Tiny design (DC 10)",
+   "Craft: Padded Armor, Basket, Bedroll, Blanket, Fine Clothes, Net, Robe, Rope, Sack, String, Tent, Traveler’s Clothes"
+  ]
+ },
+ {
+  "id": "woodcarvers-tools",
+  "name": "Woodcarver’s Tools",
+  "kind": "Tools",
+  "cost": "1 GP",
+  "weight": "5 lb.",
+  "ability": "Dexterity",
+  "text": [
+   "Utilize: Carve a pattern in wood (DC 10)",
+   "Craft: Club, Greatclub, Quarterstaff, Ranged weapons (except Pistol, Musket, and Sling), Arcane Focus, Arrows, Bolts, Druidic Focus, Ink Pen, Needles"
+  ]
+ },
+ {
+  "id": "disguise-kit",
+  "name": "Disguise Kit",
+  "kind": "Tools",
+  "cost": "25 GP",
+  "weight": "3 lb.",
+  "ability": "Charisma",
+  "text": [
+   "Utilize: Apply makeup (DC 10)",
+   "Craft: Costume"
+  ]
+ },
+ {
+  "id": "forgery-kit",
+  "name": "Forgery Kit",
+  "kind": "Tools",
+  "cost": "15 GP",
+  "weight": "5 lb.",
+  "ability": "Dexterity",
+  "text": [
+   "Utilize: Mimic 10 or fewer words of someone else’s handwriting (DC 15), or duplicate a wax seal (DC 20)"
+  ]
+ },
+ {
+  "id": "gaming-set",
+  "name": "Gaming Set",
+  "kind": "Tools",
+  "cost": "Varies",
+  "weight": "—",
+  "ability": "Wisdom",
+  "text": [
+   "Utilize: Discern whether someone is cheating (DC 10), or win the game (DC 20)",
+   "Variants: Dice (1 SP), dragonchess (1 GP), playing cards (5 SP), three-dragon ante (1 GP)"
+  ]
+ },
+ {
+  "id": "dice",
+  "name": "Dice",
+  "kind": "Gaming Set",
+  "cost": "1 SP"
+ },
+ {
+  "id": "dragonchess",
+  "name": "Dragonchess",
+  "kind": "Gaming Set",
+  "cost": "1 GP"
+ },
+ {
+  "id": "playing-cards",
+  "name": "Playing cards",
+  "kind": "Gaming Set",
+  "cost": "5 SP"
+ },
+ {
+  "id": "three-dragon-ante",
+  "name": "Three-dragon ante",
+  "kind": "Gaming Set",
+  "cost": "1 GP"
+ },
+ {
+  "id": "herbalism-kit",
+  "name": "Herbalism Kit",
+  "kind": "Tools",
+  "cost": "5 GP",
+  "weight": "3 lb.",
+  "ability": "Intelligence",
+  "text": [
+   "Utilize: Identify a plant (DC 10)",
+   "Craft: Antitoxin, Candle, Healer’s Kit, Potion of Healing"
+  ]
+ },
+ {
+  "id": "musical-instrument",
+  "name": "Musical Instrument",
+  "kind": "Tools",
+  "cost": "Varies",
+  "weight": "Varies",
+  "ability": "Charisma",
+  "text": [
+   "Utilize: Play a known tune (DC 10), or improvise a song (DC 15)",
+   "Variants: Bagpipes (30 GP, 6 lb.), drum (6 GP, 3 lb.), dulcimer (25 GP, 10 lb.), flute (2 GP, 1 lb.), horn (3 GP, 2 lb.), lute (35 GP, 2 lb.), lyre (30 GP, 2 lb.), pan flute (12 GP, 2 lb.), shawm (2 GP, 1 lb.), viol (30 GP, 1 lb.)"
+  ]
+ },
+ {
+  "id": "bagpipes",
+  "name": "Bagpipes",
+  "kind": "Musical Instrument",
+  "cost": "30 GP",
+  "weight": "6 lb."
+ },
+ {
+  "id": "drum",
+  "name": "Drum",
+  "kind": "Musical Instrument",
+  "cost": "6 GP",
+  "weight": "3 lb."
+ },
+ {
+  "id": "dulcimer",
+  "name": "Dulcimer",
+  "kind": "Musical Instrument",
+  "cost": "25 GP",
+  "weight": "10 lb."
+ },
+ {
+  "id": "flute",
+  "name": "Flute",
+  "kind": "Musical Instrument",
+  "cost": "2 GP",
+  "weight": "1 lb."
+ },
+ {
+  "id": "horn",
+  "name": "Horn",
+  "kind": "Musical Instrument",
+  "cost": "3 GP",
+  "weight": "2 lb."
+ },
+ {
+  "id": "lute",
+  "name": "Lute",
+  "kind": "Musical Instrument",
+  "cost": "35 GP",
+  "weight": "2 lb."
+ },
+ {
+  "id": "lyre",
+  "name": "Lyre",
+  "kind": "Musical Instrument",
+  "cost": "30 GP",
+  "weight": "2 lb."
+ },
+ {
+  "id": "pan-flute",
+  "name": "Pan flute",
+  "kind": "Musical Instrument",
+  "cost": "12 GP",
+  "weight": "2 lb."
+ },
+ {
+  "id": "shawm",
+  "name": "Shawm",
+  "kind": "Musical Instrument",
+  "cost": "2 GP",
+  "weight": "1 lb."
+ },
+ {
+  "id": "viol",
+  "name": "Viol",
+  "kind": "Musical Instrument",
+  "cost": "30 GP",
+  "weight": "1 lb."
+ },
+ {
+  "id": "navigators-tools",
+  "name": "Navigator’s Tools",
+  "kind": "Tools",
+  "cost": "25 GP",
+  "weight": "2 lb.",
+  "ability": "Wisdom",
+  "text": [
+   "Utilize: Plot a course (DC 10), or determine position by stargazing (DC 15)"
+  ]
+ },
+ {
+  "id": "poisoners-kit",
+  "name": "Poisoner’s Kit",
+  "kind": "Tools",
+  "cost": "50 GP",
+  "weight": "2 lb.",
+  "ability": "Intelligence",
+  "text": [
+   "Utilize: Detect a poisoned object (DC 10)",
+   "Craft: Basic Poison"
+  ]
+ },
+ {
+  "id": "thieves-tools",
+  "name": "Thieves’ Tools",
+  "kind": "Tools",
+  "cost": "25 GP",
+  "weight": "1 lb.",
+  "ability": "Dexterity",
+  "text": [
+   "Utilize: Pick a lock (DC 15), or disarm a trap (DC 15)"
+  ]
+ },
+ {
+  "id": "arrows",
+  "name": "Arrows",
+  "kind": "Ammunition",
+  "cost": "1 GP",
+  "amount": "20",
+  "storage": "Quiver",
+  "weight": "1 lb."
+ },
+ {
+  "id": "bolts",
+  "name": "Bolts",
+  "kind": "Ammunition",
+  "cost": "1 GP",
+  "amount": "20",
+  "storage": "Case",
+  "weight": "1½ lb."
+ },
+ {
+  "id": "bullets-firearm",
+  "name": "Bullets, Firearm",
+  "kind": "Ammunition",
+  "cost": "3 GP",
+  "amount": "10",
+  "storage": "Pouch",
+  "weight": "2 lb."
+ },
+ {
+  "id": "bullets-sling",
+  "name": "Bullets, Sling",
+  "kind": "Ammunition",
+  "cost": "4 CP",
+  "amount": "20",
+  "storage": "Pouch",
+  "weight": "1½ lb."
+ },
+ {
+  "id": "needles",
+  "name": "Needles",
+  "kind": "Ammunition",
+  "cost": "1 GP",
+  "amount": "50",
+  "storage": "Pouch",
+  "weight": "1 lb."
+ },
+ {
+  "id": "crystal",
+  "name": "Crystal",
+  "kind": "Arcane Focus",
+  "cost": "10 GP",
+  "weight": "1 lb."
+ },
+ {
+  "id": "orb",
+  "name": "Orb",
+  "kind": "Arcane Focus",
+  "cost": "20 GP",
+  "weight": "3 lb."
+ },
+ {
+  "id": "rod",
+  "name": "Rod",
+  "kind": "Arcane Focus",
+  "cost": "10 GP",
+  "weight": "2 lb."
+ },
+ {
+  "id": "staff-also-a-quarterstaff",
+  "name": "Staff (also a Quarterstaff)",
+  "kind": "Arcane Focus",
+  "cost": "5 GP",
+  "weight": "4 lb."
+ },
+ {
+  "id": "wand",
+  "name": "Wand",
+  "kind": "Arcane Focus",
+  "cost": "10 GP",
+  "weight": "1 lb."
+ },
+ {
+  "id": "sprig-of-mistletoe",
+  "name": "Sprig of mistletoe",
+  "kind": "Druidic Focus",
+  "cost": "1 GP",
+  "weight": "—"
+ },
+ {
+  "id": "wooden-staff-also-a-quarterstaff",
+  "name": "Wooden staff (also a Quarterstaff)",
+  "kind": "Druidic Focus",
+  "cost": "5 GP",
+  "weight": "4 lb."
+ },
+ {
+  "id": "yew-wand",
+  "name": "Yew wand",
+  "kind": "Druidic Focus",
+  "cost": "10 GP",
+  "weight": "1 lb."
+ },
+ {
+  "id": "amulet-worn-or-held",
+  "name": "Amulet (worn or held)",
+  "kind": "Holy Symbol",
+  "cost": "5 GP",
+  "weight": "1 lb."
+ },
+ {
+  "id": "emblem-borne-on-fabric-or-a-shield",
+  "name": "Emblem (borne on fabric or a Shield)",
+  "kind": "Holy Symbol",
+  "cost": "5 GP",
+  "weight": "—"
+ },
+ {
+  "id": "reliquary-held",
+  "name": "Reliquary (held)",
+  "kind": "Holy Symbol",
+  "cost": "5 GP",
+  "weight": "2 lb."
+ },
+ {
+  "id": "camel",
+  "name": "Camel",
+  "kind": "Mounts and Other Animals",
+  "cost": "50 GP",
+  "carries": "450 lb."
+ },
+ {
+  "id": "elephant",
+  "name": "Elephant",
+  "kind": "Mounts and Other Animals",
+  "cost": "200 GP",
+  "carries": "1,320 lb."
+ },
+ {
+  "id": "horse-draft",
+  "name": "Horse, Draft",
+  "kind": "Mounts and Other Animals",
+  "cost": "50 GP",
+  "carries": "540 lb."
+ },
+ {
+  "id": "horse-riding",
+  "name": "Horse, Riding",
+  "kind": "Mounts and Other Animals",
+  "cost": "75 GP",
+  "carries": "480 lb."
+ },
+ {
+  "id": "mastiff",
+  "name": "Mastiff",
+  "kind": "Mounts and Other Animals",
+  "cost": "25 GP",
+  "carries": "195 lb."
+ },
+ {
+  "id": "mule",
+  "name": "Mule",
+  "kind": "Mounts and Other Animals",
+  "cost": "8 GP",
+  "carries": "420 lb."
+ },
+ {
+  "id": "pony",
+  "name": "Pony",
+  "kind": "Mounts and Other Animals",
+  "cost": "30 GP",
+  "carries": "225 lb."
+ },
+ {
+  "id": "warhorse",
+  "name": "Warhorse",
+  "kind": "Mounts and Other Animals",
+  "cost": "400 GP",
+  "carries": "540 lb."
+ },
+ {
+  "id": "carriage",
+  "name": "Carriage",
+  "kind": "Tack, Harness, and Drawn Vehicles",
+  "cost": "100 GP",
+  "weight": "600 lb."
+ },
+ {
+  "id": "cart",
+  "name": "Cart",
+  "kind": "Tack, Harness, and Drawn Vehicles",
+  "cost": "15 GP",
+  "weight": "200 lb."
+ },
+ {
+  "id": "chariot",
+  "name": "Chariot",
+  "kind": "Tack, Harness, and Drawn Vehicles",
+  "cost": "250 GP",
+  "weight": "100 lb."
+ },
+ {
+  "id": "feed-per-day",
+  "name": "Feed per day",
+  "kind": "Tack, Harness, and Drawn Vehicles",
+  "cost": "5 CP",
+  "weight": "10 lb."
+ },
+ {
+  "id": "saddle-exotic",
+  "name": "Saddle, Exotic",
+  "kind": "Tack, Harness, and Drawn Vehicles",
+  "cost": "60 GP",
+  "weight": "40 lb."
+ },
+ {
+  "id": "saddle-military",
+  "name": "Saddle, Military",
+  "kind": "Tack, Harness, and Drawn Vehicles",
+  "cost": "20 GP",
+  "weight": "30 lb."
+ },
+ {
+  "id": "saddle-riding",
+  "name": "Saddle, Riding",
+  "kind": "Tack, Harness, and Drawn Vehicles",
+  "cost": "10 GP",
+  "weight": "25 lb."
+ },
+ {
+  "id": "sled",
+  "name": "Sled",
+  "kind": "Tack, Harness, and Drawn Vehicles",
+  "cost": "20 GP",
+  "weight": "300 lb."
+ },
+ {
+  "id": "stabling-per-day",
+  "name": "Stabling per day",
+  "kind": "Tack, Harness, and Drawn Vehicles",
+  "cost": "5 SP",
+  "weight": "—"
+ },
+ {
+  "id": "wagon",
+  "name": "Wagon",
+  "kind": "Tack, Harness, and Drawn Vehicles",
+  "cost": "35 GP",
+  "weight": "400 lb."
+ },
+ {
+  "id": "airship",
+  "name": "Airship",
+  "kind": "Airborne and Waterborne Vehicles",
+  "cost": "40,000 GP",
+  "speed": "8 mph",
+  "crew": "10",
+  "passengers": "20",
+  "cargo_tons": "1",
+  "ac": "13",
+  "hp": "300",
+  "damage_threshold": "—"
+ },
+ {
+  "id": "galley",
+  "name": "Galley",
+  "kind": "Airborne and Waterborne Vehicles",
+  "cost": "30,000 GP",
+  "speed": "4 mph",
+  "crew": "80",
+  "passengers": "—",
+  "cargo_tons": "150",
+  "ac": "15",
+  "hp": "500",
+  "damage_threshold": "20"
+ },
+ {
+  "id": "keelboat",
+  "name": "Keelboat",
+  "kind": "Airborne and Waterborne Vehicles",
+  "cost": "3,000 GP",
+  "speed": "1 mph",
+  "crew": "1",
+  "passengers": "6",
+  "cargo_tons": "1/2",
+  "ac": "15",
+  "hp": "100",
+  "damage_threshold": "10"
+ },
+ {
+  "id": "longship",
+  "name": "Longship",
+  "kind": "Airborne and Waterborne Vehicles",
+  "cost": "10,000 GP",
+  "speed": "3 mph",
+  "crew": "40",
+  "passengers": "150",
+  "cargo_tons": "10",
+  "ac": "15",
+  "hp": "300",
+  "damage_threshold": "15"
+ },
+ {
+  "id": "rowboat",
+  "name": "Rowboat",
+  "kind": "Airborne and Waterborne Vehicles",
+  "cost": "50 GP",
+  "speed": "1½ mph",
+  "crew": "1",
+  "passengers": "3",
+  "cargo_tons": "—",
+  "ac": "11",
+  "hp": "50",
+  "damage_threshold": "—"
+ },
+ {
+  "id": "sailing-ship",
+  "name": "Sailing Ship",
+  "kind": "Airborne and Waterborne Vehicles",
+  "cost": "10,000 GP",
+  "speed": "2 mph",
+  "crew": "20",
+  "passengers": "20",
+  "cargo_tons": "100",
+  "ac": "15",
+  "hp": "300",
+  "damage_threshold": "15"
+ },
+ {
+  "id": "warship",
+  "name": "Warship",
+  "kind": "Airborne and Waterborne Vehicles",
+  "cost": "25,000 GP",
+  "speed": "2½ mph",
+  "crew": "60",
+  "passengers": "60",
+  "cargo_tons": "200",
+  "ac": "15",
+  "hp": "500",
+  "damage_threshold": "20"
+ },
+ {
+  "id": "lifestyle-wretched",
+  "name": "Lifestyle, Wretched",
+  "kind": "Lifestyle Expenses",
+  "cost": "Free"
+ },
+ {
+  "id": "lifestyle-squalid",
+  "name": "Lifestyle, Squalid",
+  "kind": "Lifestyle Expenses",
+  "cost": "1 SP per Day"
+ },
+ {
+  "id": "lifestyle-poor",
+  "name": "Lifestyle, Poor",
+  "kind": "Lifestyle Expenses",
+  "cost": "2 SP per Day"
+ },
+ {
+  "id": "lifestyle-modest",
+  "name": "Lifestyle, Modest",
+  "kind": "Lifestyle Expenses",
+  "cost": "1 GP per Day"
+ },
+ {
+  "id": "lifestyle-comfortable",
+  "name": "Lifestyle, Comfortable",
+  "kind": "Lifestyle Expenses",
+  "cost": "2 GP per Day"
+ },
+ {
+  "id": "lifestyle-wealthy",
+  "name": "Lifestyle, Wealthy",
+  "kind": "Lifestyle Expenses",
+  "cost": "4 GP per Day"
+ },
+ {
+  "id": "lifestyle-aristocratic",
+  "name": "Lifestyle, Aristocratic",
+  "kind": "Lifestyle Expenses",
+  "cost": "10 GP per Day"
+ },
+ {
+  "id": "ale-mug",
+  "name": "Ale (mug)",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "4 CP"
+ },
+ {
+  "id": "bread-loaf",
+  "name": "Bread (loaf)",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "2 CP"
+ },
+ {
+  "id": "cheese-wedge",
+  "name": "Cheese (wedge)",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "1 SP"
+ },
+ {
+  "id": "inn-stay-per-day-squalid",
+  "name": "Inn Stay per Day, Squalid",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "7 CP"
+ },
+ {
+  "id": "inn-stay-per-day-poor",
+  "name": "Inn Stay per Day, Poor",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "1 SP"
+ },
+ {
+  "id": "inn-stay-per-day-modest",
+  "name": "Inn Stay per Day, Modest",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "5 SP"
+ },
+ {
+  "id": "inn-stay-per-day-comfortable",
+  "name": "Inn Stay per Day, Comfortable",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "8 SP"
+ },
+ {
+  "id": "inn-stay-per-day-wealthy",
+  "name": "Inn Stay per Day, Wealthy",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "2 GP"
+ },
+ {
+  "id": "inn-stay-per-day-aristocratic",
+  "name": "Inn Stay per Day, Aristocratic",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "4 GP"
+ },
+ {
+  "id": "meal-squalid",
+  "name": "Meal, Squalid",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "1 CP"
+ },
+ {
+  "id": "meal-poor",
+  "name": "Meal, Poor",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "2 CP"
+ },
+ {
+  "id": "meal-modest",
+  "name": "Meal, Modest",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "1 SP"
+ },
+ {
+  "id": "meal-comfortable",
+  "name": "Meal, Comfortable",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "2 SP"
+ },
+ {
+  "id": "meal-wealthy",
+  "name": "Meal, Wealthy",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "3 SP"
+ },
+ {
+  "id": "meal-aristocratic",
+  "name": "Meal, Aristocratic",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "6 SP"
+ },
+ {
+  "id": "wine-bottle-common",
+  "name": "Wine (bottle), Common",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "2 SP"
+ },
+ {
+  "id": "wine-bottle-fine",
+  "name": "Wine (bottle), Fine",
+  "kind": "Food, Drink, and Lodging",
+  "cost": "10 GP"
+ },
+ {
+  "id": "skilled-hireling",
+  "name": "Skilled hireling",
+  "kind": "Hirelings",
+  "cost": "2 GP per day"
+ },
+ {
+  "id": "untrained-hireling",
+  "name": "Untrained hireling",
+  "kind": "Hirelings",
+  "cost": "2 SP per day"
+ },
+ {
+  "id": "messenger",
+  "name": "Messenger",
+  "kind": "Hirelings",
+  "cost": "2 CP per mile"
+ },
+ {
+  "id": "spellcasting-cantrip",
+  "name": "Spellcasting, Cantrip",
+  "kind": "Spellcasting Services",
+  "cost": "30 GP",
+  "where": "Village, town, or city"
+ },
+ {
+  "id": "spellcasting-level-1",
+  "name": "Spellcasting, Level 1",
+  "kind": "Spellcasting Services",
+  "cost": "50 GP",
+  "where": "Village, town, or city"
+ },
+ {
+  "id": "spellcasting-level-2",
+  "name": "Spellcasting, Level 2",
+  "kind": "Spellcasting Services",
+  "cost": "200 GP",
+  "where": "Village, town, or city"
+ },
+ {
+  "id": "spellcasting-level-3",
+  "name": "Spellcasting, Level 3",
+  "kind": "Spellcasting Services",
+  "cost": "300 GP",
+  "where": "Town or city only"
+ },
+ {
+  "id": "spellcasting-level-4-5",
+  "name": "Spellcasting, Level 4–5",
+  "kind": "Spellcasting Services",
+  "cost": "2,000 GP",
+  "where": "Town or city only"
+ },
+ {
+  "id": "spellcasting-level-6-8",
+  "name": "Spellcasting, Level 6–8",
+  "kind": "Spellcasting Services",
+  "cost": "20,000 GP",
+  "where": "City only"
+ },
+ {
+  "id": "spellcasting-level-9",
+  "name": "Spellcasting, Level 9",
+  "kind": "Spellcasting Services",
+  "cost": "100,000 GP",
+  "where": "City only"
+ },
+ {
+  "id": "magic-item-common",
+  "name": "Magic Item, Common",
+  "kind": "Magic Items",
+  "cost": "100 GP"
+ },
+ {
+  "id": "magic-item-uncommon",
+  "name": "Magic Item, Uncommon",
+  "kind": "Magic Items",
+  "cost": "400 GP"
+ },
+ {
+  "id": "magic-item-rare",
+  "name": "Magic Item, Rare",
+  "kind": "Magic Items",
+  "cost": "4,000 GP"
+ },
+ {
+  "id": "magic-item-very-rare",
+  "name": "Magic Item, Very Rare",
+  "kind": "Magic Items",
+  "cost": "40,000 GP"
+ },
+ {
+  "id": "magic-item-legendary",
+  "name": "Magic Item, Legendary",
+  "kind": "Magic Items",
+  "cost": "200,000 GP"
+ },
+ {
+  "id": "magic-item-artifact",
+  "name": "Magic Item, Artifact",
+  "kind": "Magic Items",
+  "cost": "Priceless"
+ }
+]

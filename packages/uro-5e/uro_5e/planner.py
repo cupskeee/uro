@@ -10,7 +10,6 @@ from uro_5e import character as ch
 from uro_5e import grid
 from uro_5e.bodies import Body, spell_numbers, spells_of, weapon_act
 from uro_5e.compile import Act, spell
-from uro_5e.compile import monster as stat_of
 from uro_5e.content import find, table
 
 if TYPE_CHECKING:
@@ -162,7 +161,7 @@ def _spot(play: Play, a: Body, act: Act, foes: list[Body]) -> tuple[grid.Cell | 
 def ways(b: Body) -> list[list[dict[str, Any]]]:
     """The ways its Multiattack can go, each a list of steps (see `compile_multiattack`)."""
     if b.monster and not b.own_acts:
-        return list(stat_of(b.monster).multi.get("ways", []))
+        return list(b.stat.multi.get("ways", []))
     return [[{"atk": [b.own_acts[0].name]}] * b.summon.get("multi", 1)] if b.own_acts else []
 
 
@@ -257,7 +256,7 @@ def _creature(play: Play, b: Body, foes: list[Body]) -> None:
         return
     order = _focus(play, b, foes)
     first = order[0]
-    bonus = stat_of(b.monster).bonus if b.monster and not b.own_acts else []
+    bonus = b.stat.bonus if b.monster and not b.own_acts else []
     one_act = any(m["k"] in ("one_act", "one_thing") for m in play.mods(b))
     options: list[tuple[float, str, Any]] = []
     acts = play.acts_of(b)
@@ -469,7 +468,7 @@ def _swap(
     play: Play, b: Body, left: list[dict[str, Any]], acts: dict[str, Act], order: list[Body]
 ) -> bool:
     """Something better in an attack's place, where the stat block allows it: a breath, a spell."""
-    multi = stat_of(b.monster).multi
+    multi = b.stat.multi
     at = [i for i, st in enumerate(left) if "atk" in st]
     live = [f for f in order if f.up]
     n = multi.get("swap_n", 1)
@@ -535,11 +534,7 @@ def _levels(play: Play, b: Body, sid: str) -> int | None:
     if b.sheet.get("classes") and not b.form:
         return play.slot_for(b, sid, table("spells")[sid]["level"])
     base = table("spells")[sid]["level"]
-    return (
-        max(base, stat_of(b.monster).casting.get("levels", {}).get(sid, base))
-        if b.monster
-        else None
-    )
+    return max(base, b.stat.casting.get("levels", {}).get(sid, base)) if b.monster else None
 
 
 def _casting(
@@ -702,9 +697,7 @@ def _character(play: Play, b: Body, foes: list[Body]) -> None:
 
 def legendary(play: Play, b: Body) -> None:
     """One legendary action after someone else's turn, when it's worth taking."""
-    acts = [
-        x for x in stat_of(b.monster).legendary if x.id not in b.flags.get("used_legendary", [])
-    ]
+    acts = [x for x in b.stat.legendary if x.id not in b.flags.get("used_legendary", [])]
     foes = _focus(play, b, play.foes(b))
     best: tuple[float, Act | None, Body | None] = (0.0, None, None)
     for act in acts:

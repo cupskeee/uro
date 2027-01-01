@@ -83,6 +83,8 @@ class PlanMechanic(BaseModel):
     context: str = ""
     # D-127: who an attack is on when the story shows them and nobody ON STAGE is them (a guard
     # the narrator never named): a few words as the story has it, and how dangerous they look.
+    # D-163: `foe_threat` may be said of a `target` too. It counts only until they have a sheet,
+    # beside what was noted of them before.
     foe: Ref = ""
     foe_threat: str = ""
     # D-152: everyone the attack is on when they are several, and who ON STAGE fights beside the
@@ -146,6 +148,7 @@ def build_planner_messages(
     *,
     env: PromptEnv | None = None,
     threat_words: tuple[str, ...] | list[str] | None = None,
+    threat_kinds: tuple[str, ...] | list[str] | None = None,
 ) -> list[Message]:
     aff_lines = "\n".join(
         f"- {a.id} (stat {a.stat}, triggers {a.trigger_categories}"
@@ -171,6 +174,12 @@ def build_planner_messages(
     last = recall.recent_beats[-1].narration.strip() if recall.recent_beats else ""
     scene = f"THE STORY JUST NOW:\n{last[-_SCENE_CHARS:]}\n\n" if last else ""
     scale = ", ".join(threat_words or ())
+    if scale and threat_kinds:  # D-163: what they are, beside how dangerous
+        scale += (
+            f"; or what they ARE, when it is one of: {', '.join(threat_kinds)}; or both, when the "
+            f'story shows one out of the ordinary for its kind ("{threat_words[-1]} '  # type: ignore[index]
+            f'{threat_kinds[0]}")'
+        )
     user = (
         f"YOU (the player character) ARE actor {pc_actor_id or '(unknown)'}.\n\n"
         f"AFFORDANCES:\n{aff_lines}\n\nON STAGE:\n{present}\n\n"
@@ -185,6 +194,14 @@ def build_planner_messages(
         "NOT listed ON STAGE (someone unnamed: a guard, a hooded figure), leave `target` empty and "
         'set `foe` to a few words naming them as the story does ("the hooded cultist")'
         + (f", and `foe_threat` to how dangerous they look, one of: {scale}" if scale else "")
+        + (
+            # D-163: live, "the one nobody has ever beaten" was said of someone by name, and lost
+            ". Set `foe_threat` for a `target` ON STAGE too, but only when the story or the "
+            "intent says how dangerous THEY are, or that they are out of the ordinary for their "
+            "kind; else leave it out"
+            if scale
+            else ""
+        )
         + ". Someone the story shows is there to be fought: never plan as if they were absent. "
         # D-152: live, two bruisers stood there and one of them fought
         "When MORE THAN ONE of them will fight, leave `foe` empty and list every one in `foes`, "

@@ -8,9 +8,10 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from uro_5e import character as ch
-from uro_5e.compile import CONDITIONS, DAMAGE, Act, area_of, compile_action, spell
+from uro_5e.compile import CONDITIONS, DAMAGE, Act, Stat, area_of, compile_action, spell
 from uro_5e.compile import monster as stat_of
 from uro_5e.content import cr_value, slug, table
+from uro_5e.foes import block, key_of
 from uro_5e.items import worn
 
 Mod = dict[str, Any]
@@ -67,6 +68,7 @@ class Body(BaseModel):
     is_pc: bool = False
     sheet: dict[str, Any] = Field(default_factory=dict)
     monster: str = ""
+    change: dict[str, Any] = Field(default_factory=dict)  # what sets it apart from its stat block
     kind: str = "humanoid"
     level: int = 1
     size: str = "medium"
@@ -107,6 +109,11 @@ class Body(BaseModel):
     dash: int = 0
     flags: dict[str, Any] = Field(default_factory=dict)
     legendary: int = 0
+
+    @property
+    def stat(self) -> Stat:
+        """What its stat block can do."""
+        return stat_of(self.monster, key_of(self.change))
 
     @property
     def up(self) -> bool:
@@ -153,9 +160,11 @@ def _types(text: str, k: str) -> list[Mod]:
     return out
 
 
-def monster_sheet(monster_id: str, count: int = 1) -> dict[str, Any]:
-    row = table("monsters")[monster_id]
-    return {
+def monster_sheet(
+    monster_id: str, count: int = 1, change: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    row = block(monster_id, change)
+    return ({"change": change} if change else {}) | {
         "kind": "monster",
         "monster": monster_id,
         "count": count,
@@ -169,27 +178,35 @@ def monster_sheet(monster_id: str, count: int = 1) -> dict[str, Any]:
 
 
 def from_monster(
-    monster_id: str, body_id: str, owner: str, team: str, *, name: str = "", hp: int | None = None
+    monster_id: str,
+    body_id: str,
+    owner: str,
+    team: str,
+    *,
+    name: str = "",
+    hp: int | None = None,
+    change: dict[str, Any] | None = None,
 ) -> Body:
-    row = table("monsters")[monster_id]
+    row = block(monster_id, change)
     passive = [
         *_types(row.get("resistances", ""), "resist"),
         *_types(row.get("vulnerabilities", ""), "vulnerable"),
         *_types(row.get("immunities", ""), "immune"),
     ]
-    traits = [slug(t["name"]) for t in row.get("traits", [])]
+    # a trait a world lent from another creature goes by that one's name in the rules (D-163)
+    traits = [slug(t.get("rule", t["name"])) for t in row.get("traits", [])]
     if m := re.search(r"Blindsight (\d+)", row.get("senses", "")):
         passive.append({"k": "blindsight", "v": int(m[1])})
     if re.search(r"Truesight", row.get("senses", "")):
         passive.append({"k": "see_invisible"})
     for t in row.get("traits", []):
-        passive += _trait(slug(t["name"]), t["text"])
+        passive += _trait(slug(t.get("rule", t["name"])), t["text"])
     skills = {
         slug(k): int(v.replace("−", "-"))
         for k, v in re.findall(r"([A-Z][\w ]+?) ([+−-]\d+)", row.get("skills", ""))
     }
     uses = {}
-    stat = stat_of(monster_id)
+    stat = stat_of(monster_id, key_of(change))
     for act in (*stat.actions, *stat.bonus, *stat.reactions, *stat.legendary):
         if act.uses:
             uses[act.id] = act.uses
@@ -198,7 +215,7 @@ def from_monster(
             uses[f"spell:{sid}"] = n
     for t in row.get("traits", []):
         if m := re.search(r"(\d)/Day", t.get("note", "")):
-            uses[slug(t["name"])] = int(m[1])
+            uses[slug(t.get("rule", t["name"]))] = int(m[1])
     size = re.findall(r"tiny|small|medium|large|huge|gargantuan", row["size"].lower())
     return Body(
         id=body_id,
@@ -206,6 +223,7 @@ def from_monster(
         name=name or row["name"],
         team=team,
         monster=monster_id,
+        change=change or {},
         kind=re.sub(r"^swarm of tiny (\w+?)s?$", r"\1", row["type"].lower()),
         level=max(1, int(cr_value(row["cr"]))),
         size=size[0] if size else "medium",
@@ -563,7 +581,7 @@ def spell_numbers(body: Body, spell_id: str = "") -> tuple[int, int, int]:
     if body.monster and not body.sheet.get("classes"):
         if body.summon.get("dc"):
             return body.summon["dc"], body.summon["bonus"], body.summon["mod"]
-        c = stat_of(body.monster).casting
+        c = body.stat.casting
         ability = c.get("ability") or "cha"
         dc = c.get("dc") or 8 + body.pb + body.mod(ability)
         return dc, c.get("bonus") or dc - 8, body.mod(ability)
@@ -721,7 +739,7 @@ def spells_of(body: Body) -> dict[str, int]:
     if body.sheet.get("classes"):
         return {s: table("spells")[s]["level"] for s in ch.castable(body.sheet)}
     if body.monster:
-        c = stat_of(body.monster).casting
+        c = body.stat.casting
         return {
             s: 0
             for s, n in c.get("spells", {}).items()

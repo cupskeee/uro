@@ -46,6 +46,7 @@ from uro_core.rulesets.base import (
     ThreatScale,
     best_and_worst,
     spec_problems,
+    split_threat,
 )
 from uro_core.rulesets.base import Sheet as SheetDict
 from uro_core.rulesets.five_words import FIVE_WORDS
@@ -126,6 +127,7 @@ class Sheet(BaseModel):
     sizes: dict[str, int] = Field(default_factory=dict)  # a track's size, when a foe tier set it
     pack: list[Carried] = Field(default_factory=list)  # what it carries, in a game with a pack
     lent: list[Lent] = Field(default_factory=list)  # what used things lent it, until it lapses
+    looks: str = ""  # how a foe tier says it looks (D-163)
 
 
 class Spec(BaseModel):
@@ -470,9 +472,32 @@ def _renew(sheet: Sheet, *, days: int = 0, fight: bool = False) -> None:
     ]
 
 
+def _scale_of(defn: Definition) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The threat words and the kinds the foe tiers read."""
+    words = tuple(dict.fromkeys(w for f in defn.foes for w in f.threat))
+    kinds = tuple(dict.fromkeys(f.kind for f in defn.foes if f.kind))
+    return (FIVE_WORDS.words if set(words) <= set(FIVE_WORDS.words) else words), kinds
+
+
 def _tier(defn: Definition, threat: str) -> D.FoeTier | None:
-    """The foe tier a threat word picks, if any."""
-    return next((f for f in defn.foes if threat and threat in f.threat), None)
+    """The foe tier a threat picks, if any: its kind's own for the word, else its kind's plain
+    one, else the word's (D-163)."""
+    words, kinds = _scale_of(defn)
+    word, kind = split_threat(ThreatScale(words=words, measures="", kinds=kinds), threat)
+    for want_kind, want in ((kind, word), (kind, ""), ("", word)):
+        for f in defn.foes:
+            fits = want in f.threat or (not want and not f.threat)
+            if (want_kind or want) and (f.kind or "") == want_kind and fits:
+                return f
+    return None
+
+
+def _best(defn: Definition, facing: list[SheetDict]) -> int:
+    """The best rating of those a foe meets, on average; with nobody known, a new character's."""
+    tops = [max(load(defn, s).ratings.values()) for s in facing if defn.ratings]
+    if not tops:
+        return max((defn.base_step(r.key) for r in defn.ratings), default=0)
+    return round(sum(tops) / len(tops))
 
 
 def load(defn: Definition, sheet: SheetDict) -> Sheet:
@@ -497,7 +522,12 @@ def load(defn: Definition, sheet: SheetDict) -> Sheet:
 
 
 def build(
-    defn: Definition, spec: Spec, threat: str = "", *, enforce: bool | None = None
+    defn: Definition,
+    spec: Spec,
+    threat: str = "",
+    *,
+    enforce: bool | None = None,
+    facing: list[SheetDict] | None = None,
 ) -> tuple[Sheet, list[SpecProblem], list[dict[str, Any]]]:
     """The sheet a spec makes, the problems with it, and what its creation choices still want.
     The choices are enforced when the spec answers any of them (`enforce=None`), or always
@@ -518,7 +548,12 @@ def build(
             del given[key]
     tier = _tier(defn, threat)
     if tier is not None:
-        sheet.ratings = {k: tier.steps for k in sheet.ratings} | given
+        steps = tier.steps + (_best(defn, facing or []) if tier.against == "facing" else 0)
+        sheet.ratings = {
+            k: max(scale.min, min(scale.max, steps + tier.ratings.get(k, 0))) for k in sheet.ratings
+        } | given
+        sheet.tags = list(dict.fromkeys(tier.tags))
+        sheet.looks = tier.looks
         sheet.sizes = dict(tier.tracks)
         if spec.picks:
             problems.append(SpecProblem(loc=["picks"], message="a foe tier takes no picks"))
@@ -715,12 +750,13 @@ class UroComposable:
         (a word no tier lists, `average` say, builds the default foe). Any other word makes the
         scale the tiers' own words, in the order they list them; what those measure is the
         definition's to say (`threat_measures`, `threat_examples`), with a general line unsaid."""
-        words = tuple(dict.fromkeys(w for f in self.d.foes for w in f.threat))
-        if not words:
+        if not self.d.foes:
             return None
-        standard = set(words) <= set(FIVE_WORDS.words)
+        words, kinds = _scale_of(self.d)
+        standard = words == FIVE_WORDS.words
         return ThreatScale(
-            words=FIVE_WORDS.words if standard else words,
+            words=words,
+            kinds=kinds,
             measures=self.d.threat_measures
             or (
                 FIVE_WORDS.measures
@@ -804,10 +840,15 @@ class UroComposable:
     def new_character(self, spec: CharSpec, rng: Rng) -> SheetDict:
         """A rolled creation takes its dice from the spec's `seed`, never from `rng`: the
         character a preview showed is the one that begins."""
-        sheet, problems, _ = build(self.d, Spec.model_validate(spec.data), spec.threat)
+        sheet, problems, _ = build(
+            self.d, Spec.model_validate(spec.data), spec.threat, facing=spec.facing
+        )
         if problems:
             raise CharSpecError(problems)
         return sheet.model_dump()
+
+    def looks(self, sheet: SheetDict) -> str:
+        return str(sheet.get("looks", ""))
 
     def creation_guidance(self, spec: CharSpec) -> dict[str, Any]:
         """What a spec's creation choices still want (points to spend, steps to assign, picks to

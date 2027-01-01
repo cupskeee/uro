@@ -18,6 +18,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from uro_core.rulesets.five_words import FIVE_WORDS
+
 _STRICT = ConfigDict(extra="forbid", populate_by_name=True)
 Key = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
 Text = Annotated[str, StringConstraints(max_length=400)]
@@ -423,7 +425,14 @@ class FoeTier(BaseModel):
     """A ready level of foe: every rating at `steps`, the named tracks at these sizes. `threat`
     lists the words that pick this tier (the only way to one: a spec can't ask for a tier, or a
     player's could). The words are the game's own (D-116): together, in the order the tiers list
-    them, they are the scale the extractor picks from."""
+    them, they are the scale the extractor picks from.
+
+    D-163: `kind` makes a tier one kind's own, so a deadly ogre can be another thing than a deadly
+    wolf; with no `threat` it is that kind when no word, or no tier for the word, says more.
+    `ratings` adds steps to single ratings, `tags` are worn from the start (a modifier or an
+    action that reads one is how a foe has something of its own), and `looks` is told to the
+    narrator. `against = "facing"` counts `steps` from the best rating of those it meets instead
+    of from nothing, so the same tier keeps up with the characters."""
 
     model_config = _STRICT
 
@@ -431,6 +440,11 @@ class FoeTier(BaseModel):
     steps: int
     tracks: dict[Key, int] = Field(default_factory=dict)
     threat: list[Key] = Field(default_factory=list, max_length=12)
+    kind: Key | None = None
+    ratings: dict[Key, int] = Field(default_factory=dict)
+    tags: list[Key] = Field(default_factory=list, max_length=8)
+    looks: Annotated[str, StringConstraints(max_length=300)] = ""  # as much as is ever told
+    against: Literal["scale", "facing"] = "scale"
 
 
 class HeldThing(BaseModel):
@@ -727,18 +741,36 @@ class Definition(BaseModel):
         tiers = [f.key for f in self.foes]
         for dup in sorted(k for k, n in Counter(tiers).items() if n > 1):
             problems.append(f"foe tier {dup!r} is declared twice")
-        claimed: set[str] = set()
+        claimed: set[tuple[str | None, str]] = set()
         for f in self.foes:
-            if not self.scale.min <= f.steps <= self.scale.max:
+            span = self.scale.max - self.scale.min
+            if f.against == "facing":
+                if abs(f.steps) > span:
+                    problems.append(f"foe tier {f.key}: steps is within the scale's length")
+            elif not self.scale.min <= f.steps <= self.scale.max:
                 problems.append(f"foe tier {f.key}: steps is on the scale")
             for k in f.tracks:
                 need(f"foe tier {f.key}", "track", k, tset)
-            if not f.threat:
+            for k in f.ratings:
+                need(f"foe tier {f.key}", "rating", k, rset)
+            for k in f.tags:
+                need(f"foe tier {f.key}", "tag", k, gset)
+            if not f.threat and f.kind is None:
                 problems.append(f"foe tier {f.key}: name the threat words that pick it")
-            for word in f.threat:
-                if word in claimed:
-                    problems.append(f"foe tier {f.key}: threat {word!r} already picks a tier")
-                claimed.add(word)
+            for word in f.threat or [""]:
+                if (f.kind, word) in claimed:
+                    said = f"threat {word!r}" if word else f"kind {f.kind!r} with no word"
+                    problems.append(f"foe tier {f.key}: {said} already picks a tier")
+                claimed.add((f.kind, word))
+        ends = {t for tr in self.tracks for t in (tr.at_min, tr.at_max) if t}
+        for f in self.foes:
+            for end in sorted(ends & set(f.tags)):
+                problems.append(f"foe tier {f.key}: {end!r} is a track's to give and take")
+        words = {w for f in self.foes for w in f.threat}
+        if words <= set(FIVE_WORDS.words):  # the scale is then all five of them
+            words = set(FIVE_WORDS.words)
+        for both in sorted(words & {f.kind for f in self.foes if f.kind}):
+            problems.append(f"foe tiers: {both!r} is both a threat word and a kind")
         for dup in sorted(k for k, n in Counter(c.key for c in self.cues).items() if n > 1):
             problems.append(f"cue {dup!r} is declared twice")
         if self.pack is not None:
@@ -768,6 +800,7 @@ class Definition(BaseModel):
                 # The tag is the pack's alone to give and take, and it can't lapse.
                 over = self.pack.load.over
                 given = {t for tr in self.tracks for t in (tr.at_min, tr.at_max) if t}
+                given |= {t for f in self.foes for t in f.tags}
                 given |= {t for opts in self.lists.values() for o in opts for t in o.tags}
                 done: list[Effect | UseEffect] = [
                     e for a in self.actions for effs in a.effects.values() for e in effs

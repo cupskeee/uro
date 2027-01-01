@@ -79,6 +79,50 @@ caster or a friend; send `at` for an exact square. A roll with Advantage or Disa
 Things come in kinds: `spell-scroll@fireball`, `ring-of-resistance@cold`, `weapon-1@longsword`,
 `potion-of-giant-strength@fire`, `ioun-stone@protection`, `ring-of-elemental-command@air`.
 
+## Foes
+
+The story sizes a foe up by a word (`harmless`, `weak`, `average`, `strong`, `deadly`), a creature
+(`ogre`), or both (`deadly ogre`). A pack's actor may carry the same as its `threat`.
+
+- **A stranger** who is strong or deadly is worth a moderate or a high fight by the SRD's budget, for the
+  levels of those they face, shared among the foes there. The others are a commoner, a bandit, a guard.
+  Who already has a sheet keeps it.
+- **A named creature** is its stat block. With a word, its numbers move: weaker ones down a challenge
+  rating or two, strong and deadly ones up to the budget, never below what they were.
+- `foe_levels`: `"creature"` (the default: a tougher sort of person), `"numbers"` (the same sort with
+  other numbers) or `"fixed"` (the same whoever they meet).
+
+A world can say what its own are. What it writes is used as written, at any level. A word it leaves out
+starts from its `average`, when it wrote one:
+
+```toml
+[ruleset.config.foes.ogre.weak]
+looks = "skin and bone"
+hp = 0.5                      # times the stat block's; every other number is added to it
+damage = -4
+
+[ruleset.config.foes.ogre.strong]
+name = "Red ogre"
+looks = "red-skinned and thick with muscle"
+hp = 1.5
+traits = [{ name = "Mindless Rage", like = "berserker/Bloodied Frenzy" }]
+
+[ruleset.config.foes.ogre.deadly]
+name = "Purple ogre"
+abilities = { dex = 10 }
+ac = 4
+cr = "5"                      # what it is worth in XP
+
+[ruleset.config.foes.marsh-ogre]   # a kind of your own, on a block of the SRD's
+stat_block = "ogre"
+average = { looks = "hung with weed" }
+```
+
+Also `attack` (attack rolls and save DCs), `speed`, `actions`, `bonus_actions`, `reactions`, and
+`stat_block` to use another block for one word. `like` gives a creature something an SRD creature
+has; `text` is your own words, which must read as a stat block's do to be played by numbers. An action
+that can't be played is refused. A trait in your own words may be told and do nothing.
+
 ## Between fights
 
 - **Named powers.** "I cast Detect Magic", "I give Tobin my potion", "I lay hands on her": the spell,
@@ -106,6 +150,17 @@ Things come in kinds: `spell-scroll@fireball`, `ring-of-resistance@cold`, `weapo
   summons.
 - **Content:** every spell can be cast and every stat block fought. 623 of 763 stat block actions do
   all they say in numbers; 228 of 339 spells and 148 of 258 magic items do their part in a fight.
+
+## To look up
+
+`catalogue(kind, entry)` (and `GET /rulesets/uro-5e/catalogue`) has the SRD's own words: spells,
+classes, feats, magic items with what they are worth, equipment, conditions, creatures, and
+
+- `prices`: tools, ammunition, mounts, saddles, carts and ships, food and lodging, living costs,
+  hirelings and paid spellcasting.
+- `rules`: travel, mounted and underwater combat, buying and selling, and crafting.
+
+These are for reading. A price isn't charged by itself: what the story says was paid is.
 
 ## What is left to the narrator
 

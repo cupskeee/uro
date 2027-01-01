@@ -59,7 +59,13 @@ told to pick one; `examples`). The engine carries the word as an opaque string, 
 actor (refused at validate if the pack's ruleset doesn't name it) or by the extractor for a new
 person (asked only in the bound ruleset's words), and hands it back the first time that actor
 needs a sheet; a word from another game's scale is passed as none. A ruleset with no hook is never
-handed one. A scale's words are distinct, lowercase and trimmed. The three dice built-ins share five fight words (`harmless`, `weak`, `average`,
+handed one. A scale's words are distinct, lowercase and trimmed. A scale may also list `kinds` beside its words (D-163; never alone), what someone may be beside how
+much of a match they are; a threat is then a word (`deadly`), a kind (`ogre`) or both (`deadly ogre`), which
+`split_threat(scale, threat)` takes apart. What a deadly ogre is, and whether anyone grows with the characters, is
+your game's or the world's to say: the engine only tells you, when a fight or a check gives someone their first sheet, who they face
+(`CharSpec.facing`, sheets; empty when unknown) and how many stand on their side (`CharSpec.side`).
+That sheet is then theirs, and isn't sized again. `looks(sheet)` (optional) says in a few words what sets someone apart to the eye,
+told to the narrator as a fight breaks out. The three dice built-ins share five fight words (`harmless`, `weak`, `average`,
 `strong`, `deadly`, in `rulesets/five_words.py`) and map them to a level, a stat spread or trait
 dice, capped, with the spec's own values winning. `CheckRequest.holdings` and `Combatant.holdings`
 carry what the actor holds (`Holding`: item id, name, opaque data from a pack's `{name, data}`
@@ -377,7 +383,11 @@ The settings are `{definition, resolver}`:
   - `encounter` (`by`: a rating, `alternate` or `simultaneous`; `award`), `foes` (tiers, each
     picked by the threat words it lists; a spec can't ask for one; D-116: tiers picked only by the five
     standard words keep that whole scale; any other word makes the scale the tiers' own words,
-    with optional `threat_measures` and `threat_examples` saying what they measure), `ready_made`
+    with optional `threat_measures` and `threat_examples` saying what they measure; D-163: a tier
+    with a `kind` is that kind's own, for the words it lists or, with none, whenever no other tier
+    of the kind fits; `ratings` adds steps to single ratings, `tags` are worn from the start, `looks`
+    goes to the narrator, and `against = "facing"` counts `steps` from the best rating of those it
+    meets, averaged, kept on the scale), `ready_made`
     (`{name, line, spec}`), `credits`.
 
 A spec is `{ratings?, picks?, seed?}`. An empty one is the default character; one that answers

@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable
 from typing import Any, Literal, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from uro_core.domain.events import NoticedCue
 from uro_core.rulesets.base import (
     RULESET_API_VERSION,
@@ -29,11 +29,13 @@ from uro_core.rulesets.base import (
     EncounterState,
     SpecProblem,
     ThreatScale,
+    split_threat,
 )
 from uro_core.rulesets.rng import Rng
 
 from uro_5e import character as ch
 from uro_5e import fight as fg
+from uro_5e import foes as who
 from uro_5e import grid, loot, planner, powers, steps
 from uro_5e.bodies import (
     REACTIONS,
@@ -46,7 +48,7 @@ from uro_5e.bodies import (
 )
 from uro_5e.compile import spell
 from uro_5e.content import class_spells, find, slug, table, thing
-from uro_5e.items import item
+from uro_5e.items import item, worth
 
 Sheet = dict[str, Any]
 
@@ -57,13 +59,6 @@ ATTRIBUTION = (
     "https://creativecommons.org/licenses/by/4.0/legalcode."
 )
 
-_THREAT = {
-    "harmless": "commoner",
-    "weak": "bandit",
-    "average": "guard",
-    "strong": "warrior-veteran",
-    "deadly": "gladiator",
-}
 # creatures common enough for the narrator's reader to name outright; anything else is sized up
 _KNOWN = [
     "goblin-warrior",
@@ -143,13 +138,21 @@ _SHELVES: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
     "spells": ("Spells", ("spells",), ("level", "school", "classes")),
     "classes": ("Classes", ("classes",), ()),
     "feats": ("Feats", ("feats",), ("category",)),
-    "items": ("Magic items", ("magic_items",), ("category", "rarity")),
+    "items": ("Magic items", ("magic_items",), ("category", "rarity", "value")),
     "equipment": ("Equipment", ("weapons", "armor", "gear"), ("cost", "weight")),
+    "prices": ("Prices and services", ("prices",), ("kind", "cost", "weight")),
+    "rules": ("Travel, trade and crafting", ("rules",), ("under",)),
     "conditions": ("Conditions", ("glossary",), ()),
     "glossary": ("Rules glossary", ("glossary",), ()),
     "creatures": ("Creatures", ("monsters",), ("type", "cr")),
 }
 HURTS = {"damage", "drop", "kill", "prismatic", "divine_word", "max_hp_loss"}
+
+
+def _row(sheet: Sheet) -> dict[str, Any] | None:
+    """A creature's stat block, as this one has it."""
+    known = sheet.get("monster", "") in table("monsters")
+    return who.block(sheet["monster"], sheet.get("change")) if known else None
 
 
 def revives(s: Any) -> bool:
@@ -240,6 +243,27 @@ class Config(BaseModel):
     play_monsters: bool = Field(
         False, description="whether a player's character may be a stat block instead of a class"
     )
+    foe_levels: Literal["creature", "numbers", "fixed"] = Field(
+        "creature",
+        description="how a strong or deadly foe keeps up with those it faces, by the SRD's fight "
+        "budget: a stranger is a tougher sort of person (creature), or the same sort with other "
+        "numbers (numbers), or foes are what they are whoever they meet (fixed)",
+    )
+    foes: dict[str, who.Kind] = Field(
+        default_factory=dict,
+        max_length=100,
+        description="this world's own kinds of foe, and what weak, strong or deadly makes of each",
+    )
+
+    @field_validator("foes")
+    @classmethod
+    def _kinds(cls, v: dict[str, who.Kind]) -> dict[str, who.Kind]:
+        for name, kind in v.items():
+            if name != slug(name) or name in who.WORDS:
+                raise ValueError(f"{name!r}: a kind is a plain lowercase id, such as `cave-ogre`")
+            if not kind.stat_block and name not in table("monsters"):
+                raise ValueError(f"{name}: say which `stat_block` it uses")
+        return v
 
 
 class Growth(BaseModel):
@@ -304,11 +328,11 @@ class Fifth:
 
     def threat_scale(self) -> ThreatScale:
         return ThreatScale(
-            words=(*_THREAT, *_KNOWN),
-            measures="what they are in a fight: a creature's own word when it is one of these, "
-            "else how dangerous",
+            words=who.WORDS,
+            kinds=tuple(dict.fromkeys((*self.config.foes, *_KNOWN))),
+            measures="how dangerous they would be in a fight",
             examples='"a hulking veteran in plate" → strong; "a goblin" → goblin-warrior; '
-            '"a frightened child" → harmless',
+            '"an ogre twice the size of the others" → deadly ogre; "a frightened child" → harmless',
         )
 
     # --- characters ------------------------------------------------------------------------
@@ -321,14 +345,27 @@ class Fifth:
             return self._built(got, rng)
         if got.monster and spec.player and not self.config.play_monsters:
             raise ch.bad("monster", "a player's character has a class here")
-        monster_id = (
-            slug(got.monster)
-            if got.monster
-            else _THREAT.get(spec.threat, spec.threat) or "commoner"
-        )
+        change: dict[str, Any] = {}
+        if got.monster:
+            monster_id = slug(got.monster)
+        else:
+            word, kind = split_threat(self.threat_scale(), spec.threat)
+            monster_id, change = who.choose(
+                word,
+                kind,
+                kinds=self.config.foes,
+                levels=self.config.foe_levels,
+                facing=spec.facing,
+                side=max(spec.side, spec.count),
+            )
         if monster_id not in table("monsters"):
             raise ch.bad("monster", f"{got.monster!r}: no stat block by that name")
-        return monster_sheet(monster_id, max(got.count, min(spec.count, 20)))
+        return monster_sheet(monster_id, max(got.count, min(spec.count, 20)), change)
+
+    def looks(self, sheet: Sheet) -> str:
+        """What a world says sets this foe apart (D-163), for the narrator."""
+        change = sheet.get("change") or {}
+        return ", ".join(x for x in (change.get("name", ""), change.get("looks", "")) if x)
 
     def _built(self, got: ch.Spec, rng: Rng) -> Sheet:
         if got.level + sum(got.multiclass.values()) > self.config.max_level:
@@ -429,6 +466,8 @@ class Fifth:
             return None
         _, tables, short = _SHELVES[kind]
         shelf = {i: r for t in tables for i, r in table(t).items()}
+        if kind == "items":
+            shelf = {i: {**r, "value": worth(r)} for i, r in shelf.items()}
         if kind == "conditions":
             mark = " [Condition]"
             shelf = {
@@ -1105,7 +1144,7 @@ class Fifth:
 
     def sheet_reads(self, sheet: Sheet, holdings: Any = None) -> dict[str, Any]:
         if not sheet.get("classes"):
-            row = table("monsters").get(sheet.get("monster", ""))
+            row = _row(sheet)
             return (
                 {"block": {"name": {"reads": row["name"]}, "ac": {"reads": str(row["ac"])}}}
                 if row
@@ -1140,7 +1179,7 @@ class Fifth:
 
     def sheet_lines(self, sheet: Sheet) -> list[str]:
         if not sheet.get("classes"):
-            row = table("monsters").get(sheet.get("monster", ""))
+            row = _row(sheet)
             n = len(sheet.get("hps", [1]))
             return (
                 [f"{f'{n} of them, each a' if n > 1 else 'A'} {row['name']}: {row['kind']}"]
@@ -1565,9 +1604,10 @@ class Fifth:
         b = bodies[0]
         if not b.sheet.get("classes"):
             row = table("monsters")[b.sheet.get("monster", "commoner")]
+            change = b.sheet.get("change") or {}
             hps = [0 if x.dead else max(0, x.hp) for x in bodies]
             return {
-                **monster_sheet(row["id"], len(hps)),
+                **monster_sheet(row["id"], len(hps), change),
                 "hps": hps,
                 "hp": max(hps),
                 "uses": dict(b.uses),
@@ -1644,7 +1684,9 @@ class Fifth:
             if b.id not in st.stood:
                 continue  # beaten before this began: no one's to win again
             if (b.dead or b.out) and b.sheet.get("monster") and not b.summoner:
-                xp[b.team] = xp.get(b.team, 0) + int(table("monsters")[b.sheet["monster"]]["xp"])
+                xp[b.team] = xp.get(b.team, 0) + int(
+                    who.block(b.sheet["monster"], b.sheet.get("change"))["xp"]
+                )
         for actor_id in sorted(pcs & set(final)):
             helped = any(b.up and b.team == teams[actor_id] for b in st.bodies.values())
             self._after(final[actor_id], helped or st.bodies[actor_id].stable,

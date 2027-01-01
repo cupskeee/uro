@@ -451,7 +451,8 @@ def gear(srd: Srd) -> list[dict[str, Any]]:
     cell = r"(\S.*?)\s{2,}(—|Varies|[\d½/]+ lb\.(?: \(full\))?)\s+(Varies|[\d,]+ [CSGP]P)"
     for text in srd.layout(95, 95):
         for m in re.finditer(cell, text):
-            out.append({"id": slug(m[1]), "name": m[1].strip(), "weight": m[2], "cost": m[3]})
+            name = re.split(r"\s{2,}", m[1].strip())[-1]  # the table's heading may run into it
+            out.append({"id": slug(name), "name": name, "weight": m[2], "cost": m[3]})
     return out
 
 
@@ -491,6 +492,275 @@ def magic_items(srd: Srd) -> list[dict[str, Any]]:
     return out
 
 
+# ---------------------------------------------------------------- prices, travel, crafting
+
+Cells = list[str]
+
+
+def grid(
+    srd: Srd, page: int, title: str, starts: tuple[int, ...], *, skip: int = 1, right: int = 455
+) -> list[tuple[int, Cells]]:
+    """A table's rows under its title, each with where its first cell stands. `starts` is where
+    its columns begin, `right` where it ends; `skip` its heading rows. A row with nothing in the
+    first column goes on with the one before it."""
+    face = [p for p in srd.pages[page] if "GillSans" in p.family and p.text.strip()]
+    top = 40
+    if title:
+        top = next(p.top for p in face if p.size == 16 and p.text.strip() == title)
+    rows: list[list[Piece]] = []
+    inside = [
+        p
+        for p in face
+        if (p.size == 14 or p.text == "†") and starts[0] <= p.left < right and p.top > top
+    ]
+    for p in sorted(inside, key=lambda p: (p.top, p.left)):
+        if rows and abs(p.top - rows[-1][0].top) <= 5:
+            rows[-1].append(p)
+        elif p.top - (rows[-1][0].top if rows else top) > 30:
+            break  # what comes after the table
+        else:
+            rows.append([p])
+    out: list[tuple[int, Cells]] = []
+    for row in rows[skip:]:
+        cells = ["" for _ in starts]
+        for p in sorted(row, key=lambda p: p.left):
+            at = max(i for i, x in enumerate(starts) if p.left >= x)
+            cells[at] += p.text
+        if cells[0].strip() or not out:
+            out.append((min(p.left for p in row), [c.strip() for c in cells]))
+        else:
+            out[-1] = (
+                out[-1][0],
+                [srd.joiner.join([a, b]) for a, b in zip(out[-1][1], cells, strict=True)],
+            )
+    return out
+
+
+def priced(
+    kind: str, rows: list[tuple[int, Cells]], *keys: str, group: str = ""
+) -> list[dict[str, Any]]:
+    """Table rows as things with a cost, which is the last column. One with no cost names the
+    indented ones after it: a Saddle that is Exotic."""
+    out: list[dict[str, Any]] = []
+    edge = rows[0][0] - 8 if group else 0  # `group` when a table begins in the middle of one
+    for left, (name, *rest) in rows:
+        if not rest[-1]:
+            group, edge = name, left
+            continue
+        if group and left < edge + 8:
+            group = ""
+        full = f"{group}, {name}" if group else name
+        row = {"id": slug(full), "name": full, "kind": kind, "cost": rest[-1]}
+        out.append({**row, **dict(zip(keys, rest[:-1], strict=True))})
+    return out
+
+
+def _tools(srd: Srd) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    body: list[Line] | None = None
+    found: list[tuple[str, str, list[Line]]] = []
+    for line in srd.lines(93, 94):
+        if line.heading:
+            m = re.match(r"(.+) \((.+)\)$", line.text) if line.size == 18 else None
+            body = [] if m else None
+            if m and body is not None:
+                found.append((m[1], m[2], body))
+        elif body is not None and line.table:
+            body.append(line)
+    for name, cost, lines in found:
+        if not lines:
+            continue  # the gear after the tools, whose text is set in the book's own face
+        groups: list[list[str]] = []
+        for line in lines:
+            if line.lead.startswith(("Ability", "Utilize", "Craft", "Variants")) or not groups:
+                groups.append([])
+            groups[-1].append(line.text)
+        first, *text = [srd.joiner.join(g) for g in groups]
+        m = re.match(r"Ability: *(\w+) *Weight: *(.+)$", first)
+        if not m:
+            raise SystemExit(f"tool {name!r}: {first!r}")
+        row = {"id": slug(name), "name": name, "kind": "Tools", "cost": cost}
+        out.append({**row, "weight": m[2], "ability": m[1], "text": text})
+        for v in [t for t in text if t.startswith("Variants:")]:
+            for what, detail in re.findall(r"([\w -]+?) \(([^)]+)\)", v.split(":", 1)[1]):
+                price, _, weight = detail.partition(", ")
+                what = what.strip().capitalize()
+                row = {"id": slug(what), "name": what, "kind": name, "cost": price}
+                out.append({**row, **({"weight": weight} if weight else {})})
+    return out
+
+
+def prices(srd: Srd) -> list[dict[str, Any]]:
+    """What the book puts a price on beside weapons, armour and adventuring gear."""
+    out = _tools(srd)
+    ammunition = []
+    for left, cells in grid(srd, 96, "Ammunition", (95, 200, 265, 335)):
+        m = re.match(r"(.+ lb\.) ?(.+)$", cells.pop())  # two cells the PDF runs together
+        if not m:
+            raise SystemExit(f"ammunition: {cells}")
+        ammunition.append((left, [*cells, m[1], m[2]]))
+    out += priced("Ammunition", ammunition, "amount", "storage", "weight")
+    for page, title, kind, starts, right in (
+        (96, "Arcane Focuses", "Arcane Focus", (95, 330, 390), 455),
+        (97, "Druidic Focuses", "Druidic Focus", (95, 350, 399), 455),
+        (97, "Holy Symbols", "Holy Symbol", (470, 725, 770), 900),
+    ):
+        rows = []
+        for left, (name, weight, cost) in grid(srd, page, title, starts, right=right):
+            m = re.match(r"(.+ lb\.) (.+)$", weight)
+            rows.append((left, [name, m[1], m[2]] if m and not cost else [name, weight, cost]))
+        out += priced(kind, rows, "weight")
+    mounts = grid(srd, 100, "Mounts and Other Animals", (470, 600, 750), right=900)
+    out += priced("Mounts and Other Animals", mounts, "carries")
+    tack = grid(srd, 100, "Tack, Harness, and Drawn Vehicles", (470, 670, 755), right=900)
+    out += priced("Tack, Harness, and Drawn Vehicles", tack, "weight")
+    ships = (95, 190, 260, 320, 400, 500, 550, 600, 735)
+    out += priced(
+        "Airborne and Waterborne Vehicles",
+        grid(srd, 101, "Airborne and Waterborne Vehicles", ships, right=900),
+        "speed", "crew", "passengers", "cargo_tons", "ac", "hp", "damage_threshold",
+    )  # fmt: skip
+    for line in srd.lines(101, 101):
+        if line.heading and (m := re.match(r"(\w+) \((Free|.+ per Day)\)$", line.text)):
+            name = f"Lifestyle, {m[1]}"
+            out.append({"id": slug(name), "name": name, "kind": "Lifestyle Expenses", "cost": m[2]})
+    title = "Food, Drink, and Lodging"
+    out += priced(title, grid(srd, 101, title, (470, 595), right=648))
+    # it goes on in the table's second half, and then over the page, in the middle of a group
+    beside = grid(srd, 101, title, (470, 595, 650, 765), right=900)
+    stay = [(662, c[2:]) for _, c in beside[:3]]
+    out += priced(title, stay, group="Inn Stay per Day")
+    out += priced(title, [(650 if c[2] == "Meal" else 662, c[2:]) for _, c in beside[3:]])
+    out += priced(title, grid(srd, 102, "", (95, 220), right=270), group="Meal")
+    wine = [(286 if c[3] else 274, c[2:]) for _, c in grid(srd, 102, "", (95, 220, 270, 390))]
+    out += priced(title, wine)
+    out += priced("Hirelings", grid(srd, 102, "Hirelings", (95, 300)))
+    spells_cast = []
+    for left, (level, *rest) in grid(srd, 102, "Spellcasting Services", (95, 195, 355)):
+        name = level if level == "Cantrip" else f"Level {level}"
+        spells_cast.append((left, [f"Spellcasting, {name}", *rest]))
+    out += priced("Spellcasting Services", spells_cast, "where")
+    values = grid(srd, 206, "Magic Item Rarities and Values", (95, 190, 270, 350))
+    for half in (0, 2):
+        for _, cells in values:
+            name = f"Magic Item, {cells[half]}"
+            cost = cells[half + 1]
+            out.append({"id": slug(name), "name": name, "kind": "Magic Items", "cost": cost})
+    return out
+
+
+# where each run of rules starts and what comes after it
+RULES = (
+    (12, 12, "Travel", ""),
+    (15, 16, "Mounted Combat", "Damage and Healing"),
+    (89, 89, "Coins", "Weapons"),
+    (100, 101, "Mounts and Vehicles", "Lifestyle Expenses"),
+    (101, 102, "Lifestyle Expenses", "Magic Items"),
+    (103, 103, "Crafting Nonmagical Items", ""),
+    (192, 192, "Travel Pace", "Creating a Background"),
+    (205, 206, "Magic Item Rarity", "Activating a Magic Item"),
+    (206, 207, "Crafting Magic Items", "Sentient Magic Items"),
+)
+
+
+def rules(srd: Srd) -> list[dict[str, Any]]:
+    """Travel, mounts, trade, hiring and crafting: each heading's text, with its tables. One under
+    a larger heading has that in its id, since "Tools" and "Vehicles" are there twice."""
+    raw: list[tuple[str, str, list[Line]]] = []
+    for first, last, start, end in RULES:
+        over: list[tuple[int, str]] = []
+        on = False
+        for line in srd.lines(first, last):
+            if line.heading:
+                on = (on or line.text == start) and line.text != end
+                if on:
+                    over = [x for x in over if x[0] > line.size]
+                    raw.append((line.text, over[-1][1] if over else "", []))
+                    over.append((line.size, line.text))
+                elif raw and line.text == end:
+                    break
+            elif on and not line.table:
+                raw[-1][2].append(line)
+    out = [
+        {
+            "id": slug(f"{under} {name}"), "name": name, "under": under,
+            "text": srd.paragraphs(lines),
+        }
+        for name, under, lines in raw
+    ]  # fmt: skip
+    by = {r["id"]: r for r in out}
+    # a paragraph back at the margin after a block of formulas
+    special = by["travel-pace-special-movement"]
+    cut = "(round down) If the characters"
+    special["text"] = [
+        part
+        for t in special["text"]
+        for part in t.replace(cut, cut.replace(") ", ")\n")).split("\n")
+    ]
+    # a sidebar, whose heading is in small capitals
+    sold = [x.text for x in srd.lines(89, 89) if x.table and x.left == 108 and x.size == 14]
+    out.append(
+        {
+            "id": "selling-equipment", "name": "Selling Equipment", "under": "Coins",
+            "text": [srd.joiner.join(sold)],
+        }
+    )  # fmt: skip
+
+    def put(id_: str, title: str, columns: Cells, rows: list[tuple[int, Cells]]) -> None:
+        by[id_]["table"] = {"name": title, "columns": columns, "rows": [c for _, c in rows]}
+
+    put("travel-travel-pace", "Travel Pace", ["Pace", "Minute", "Hour", "Day"],
+        grid(srd, 12, "Travel Pace", (470, 550, 640, 720), skip=2, right=900))  # fmt: skip
+    put("coins", "Coin Values", ["Coin", "Value in GP"], grid(srd, 89, "Coin Values", (95, 270)))
+    put("travel-pace", "Travel Terrain",
+        ["Terrain", "Maximum Pace", "Encounter Distance", "Foraging DC", "Navigation DC",
+         "Search DC"],
+        grid(srd, 192, "Travel Terrain", (95, 200, 340, 500, 600, 715), right=900))  # fmt: skip
+    put("scribing-spell-scrolls-time-and-cost", "Spell Scroll Costs",
+        ["Spell Level", "Time", "Cost"],
+        grid(srd, 103, "Spell Scroll Costs", (470, 570, 670), right=900))  # fmt: skip
+    put("crafting-magic-items-tools", "Magic Item Tools", ["Item Category", "Required Tool"],
+        grid(srd, 207, "Magic Item Tools", (95, 210)))  # fmt: skip
+    put("crafting-magic-items-time-and-cost", "Magic Item Crafting Time and Cost",
+        ["Item Rarity", "Time*", "Cost*"],
+        grid(srd, 207, "Magic Item Crafting Time and Cost", (470, 570, 670),
+             right=900))  # fmt: skip
+    # the small print under three tables
+    for page, id_ in (
+        (192, "travel-pace"),
+        (206, "magic-item-rarity-magic-item-values-by-rarity"),
+        (207, "crafting-magic-items-time-and-cost"),
+    ):
+        small = [x.text for x in srd.lines(page, page) if x.table and x.size == 12]
+        notes: list[list[str]] = []
+        for text in small:
+            if text[0] in "*†" or not notes or notes[-1][-1].endswith("."):
+                notes.append([])
+            notes[-1].append(text)
+        by[id_]["text"] += [srd.joiner.join(n) for n in notes]
+    return out
+
+
+def budget(srd: Srd) -> list[dict[str, Any]]:
+    """XP Budget per Character: what a low, moderate and high fight is worth at each level."""
+    face = [x for x in srd.pages[202] if "GillSans" in x.family and x.text.strip()]
+    title = next(x for x in face if x.text.strip().startswith("XP Budget per"))
+    lines: dict[int, list[Piece]] = {}
+    for x in face:
+        if x.top > title.top and abs(x.left - title.left) < 360:
+            at = next((t for t in lines if abs(t - x.top) <= 5), x.top)
+            lines.setdefault(at, []).append(x)
+    out = []
+    for at in sorted(lines):
+        words = " ".join(x.text for x in sorted(lines[at], key=lambda x: x.left)).split()
+        if len(words) == 4 and all(re.fullmatch(r"[\d,]+", w) for w in words):
+            level, low, moderate, high = (int(w.replace(",", "")) for w in words)
+            out.append({"id": str(level), "low": low, "moderate": moderate, "high": high})
+    if [r["id"] for r in out] != [str(n) for n in range(1, 21)]:
+        raise SystemExit(f"XP Budget per Character: levels {[r['id'] for r in out]}")
+    return out
+
+
 def main() -> None:
     pdf = Path(sys.argv[1])
     digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
@@ -511,6 +781,9 @@ def main() -> None:
         "glossary": entries(srd, 176, 191),
         "equipment_text": entries(srd, 89, 103),
         "toolbox": entries(srd, 192, 203),
+        "prices": prices(srd),
+        "rules": rules(srd),
+        "budget": budget(srd),
     }
     for name, rows in made.items():
         text = json.dumps(rows, ensure_ascii=False, indent=1)
