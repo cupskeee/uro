@@ -1,0 +1,770 @@
+[
+ {
+  "id": "travel",
+  "name": "Travel",
+  "under": "",
+  "text": [
+   "During an adventure, the characters might travel long distances on trips that could take hours or days. The GM can summarize this travel without calculating exact distances or travel times, or the GM might have you use the travel pace rules below.",
+   "If you need to know how fast you can move when every second matters, see the movement rules in “Combat” later in “Playing the Game.”"
+  ]
+ },
+ {
+  "id": "travel-travel-pace",
+  "name": "Travel Pace",
+  "under": "Travel",
+  "text": [
+   "While traveling outside combat, a group can move at a Fast, Normal, or Slow pace, as shown on the Travel Pace table. The table states how far the party can move in a period of time; if riding horses or other mounts, the group can move twice that distance for 1 hour, after which the mounts need a Short or Long Rest before they can move at that increased pace again (see “Equipment” for a selection of mounts for sale). “Gameplay Toolbox” has rules that affect which pace you can choose in certain types of terrain. Each travel pace has a game effect, as defined below.",
+   "Fast. Traveling at a Fast pace imposes Disadvantage on a traveler’s Wisdom (Perception or Survival) and Dexterity (Stealth) checks.",
+   "Normal. Traveling at a Normal pace imposes Disadvantage on Dexterity (Stealth) checks.",
+   "Slow. Traveling at a Slow pace grants Advantage on Wisdom (Perception or Survival) checks."
+  ],
+  "table": {
+   "name": "Travel Pace",
+   "columns": [
+    "Pace",
+    "Minute",
+    "Hour",
+    "Day"
+   ],
+   "rows": [
+    [
+     "Fast",
+     "400 feet",
+     "4 miles",
+     "30 miles"
+    ],
+    [
+     "Normal",
+     "300 feet",
+     "3 miles",
+     "24 miles"
+    ],
+    [
+     "Slow",
+     "200 feet",
+     "2 miles",
+     "18 miles"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "travel-vehicles",
+  "name": "Vehicles",
+  "under": "Travel",
+  "text": [
+   "Travelers in wagons, carriages, or other land vehicles choose a pace as normal. Characters in a waterborne vessel are limited to the speed of the vessel, and they don’t choose a travel pace. Depending on the vessel and the size of the crew, ships might be able to travel for up to 24 hours per day. “Equipment” includes vehicles for sale."
+  ]
+ },
+ {
+  "id": "mounted-combat",
+  "name": "Mounted Combat",
+  "under": "",
+  "text": [
+   "A willing creature that is at least one size larger than a rider and that has an appropriate anatomy can serve as a mount, using the following rules."
+  ]
+ },
+ {
+  "id": "mounted-combat-mounting-and-dismounting",
+  "name": "Mounting and Dismounting",
+  "under": "Mounted Combat",
+  "text": [
+   "During your move, you can mount a creature that is within 5 feet of you or dismount. Doing so costs an amount of movement equal to half your Speed (round down). For example, if your Speed is 30 feet, you spend 15 feet of movement to mount a horse."
+  ]
+ },
+ {
+  "id": "mounted-combat-controlling-a-mount",
+  "name": "Controlling a Mount",
+  "under": "Mounted Combat",
+  "text": [
+   "You can control a mount only if it has been trained to accept a rider. Domesticated horses, mules, and similar creatures have such training.",
+   "The Initiative of a controlled mount changes to match yours when you mount it. It moves on your turn as you direct it, and it has only three action options during that turn: Dash, Disengage, and Dodge. A controlled mount can move and act even on the turn that you mount it.",
+   "In contrast, an independent mount—one that lets you ride but ignores your control—retains its place in the Initiative order and moves and acts as it likes."
+  ]
+ },
+ {
+  "id": "mounted-combat-falling-off",
+  "name": "Falling Off",
+  "under": "Mounted Combat",
+  "text": [
+   "If an effect is about to move your mount against its will while you’re on it, you must succeed on a DC 10 Dexterity saving throw or fall off, landing with the Prone condition (see “Rules Glossary”) in an unoccupied space within 5 feet of the mount.",
+   "While mounted, you must make the same save if you’re knocked Prone or the mount is."
+  ]
+ },
+ {
+  "id": "underwater-combat",
+  "name": "Underwater Combat",
+  "under": "",
+  "text": [
+   "A fight underwater follows these rules."
+  ]
+ },
+ {
+  "id": "underwater-combat-impeded-weapons",
+  "name": "Impeded Weapons",
+  "under": "Underwater Combat",
+  "text": [
+   "When making a melee attack roll with a weapon underwater, a creature that lacks a Swim Speed has Disadvantage on the attack roll unless the weapon deals Piercing damage.",
+   "A ranged attack roll with a weapon underwater automatically misses a target beyond the weapon’s normal range, and the attack roll has Disadvantage against a target within normal range."
+  ]
+ },
+ {
+  "id": "underwater-combat-fire-resistance",
+  "name": "Fire Resistance",
+  "under": "Underwater Combat",
+  "text": [
+   "Anything underwater has Resistance to Fire damage (explained in “Damage and Healing”)."
+  ]
+ },
+ {
+  "id": "coins",
+  "name": "Coins",
+  "under": "",
+  "text": [
+   "Characters often find coins on their adventures and can spend those coins in shops, inns, and other businesses. Coins come in different denominations based on the relative worth of their material. The Coin Values table lists coins and how much they’re worth relative to the Gold Piece, which is the game’s main coin. For example, 100 Copper Pieces are worth 1 Gold Piece.",
+   "A coin weighs about a third of an ounce, so fifty coins weigh a pound."
+  ],
+  "table": {
+   "name": "Coin Values",
+   "columns": [
+    "Coin",
+    "Value in GP"
+   ],
+   "rows": [
+    [
+     "Copper Piece (CP)",
+     "1/100"
+    ],
+    [
+     "Silver Piece (SP)",
+     "1/10"
+    ],
+    [
+     "Electrum Piece (EP)",
+     "1/2"
+    ],
+    [
+     "Gold Piece (GP)",
+     "1"
+    ],
+    [
+     "Platinum Piece (PP)",
+     "10"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "mounts-and-vehicles",
+  "name": "Mounts and Vehicles",
+  "under": "",
+  "text": [
+   "A mount can help you move more quickly through the wilderness, but its primary purpose is to carry gear that would otherwise slow you down. The Mounts and Other Animals table shows each animal’s carrying capacity. See “Monsters” for the animals’ stat blocks."
+  ]
+ },
+ {
+  "id": "mounts-and-vehicles-mounts-and-cargo",
+  "name": "Mounts and Cargo",
+  "under": "Mounts and Vehicles",
+  "text": [
+   "An animal pulling a carriage, cart, chariot, sled, or wagon can move weight up to five times its base carrying capacity, including the weight of the vehicle. If multiple animals pull the same vehicle, add their carrying capacities together."
+  ]
+ },
+ {
+  "id": "mounts-and-vehicles-barding",
+  "name": "Barding",
+  "under": "Mounts and Vehicles",
+  "text": [
+   "Barding is armor designed for a mount. Any type of armor on the Armor table in “Equipment” can be purchased as barding. The cost is four times the normal cost, and it weighs twice as much."
+  ]
+ },
+ {
+  "id": "mounts-and-vehicles-saddles",
+  "name": "Saddles",
+  "under": "Mounts and Vehicles",
+  "text": [
+   "A saddle comes with a bit, a bridle, reins, and any other equipment needed to use the saddle. A Military Saddle gives Advantage on any ability check you make to remain mounted. An Exotic Saddle is required for riding an aquatic or a flying mount."
+  ]
+ },
+ {
+  "id": "mounts-and-vehicles-large-vehicles",
+  "name": "Large Vehicles",
+  "under": "Mounts and Vehicles",
+  "text": [
+   "The Airborne and Waterborne Vehicles table provides statistics for various types of large vehicles. The following notes apply."
+  ]
+ },
+ {
+  "id": "large-vehicles-speed",
+  "name": "Speed",
+  "under": "Large Vehicles",
+  "text": [
+   "A ship sailing against a strong wind moves at half speed. In a dead calm (no wind), waterborne ships can’t move under sail and must be rowed. Keelboats and Rowboats are used on lakes and rivers. If going downstream, add the speed of the current (typically 3 miles per hour) to the speed of the vehicle. These vehicles can’t be rowed against any significant current, but they can be pulled upstream by draft animals on the shores. A Rowboat can be carried and weighs 100 pounds."
+  ]
+ },
+ {
+  "id": "large-vehicles-crew",
+  "name": "Crew",
+  "under": "Large Vehicles",
+  "text": [
+   "A ship larger than a Keelboat or Rowboat needs a crew of skilled hirelings (see “Hirelings” later in “Equipment”) to function. The minimum number of skilled hirelings needed to crew a ship depends on the type of ship, as shown in the table."
+  ]
+ },
+ {
+  "id": "large-vehicles-passengers",
+  "name": "Passengers",
+  "under": "Large Vehicles",
+  "text": [
+   "The table lists the number of Small and Medium passengers the ship can accommodate using hammocks. A ship outfitted with private accommodations can carry one-fifth as many passengers. A passenger usually pays 5 SP per day for a hammock, but prices can vary from ship to ship. A small private cabin usually costs 2 GP per day."
+  ]
+ },
+ {
+  "id": "large-vehicles-damage-threshold",
+  "name": "Damage Threshold",
+  "under": "Large Vehicles",
+  "text": [
+   "If a vehicle has a damage threshold (see “Rules Glossary”), it’s noted in the table."
+  ]
+ },
+ {
+  "id": "large-vehicles-ship-repair",
+  "name": "Ship Repair",
+  "under": "Large Vehicles",
+  "text": [
+   "Repairs to a damaged ship can be made while the vessel is berthed. Repairing 1 Hit Point of damage requires 1 day and costs 20 GP for materials and labor. If the repairs are made in a location where supplies and skilled labor are abundant, such as a city shipyard, the repair time and cost are halved."
+  ]
+ },
+ {
+  "id": "lifestyle-expenses",
+  "name": "Lifestyle Expenses",
+  "under": "",
+  "text": [
+   "Lifestyle expenses summarize the cost of living in a fantasy world. They cover lodging, food, equipment maintenance, and other necessities.",
+   "At the start of each week or month (GM’s choice), choose a lifestyle below—Wretched, Squalid, Poor, Modest, Comfortable, Wealthy, or Aristocratic—and pay the price to sustain that lifestyle.",
+   "Lifestyles have no inherent consequences, but the GM might take them into account when determining risks or how others perceive your character."
+  ]
+ },
+ {
+  "id": "lifestyle-expenses-wretched-free",
+  "name": "Wretched (Free)",
+  "under": "Lifestyle Expenses",
+  "text": [
+   "You survive via chance and charity. You’re often exposed to natural dangers as a result of sleeping outside."
+  ]
+ },
+ {
+  "id": "lifestyle-expenses-squalid-1-sp-per-day",
+  "name": "Squalid (1 SP per Day)",
+  "under": "Lifestyle Expenses",
+  "text": [
+   "You spend the bare minimum for your necessities. You might be exposed to unhealthy conditions and opportunistic criminals."
+  ]
+ },
+ {
+  "id": "lifestyle-expenses-poor-2-sp-per-day",
+  "name": "Poor (2 SP per Day)",
+  "under": "Lifestyle Expenses",
+  "text": [
+   "You spend frugally for your necessities."
+  ]
+ },
+ {
+  "id": "lifestyle-expenses-modest-1-gp-per-day",
+  "name": "Modest (1 GP per Day)",
+  "under": "Lifestyle Expenses",
+  "text": [
+   "You support yourself at an average level."
+  ]
+ },
+ {
+  "id": "lifestyle-expenses-comfortable-2-gp-per-day",
+  "name": "Comfortable (2 GP per Day)",
+  "under": "Lifestyle Expenses",
+  "text": [
+   "You spend modestly for your necessities and enjoy a few luxuries."
+  ]
+ },
+ {
+  "id": "lifestyle-expenses-wealthy-4-gp-per-day",
+  "name": "Wealthy (4 GP per Day)",
+  "under": "Lifestyle Expenses",
+  "text": [
+   "You’re accustomed to the finer things in life and might have servants."
+  ]
+ },
+ {
+  "id": "lifestyle-expenses-aristocratic-10-gp-per-day",
+  "name": "Aristocratic (10 GP per Day)",
+  "under": "Lifestyle Expenses",
+  "text": [
+   "You pay for the best and might have a staff that supports your lifestyle. Others notice your wealth and might encourage you to share it, either legally or otherwise."
+  ]
+ },
+ {
+  "id": "food-drink-and-lodging",
+  "name": "Food, Drink, and Lodging",
+  "under": "",
+  "text": [
+   "The Food, Drink, and Lodging table gives prices for food and a single night’s lodging. Prices for daily lodging and meals are included in your lifestyle’s expenses."
+  ]
+ },
+ {
+  "id": "hirelings",
+  "name": "Hirelings",
+  "under": "",
+  "text": [
+   "Skilled hirelings include anyone hired to perform a service that involves a proficiency (including weapon, tool, or skill): a mercenary, an artisan, a scribe, or the like. The pay shown on the Hirelings table is a minimum; some expert hirelings require more pay. Untrained hirelings are hired for work that requires no particular proficiencies; they include laborers and porters."
+  ]
+ },
+ {
+  "id": "spellcasting",
+  "name": "Spellcasting",
+  "under": "",
+  "text": [
+   "Most settlements contain individuals who are willing to cast spells in exchange for payment. If a spell has expensive components, add the cost of those components to the cost listed in the Spellcasting Services table. The higher the level of a desired spell, the harder it is to find someone to cast it."
+  ]
+ },
+ {
+  "id": "crafting-nonmagical-items",
+  "name": "Crafting Nonmagical Items",
+  "under": "",
+  "text": [
+   "To craft a nonmagical item, you need tools, raw materials, and time, each of which is detailed below. If you meet the requirements, you make the item, and you can use it or sell it at its normal price."
+  ]
+ },
+ {
+  "id": "crafting-nonmagical-items-tools",
+  "name": "Tools",
+  "under": "Crafting Nonmagical Items",
+  "text": [
+   "The “Tools” section of “Equipment” lists which tools are required to make certain items. The GM assigns required tools for items not listed there.",
+   "You must use the required tool to make an item and have proficiency with that tool. Anyone who helps you must also have proficiency with it."
+  ]
+ },
+ {
+  "id": "crafting-nonmagical-items-raw-materials",
+  "name": "Raw Materials",
+  "under": "Crafting Nonmagical Items",
+  "text": [
+   "To make an item, you need raw materials worth half its purchase cost (round down). For example, you need 750 GP of raw materials to make Plate Armor, which sells for 1,500 GP. The GM determines whether appropriate raw materials are available."
+  ]
+ },
+ {
+  "id": "crafting-nonmagical-items-time",
+  "name": "Time",
+  "under": "Crafting Nonmagical Items",
+  "text": [
+   "To determine how many days (working 8 hours a day) it takes to make an item, divide its purchase cost in GP by 10 (round a fraction up to a day). For example, you need 5 days to make a Heavy Crossbow, which sells for 50 GP.",
+   "If an item requires multiple days, the days needn’t be consecutive.",
+   "Characters can combine their efforts to shorten the crafting time. Divide the time needed to create an item by the number of characters working on it. Normally, only one other character can assist you, but the GM might allow more assistants."
+  ]
+ },
+ {
+  "id": "brewing-potions-of-healing",
+  "name": "Brewing Potions of Healing",
+  "under": "",
+  "text": [
+   "A character who has proficiency with the Herbalism Kit can create a Potion of Healing. Doing so requires using that kit and 25 GP of raw material over the course of 1 day (8 hours of work)."
+  ]
+ },
+ {
+  "id": "scribing-spell-scrolls",
+  "name": "Scribing Spell Scrolls",
+  "under": "",
+  "text": [
+   "A spellcaster can transfer a spell to a scroll and create a Spell Scroll, using the rules below."
+  ]
+ },
+ {
+  "id": "scribing-spell-scrolls-time-and-cost",
+  "name": "Time and Cost",
+  "under": "Scribing Spell Scrolls",
+  "text": [
+   "Scribing a scroll takes an amount of time and money based on the level of the spell, as shown in the Spell Scroll Costs table. For each day of inscription, you must work for 8 hours. If a scroll requires multiple days, those days needn’t be consecutive."
+  ],
+  "table": {
+   "name": "Spell Scroll Costs",
+   "columns": [
+    "Spell Level",
+    "Time",
+    "Cost"
+   ],
+   "rows": [
+    [
+     "Cantrip",
+     "1 day",
+     "15 GP"
+    ],
+    [
+     "1",
+     "1 day",
+     "25 GP"
+    ],
+    [
+     "2",
+     "3 days",
+     "100 GP"
+    ],
+    [
+     "3",
+     "5 days",
+     "150 GP"
+    ],
+    [
+     "4",
+     "10 days",
+     "1,000 GP"
+    ],
+    [
+     "5",
+     "25 days",
+     "1,500 GP"
+    ],
+    [
+     "6",
+     "40 days",
+     "10,000 GP"
+    ],
+    [
+     "7",
+     "50 days",
+     "12,500 GP"
+    ],
+    [
+     "8",
+     "60 days",
+     "15,000 GP"
+    ],
+    [
+     "9",
+     "120 days",
+     "50,000 GP"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "scribing-spell-scrolls-prerequisites-for-the-scribe",
+  "name": "Prerequisites for the Scribe",
+  "under": "Scribing Spell Scrolls",
+  "text": [
+   "To scribe a scroll, you must have proficiency in the Arcana skill or with Calligrapher’s Supplies and have the spell prepared on each day of the inscription. You must also have at hand any Material components required by the spell; if the spell consumes its Material components, they are consumed only when you complete the scroll. The scroll’s spell uses your spell save DC and spell attack bonus."
+  ]
+ },
+ {
+  "id": "scribing-spell-scrolls-cantrips",
+  "name": "Cantrips",
+  "under": "Scribing Spell Scrolls",
+  "text": [
+   "If the scribed spell is a cantrip, the version on the scroll works as if the caster were your level."
+  ]
+ },
+ {
+  "id": "travel-pace",
+  "name": "Travel Pace",
+  "under": "",
+  "text": [
+   "A group of characters can travel overland at a Normal, Fast, or Slow pace, as described in “Playing the Game.” During any journey stage, the predominant terrain determines the characters’ maximum travel pace, as shown in the Maximum Pace column of the Travel Terrain table. Certain factors can affect a group’s travel pace.",
+   "*Appropriate equipment (such as skis) is necessary to keep up a Fast pace in Arctic terrain.",
+   "†Characters’ rate of travel while waterborne depends on the vehicle carrying them; see “Vehicles.”"
+  ],
+  "table": {
+   "name": "Travel Terrain",
+   "columns": [
+    "Terrain",
+    "Maximum Pace",
+    "Encounter Distance",
+    "Foraging DC",
+    "Navigation DC",
+    "Search DC"
+   ],
+   "rows": [
+    [
+     "Arctic",
+     "Fast*",
+     "6d6 × 10 feet",
+     "20",
+     "10",
+     "10"
+    ],
+    [
+     "Coastal",
+     "Normal",
+     "2d10 × 10 feet",
+     "10",
+     "5",
+     "15"
+    ],
+    [
+     "Desert",
+     "Normal",
+     "6d6 × 10 feet",
+     "20",
+     "10",
+     "10"
+    ],
+    [
+     "Forest",
+     "Normal",
+     "2d8 × 10 feet",
+     "10",
+     "15",
+     "15"
+    ],
+    [
+     "Grassland",
+     "Fast",
+     "6d6 × 10 feet",
+     "15",
+     "5",
+     "15"
+    ],
+    [
+     "Hill",
+     "Normal",
+     "2d10 × 10 feet",
+     "15",
+     "10",
+     "15"
+    ],
+    [
+     "Mountain",
+     "Slow",
+     "4d10 × 10 feet",
+     "20",
+     "15",
+     "20"
+    ],
+    [
+     "Swamp",
+     "Slow",
+     "2d8 × 10 feet",
+     "10",
+     "15",
+     "20"
+    ],
+    [
+     "Underdark",
+     "Normal",
+     "2d6 × 10 feet",
+     "20",
+     "10",
+     "20"
+    ],
+    [
+     "Urban",
+     "Normal",
+     "2d6 × 10 feet",
+     "20",
+     "15",
+     "15"
+    ],
+    [
+     "Waterborne",
+     "Special†",
+     "6d6 × 10 feet",
+     "15",
+     "10",
+     "15"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "travel-pace-good-roads",
+  "name": "Good Roads",
+  "under": "Travel Pace",
+  "text": [
+   "The presence of a good road increases the group’s maximum pace by one step (from Slow to Normal or from Normal to Fast)."
+  ]
+ },
+ {
+  "id": "travel-pace-slower-travelers",
+  "name": "Slower Travelers",
+  "under": "Travel Pace",
+  "text": [
+   "The group must move at a Slow pace if any group member’s Speed is reduced to half or less of normal."
+  ]
+ },
+ {
+  "id": "travel-pace-extended-travel",
+  "name": "Extended Travel",
+  "under": "Travel Pace",
+  "text": [
+   "Characters can push themselves to travel for more than 8 hours per day, at the risk of tiring. At the end of each additional hour of travel beyond 8 hours, each character must succeed on a Constitution saving throw or gain 1 Exhaustion level. The DC is 10 plus 1 for each hour past 8 hours."
+  ]
+ },
+ {
+  "id": "travel-pace-special-movement",
+  "name": "Special Movement",
+  "under": "Travel Pace",
+  "text": [
+   "If a party can travel at a high Speed for an extended time, as with a spell such as Wind Walk or a magic item such as a Carpet of Flying, translate the party’s Speed into travel rates using these rules:",
+   "Miles per hour = Speed ÷ 10",
+   "Miles per day (Normal pace) = Miles per hour × number of hours traveled (typically 8)",
+   "Fast pace = Miles per day × 1⅓ (round down)",
+   "Slow pace = Miles per day × 2/3 (round down) If the characters are flying or their special movement allows them to ignore Difficult Terrain, they can move at a Fast pace regardless of the terrain."
+  ]
+ },
+ {
+  "id": "travel-pace-vehicles",
+  "name": "Vehicles",
+  "under": "Travel Pace",
+  "text": [
+   "Characters traveling in a vehicle use the vehicle’s speed in miles per hour (as shown in “Equipment”) to determine their rate of travel, and they don’t choose a travel pace."
+  ]
+ },
+ {
+  "id": "magic-item-rarity",
+  "name": "Magic Item Rarity",
+  "under": "",
+  "text": [
+   "Every magic item has a rarity, which provides a rough measure of an item’s power relative to other magic items. The rarities are shown in the Magic Item Rarities and Values table.",
+   "Common magic items, such as a Potion of Healing, are the most plentiful. Artifacts, such as the Dragon Orb, are priceless, unique, and difficult to acquire."
+  ]
+ },
+ {
+  "id": "magic-item-rarity-magic-item-values-by-rarity",
+  "name": "Magic Item Values by Rarity",
+  "under": "Magic Item Rarity",
+  "text": [
+   "Common magic items can often be bought in a town or city. Uncommon and Rare magic items are usually found only in cities, and rarer magic items might be sold only in wondrous locations, such as a city on another plane of existence. If you allow characters to buy and sell magic items in your campaign, rarity can help you set prices for those items. Gold Piece values are provided in the Magic Item Rarities and Values table, though a seller might ask for a service rather than coin as payment.",
+   "If a magic item incorporates an item that has a purchase cost in “Equipment” (such as a weapon or a suit of armor), add that item’s cost to the magic item’s value. For example, +1 Armor (Plate Armor) has a value of 5,500 GP, which is the sum of a Rare magic item’s value (4,000 GP) and the cost of Plate Armor (1,500 GP).",
+   "*Halve the value for a consumable item other than a Spell Scroll.",
+   "The value of a Spell Scroll is double what it costs to scribe the scroll (as specified in the “Scribing Spell Scrolls” section of “Equipment”)."
+  ]
+ },
+ {
+  "id": "crafting-magic-items",
+  "name": "Crafting Magic Items",
+  "under": "",
+  "text": [
+   "“Equipment” contains rules on brewing Potions of Healing and scribing Spell Scrolls. To create other magic items, follow the rules below. In these rules, “you” refers to the character crafting the magic item."
+  ]
+ },
+ {
+  "id": "crafting-magic-items-arcana-proficiency",
+  "name": "Arcana Proficiency",
+  "under": "Crafting Magic Items",
+  "text": [
+   "To craft a magic item, you and any assistants must have proficiency in the Arcana skill."
+  ]
+ },
+ {
+  "id": "crafting-magic-items-tools",
+  "name": "Tools",
+  "under": "Crafting Magic Items",
+  "text": [
+   "The Magic Item Tools table lists which tool is required to make a magic item of each category. You must use the required tool to make an item and have proficiency with that tool. Any assistants must also have proficiency with it. For more information on the tools, see “Equipment.”"
+  ],
+  "table": {
+   "name": "Magic Item Tools",
+   "columns": [
+    "Item Category",
+    "Required Tool"
+   ],
+   "rows": [
+    [
+     "Armor",
+     "Leatherworker’s Tools, Smith’s Tools, or Weaver’s Tools depending on the kind of armor as noted in the tools’ descriptions"
+    ],
+    [
+     "Potion",
+     "Alchemist’s Supplies or Herbalism Kit"
+    ],
+    [
+     "Ring",
+     "Jeweler’s Tools"
+    ],
+    [
+     "Rod",
+     "Woodcarver’s Tools"
+    ],
+    [
+     "Scroll",
+     "Calligrapher’s Supplies"
+    ],
+    [
+     "Staff",
+     "Woodcarver’s Tools"
+    ],
+    [
+     "Wand",
+     "Woodcarver’s Tools"
+    ],
+    [
+     "Weapon",
+     "Leatherworker’s Tools, Smith’s Tools, or Woodcarver’s Tools depending on the kind of weapon as noted in the tools’ descriptions"
+    ],
+    [
+     "Wondrous Item",
+     "Tinker’s Tools or the tool required to make the nonmagical item on which the magic item is based"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "crafting-magic-items-spells",
+  "name": "Spells",
+  "under": "Crafting Magic Items",
+  "text": [
+   "If a magic item allows its user to cast any spells from it, you must have all those spells prepared every day you spend crafting the item."
+  ]
+ },
+ {
+  "id": "crafting-magic-items-time-and-cost",
+  "name": "Time and Cost",
+  "under": "Crafting Magic Items",
+  "text": [
+   "Crafting a magic item takes an amount of time and money based on the item’s rarity as shown in the Magic Item Crafting Time and Cost table.",
+   "Work per Day. For each day of crafting, you must work for 8 hours. If an item requires multiple days, those days needn’t be consecutive.",
+   "Assistants. Characters can combine their efforts to shorten the crafting time. Divide the time needed to create an item by the number of characters working on it. Normally, only one other character can assist you, but the GM might allow more assistants.",
+   "Raw Materials. The cost in the table represents the raw materials needed to make a magic item. The GM determines whether appropriate raw materials are available. In a city, there is a 75 percent chance that the materials are available, and in any other settlement, that chance is 25 percent. If materials aren’t available, you must wait at least 7 days before checking on the availability again.",
+   "If a magic item incorporates an item that has a purchase cost (such as a weapon or a suit of armor), you must also pay that entire cost or craft that item using the rules in “Equipment.” For example, to make +1 Armor (Plate Armor), you must pay 3,500 GP or pay 2,000 GP and craft the armor.",
+   "*The time and cost are halved for a consumable item other than a Spell Scroll, whose crafting time and cost are given in “Equipment.”"
+  ],
+  "table": {
+   "name": "Magic Item Crafting Time and Cost",
+   "columns": [
+    "Item Rarity",
+    "Time*",
+    "Cost*"
+   ],
+   "rows": [
+    [
+     "Common",
+     "5 days",
+     "50 GP"
+    ],
+    [
+     "Uncommon",
+     "10 days",
+     "200 GP"
+    ],
+    [
+     "Rare",
+     "50 days",
+     "2,000 GP"
+    ],
+    [
+     "Very Rare",
+     "125 days",
+     "20,000 GP"
+    ],
+    [
+     "Legendary",
+     "250 days",
+     "100,000 GP"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "selling-equipment",
+  "name": "Selling Equipment",
+  "under": "Coins",
+  "text": [
+   "Equipment fetches half its cost when sold. In contrast, trade goods and valuables—like gems and art objects—retain their full value in the marketplace. “Magic Items” has prices for magic items."
+  ]
+ }
+]

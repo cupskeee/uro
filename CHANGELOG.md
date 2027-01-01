@@ -8,6 +8,12 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
 
 ## [Unreleased]
 
+### Added
+- **Prices, travel and crafting to look up in `uro-5e`.** The catalogue (D-158) has two more kinds from
+  the SRD: `prices` (tools, mounts, carts and ships, food and lodging, living costs, hirelings, paid
+  spellcasting) and `rules` (travel, mounted and underwater combat, trade, crafting). Each magic item
+  says its `value`. They are for reading: nothing is charged by itself.
+
 ## [0.29.0] - 2027-01-01
 
 Migration 033: run `uro db migrate`.

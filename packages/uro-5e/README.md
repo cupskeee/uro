@@ -107,6 +107,17 @@ Things come in kinds: `spell-scroll@fireball`, `ring-of-resistance@cold`, `weapo
 - **Content:** every spell can be cast and every stat block fought. 623 of 763 stat block actions do
   all they say in numbers; 228 of 339 spells and 148 of 258 magic items do their part in a fight.
 
+## To look up
+
+`catalogue(kind, entry)` (and `GET /rulesets/uro-5e/catalogue`) has the SRD's own words: spells,
+classes, feats, magic items with what they are worth, equipment, conditions, creatures, and
+
+- `prices`: tools, ammunition, mounts, saddles, carts and ships, food and lodging, living costs,
+  hirelings and paid spellcasting.
+- `rules`: travel, mounted and underwater combat, buying and selling, and crafting.
+
+These are for reading. A price isn't charged by itself: what the story says was paid is.
+
 ## What is left to the narrator
 
 A rule this package doesn't turn into numbers is never dropped: its own words go to the narrator with

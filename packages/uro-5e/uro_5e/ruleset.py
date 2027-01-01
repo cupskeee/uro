@@ -46,7 +46,7 @@ from uro_5e.bodies import (
 )
 from uro_5e.compile import spell
 from uro_5e.content import class_spells, find, slug, table, thing
-from uro_5e.items import item
+from uro_5e.items import item, worth
 
 Sheet = dict[str, Any]
 
@@ -143,8 +143,10 @@ _SHELVES: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
     "spells": ("Spells", ("spells",), ("level", "school", "classes")),
     "classes": ("Classes", ("classes",), ()),
     "feats": ("Feats", ("feats",), ("category",)),
-    "items": ("Magic items", ("magic_items",), ("category", "rarity")),
+    "items": ("Magic items", ("magic_items",), ("category", "rarity", "value")),
     "equipment": ("Equipment", ("weapons", "armor", "gear"), ("cost", "weight")),
+    "prices": ("Prices and services", ("prices",), ("kind", "cost", "weight")),
+    "rules": ("Travel, trade and crafting", ("rules",), ("under",)),
     "conditions": ("Conditions", ("glossary",), ()),
     "glossary": ("Rules glossary", ("glossary",), ()),
     "creatures": ("Creatures", ("monsters",), ("type", "cr")),
@@ -429,6 +431,8 @@ class Fifth:
             return None
         _, tables, short = _SHELVES[kind]
         shelf = {i: r for t in tables for i, r in table(t).items()}
+        if kind == "items":
+            shelf = {i: {**r, "value": worth(r)} for i, r in shelf.items()}
         if kind == "conditions":
             mark = " [Condition]"
             shelf = {

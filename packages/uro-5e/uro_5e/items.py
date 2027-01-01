@@ -470,6 +470,32 @@ def item(item_id: str) -> Item | None:
     return _item(row, kind=kind) if row else None
 
 
+# gone once used, beside the potions: the SRD halves what these are worth without listing them
+_USED_UP = {
+    "ammunition-1-2-or-3", "ammunition-of-slaying", "bead-of-force", "bead-of-nourishment",
+    "candle-of-invocation", "dust-of-disappearance", "dust-of-dryness",
+    "dust-of-sneezing-and-choking", "elemental-gem", "sovereign-glue", "universal-solvent",
+}  # fmt: skip
+
+
+def worth(row: dict[str, Any]) -> str:
+    """What a magic item is worth, from its rarity ("Magic Item Values by Rarity")."""
+    halved = row["category"] == "Potion" or row["id"] in _USED_UP
+
+    def cost(m: re.Match[str]) -> str:
+        full = table("prices")[slug(f"Magic Item, {m[0]}")]["cost"]
+        gold = re.fullmatch(r"([\d,]+) GP", full)
+        return f"{int(gold[1].replace(',', '')) // 2:,} GP" if gold and halved else full
+
+    rarity = re.sub(r" \(Requires Attunement[^)]*\)", "", row["rarity"])
+    if rarity == "Rarity Varies":
+        return "Varies"
+    value = re.sub(r"Common|Uncommon|Very Rare|Rare|Legendary|Artifact", cost, rarity)
+    if row["category"] in ("Armor", "Weapon"):
+        value += f", plus the {row['category'].lower()}’s own cost"
+    return value
+
+
 def worn(sheet: dict[str, Any]) -> list[Item]:
     """The items whose gifts a character has now: attuned where they must be."""
     out = []
