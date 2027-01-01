@@ -20,6 +20,9 @@ No migration.
   `resolve_action`, and the player is told why with nothing committed.
 
 - **A ruleset knows a player's own build from an author's (D-151):** `CharSpec.player`.
+- **What the story gives and takes (D-156).** With `uro-5e`, coin, weapons, potions and odd things found,
+  bought, sold or lost go on and off the sheet with the turn, and the last of it can be taken back. Any
+  ruleset can do the same with the cues it declares (`on_cues`).
 - **Traps and hardship cost hit points in `uro-5e`,** by the SRD's example traps and the character's
   level. They never kill: at 0 hit points a character comes round later that day with 1.
 - **Spells, potions and features by name (D-153).** With `uro-5e`, "I cast Detect Magic" spends the

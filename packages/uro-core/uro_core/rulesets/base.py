@@ -130,6 +130,22 @@ def cues_of(ruleset: Any) -> list[Cue]:
     return [c if isinstance(c, Cue) else Cue.model_validate(c) for c in (found or [])]
 
 
+def after_cues(ruleset: Any, sheet: Sheet | None, cues: list[Any]) -> Sheet | None:
+    """The acting character's sheet after what the narration showed (D-156), through the ruleset's
+    optional `on_cues(sheet, cues)`, or None when nothing changes: a game that keeps belongings or
+    coin on the sheet moves them here. Called once for each told turn outside a fight, with no cues
+    too. A ruleset that fails on a model's words changes nothing and never fails the turn."""
+    hook = getattr(ruleset, "on_cues", None)
+    if sheet is None or not callable(hook):
+        return None
+    try:
+        new = hook(sheet, cues)
+    except Exception as exc:
+        logger.warning("ruleset on_cues failed; the sheet stays: %s", type(exc).__name__)
+        return None
+    return dict(new) if new is not None and new != sheet else None
+
+
 def threat_scale(ruleset: Any) -> ThreatScale | None:
     """The ruleset's threat scale, or None: an optional port hook (`threat_scale()`). A ruleset
     without one (or with no ruleset bound) has no such word: the extractor isn't asked for one,

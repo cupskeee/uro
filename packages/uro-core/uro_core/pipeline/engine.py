@@ -119,6 +119,7 @@ from uro_core.rulesets.base import (
     Holding,
     Ruleset,
     ThreatScale,
+    after_cues,
     build_character,
     cues_of,
     fight_view,
@@ -1990,8 +1991,32 @@ class Engine:
                 *check_events,
                 *told.events,
             ]
+            events += await self._moved_by_story(campaign, ctx, told.cues, ruleset_cause)
             extracted_n = len(told.events)
         return events, extracted_n, beat_id
+
+    async def _moved_by_story(
+        self, campaign: Campaign, ctx: _Context, cues: list[NoticedCue], cause: CausedBy
+    ) -> list[DomainEvent]:
+        """What the telling did to the acting character's sheet, by the ruleset's own reading of
+        its cues (D-156), from the sheet this beat's checks left. Nothing without the hook, or
+        for one in a fight, whose sheet the fight holds."""
+        pc = ctx.pc_actor_id
+        if self._ruleset is None or self._bare or not pc:
+            return []
+        if not callable(getattr(self._ruleset, "on_cues", None)):
+            return []
+        sheet = ctx.check_sheets.get(pc)
+        if sheet is None:
+            sheet = await self._store.get_sheet(campaign.branch_id, pc)
+            ctx.sheets_read.setdefault(pc, sheet)
+        for started, log in await self._store.open_encounters(campaign.branch_id):
+            if pc in self._bound_to(started, log):
+                return []
+        new = after_cues(self._ruleset, sheet, cues)
+        if new is None:
+            return []
+        return [sheet_updated(actor_id=pc, sheet=new, ruleset_id=self.ruleset_id, caused_by=cause)]
 
     async def _resolve_encounter(
         self, campaign: Campaign, ctx: _Context, trigger: PlanMechanic

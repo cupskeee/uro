@@ -218,3 +218,44 @@ async def test_an_answer_reaches_who_is_there_and_nobody_else(store: PostgresEve
                                  if a.name == "Ogre")):  # fmt: skip
         with pytest.raises(CharSpecError, match="aren't with you"):
             await answer_character_choice(store, campaign, "p1", "cast", {**cure, "target": who})
+
+
+class _Giving(_Narrator):
+    """A telling in which a potion is bought, as its reader reports it."""
+
+    async def complete(self, req: CompletionRequest) -> str:
+        return (
+            '{"actors": [], "claims": [], "cues": [{"key": "paid", "text": "two gold pieces"},'
+            ' {"key": "gained", "text": "a healing potion"}]}'
+        )
+
+
+async def test_what_the_story_gives_is_on_the_sheet_and_can_be_taken_back(
+    store: PostgresEventStore,
+) -> None:
+    told, campaign, pc = await _with_tobin(store, {"class": "wizard", "level": 3})
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Giving()), ruleset=told._ruleset)
+    before = await store.get_sheet(campaign.branch_id, pc)
+    await engine.run_beat(campaign, "p1", "I buy a potion", plan=BeatPlan())
+    after = await store.get_sheet(campaign.branch_id, pc)
+    assert after["gold"] == before["gold"] - 2
+    assert after["pack"]["potion-of-healing"] == before["pack"]["potion-of-healing"] + 1
+    await store.rebuild_projections(campaign.world_id)
+    assert await store.get_sheet(campaign.branch_id, pc) == after
+    await answer_character_choice(store, campaign, "p1", "found", {"undo": True})
+    back = await store.get_sheet(campaign.branch_id, pc)
+    assert (back["gold"], back["pack"]) == (before["gold"], before["pack"])
+
+
+async def test_a_night_and_a_gift_in_one_turn_both_stay(store: PostgresEventStore) -> None:
+    told, campaign, pc = await _with_tobin(store, {"class": "wizard", "level": 3})
+    sheet = await store.get_sheet(campaign.branch_id, pc)
+    await store.append_beat(
+        campaign.branch_id,
+        [sheet_updated(actor_id=pc, sheet={**sheet, "hp": 1}, ruleset_id="uro-5e")],
+    )
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Giving()), ruleset=told._ruleset)
+    plan = BeatPlan(mechanics=[PlanMechanic(affordance="rest", context="long")])
+    await engine.run_beat(campaign, "p1", "I sleep, and pay for the room", plan=plan)
+    after = await store.get_sheet(campaign.branch_id, pc)
+    assert after["hp"] == after["max_hp"] and after["gold"] == sheet["gold"] - 2

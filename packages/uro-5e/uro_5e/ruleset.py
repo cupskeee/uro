@@ -7,6 +7,7 @@ import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from uro_core.domain.events import NoticedCue
 from uro_core.rulesets.base import (
     RULESET_API_VERSION,
     Action,
@@ -20,6 +21,7 @@ from uro_core.rulesets.base import (
     Choice,
     ChoiceAnswer,
     Combatant,
+    Cue,
     Effect,
     EncounterCtx,
     EncounterOutcome,
@@ -31,7 +33,7 @@ from uro_core.rulesets.rng import Rng
 
 from uro_5e import character as ch
 from uro_5e import fight as fg
-from uro_5e import grid, planner, powers, steps
+from uro_5e import grid, loot, planner, powers, steps
 from uro_5e.bodies import (
     REACTIONS,
     Body,
@@ -188,6 +190,9 @@ class Config(BaseModel):
         description="whether a player may have any item the rules know, at the start or later; "
         "without it they begin with what their class could, and the rest comes from the story",
     )
+    story_loot: bool = Field(
+        True, description="whether what the story gives and takes goes on the sheet by itself"
+    )
     play_monsters: bool = Field(
         False, description="whether a player's character may be a stat block instead of a class"
     )
@@ -234,6 +239,8 @@ class Fifth:
                 "weapons": {**names, "title": "Weapons"},
                 "exhaustion": {**whole, "title": "Exhaustion"},
                 "gold": {**whole, "title": "Gold"},
+                "coppers": {**whole, "title": "Copper beside it"},
+                "things": {"type": "object", "title": "Carries", "additionalProperties": whole},
                 "xp": {**whole, "title": "Experience"},
                 "monster": {"type": "string"},
                 "dead": {"type": "boolean"},
@@ -345,6 +352,14 @@ class Fifth:
             new["hp"], new["uses"] = max(new["hps"]), {}
         return new if new != sheet else None
 
+    # --- what the story gives and takes ----------------------------------------------------
+
+    def cues(self) -> list[Cue]:
+        return loot.CUES if self.config.story_loot else []
+
+    def on_cues(self, sheet: Sheet, cues: list[NoticedCue]) -> Sheet | None:
+        return loot.told(sheet, cues)
+
     # --- choices ---------------------------------------------------------------------------
 
     def pending_choices(self, sheet: Sheet) -> list[Choice]:
@@ -444,6 +459,15 @@ class Fifth:
                     ],
                 )
             )
+        if loot.can_undo(sheet):
+            out.append(
+                Choice(
+                    id="found",
+                    standing=True,
+                    prompt="The story moved this: take it back if it shouldn't have",
+                    options=[{"undo": True, "what": sheet["found"]["said"]}],
+                )
+            )
         if any(n > 0 for n in sheet["pack"].values()):
             out.append(
                 Choice(
@@ -519,6 +543,10 @@ class Fifth:
             raise ch.bad("rest", "short or long")
         if choice_id == "equipment":
             return self._equip(new, answer)
+        if choice_id == "found":
+            if not answer.get("undo"):
+                raise ch.bad("undo", "true takes it back; leaving it needs no answer")
+            return loot.undo(new)
         if choice_id == "reactions":
             for k, v in answer.items():
                 if k not in REACTIONS:
@@ -595,6 +623,7 @@ class Fifth:
             for box in ("weapons", "items", "attuned"):
                 new[box] = [x for x in new[box] if x != answer["drop"]]
             new["pack"].pop(answer["drop"], None)
+            new.get("things", {}).pop(answer["drop"], None)
             new["armors"] = [a for a in _armors(new) if a != answer["drop"]]
             if answer["drop"] == "shield":
                 new["has_shield"] = new["shield"] = False
@@ -793,6 +822,8 @@ class Fifth:
             return no("; ".join(p.message for p in exc.problems))
         except fg.Refused as exc:
             return no(str(exc))
+        if got.kind == "item" and item(got.id) and new["pack"].get(got.id) is not None:
+            new["just_used"] = got.id
         resisted = any("resists it" in x for x in log)
         return CheckResult(
             outcome="failure" if resisted else "success",
@@ -868,6 +899,18 @@ class Fifth:
                 x for x in (left, f"{pact_n} pact (level {pact_level})" if pact_n else "") if x
             )
             out.append(f"Spell slots left: {left or 'none, so only cantrips'}")
+        have = [
+            *(_plain(w) for w in dict.fromkeys(sheet["weapons"])),
+            *(i.name for x in sheet["items"] if (i := item(x))),
+            *(
+                f"{n} {i.name if (i := item(x)) else _plain(x)}"
+                for x, n in sheet["pack"].items()
+                if n
+            ),
+            *(f"{n} {x}" if n > 1 else x for x, n in sheet.get("things", {}).items()),
+        ]
+        out.append("Carries: " + (", ".join(have) or "nothing of note"))
+        out.append(f"Has {loot.say_money(loot.purse(sheet))} in coin, and can't pay more")
         if sheet.get("lasting"):
             out.append("Under the effect of: " + ", ".join(e["name"] for e in sheet["lasting"]))
         if sheet.get("last_spell"):
@@ -1456,7 +1499,7 @@ class Fifth:
 
 
 _ANSWERS: dict[str, tuple[Any, str]] = {
-    **dict.fromkeys(("ritual", "shield"), (bool, "true or false")),
+    **dict.fromkeys(("ritual", "shield", "undo"), (bool, "true or false")),
     **dict.fromkeys(("hit_dice", "level"), (int, "a whole number from 0 to 20")),
     **dict.fromkeys(
         ("rest", "land", "wield", "armor", "add", "drop", "attune", "spell", "choice", "item",

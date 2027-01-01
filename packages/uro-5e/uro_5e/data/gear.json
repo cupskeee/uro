@@ -1,7 +1,7 @@
 [
  {
-  "id": "item-weight-cost-ink-pen",
-  "name": "Item                        Weight        Cost     Ink Pen",
+  "id": "ink-pen",
+  "name": "Ink Pen",
   "weight": "—",
   "cost": "2 CP"
  },

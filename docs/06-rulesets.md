@@ -89,7 +89,10 @@ the in-fiction days it took (a night's sleep is 1). A ruleset whose choices do t
 happening to the acting character: `cues()` returns `[Cue(key, describes)]`, its own keys and a
 sentence for each ("the character came to hold something they did not have before"). The engine
 hands them to the extractor and reports which it saw on the beat (`cues: [{key, text, count}]`);
-it understands none of them and changes nothing for one. What a cue does is the game's to decide.
+it understands none of them and changes nothing for one. What a cue does is the game's to decide: a
+client may act on the report, or the ruleset may, with `on_cues(sheet, cues)` (D-156), which returns the
+acting character's sheet after what was told, committed with the turn. It is called once for each told
+turn outside a fight, with no cues too. The cues are a model's reading: let the player undo them.
 
 **A standing choice (D-120).** `Choice.standing = true` marks a choice that is always there to be
 made and is never settled by an answer (what a character has in hand); a client lists it with the
