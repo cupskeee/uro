@@ -440,3 +440,87 @@ async def test_a_word_joins_a_kind_noted_before_it(store: PostgresEventStore) ->
     assert await told("Brute", "deadly") == "deadly"  # known, and nothing noted yet
     assert await told("Brute", "deadly troll") == "deadly troll"
     assert await told("Brute", "weak") == "deadly troll"
+
+
+def _watch(engine: Engine) -> list[CharSpec]:
+    """Every spec the engine has a sheet built from, under a scale that has an ogre in it."""
+    rules = engine._ruleset
+    assert rules is not None
+    seen: list[CharSpec] = []
+    plain = rules.new_character
+
+    def watched(spec: CharSpec, rng: Rng) -> dict[str, Any]:
+        seen.append(spec)
+        return plain(spec.model_copy(update={"threat": ""}), rng)
+
+    scale = ThreatScale(words=("weak", "deadly"), measures="x", kinds=("ogre",))
+    rules.new_character = watched  # type: ignore[method-assign]
+    rules.threat_scale = lambda: scale  # type: ignore[method-assign]
+    return seen
+
+
+async def _noted(store: PostgresEventStore, branch: str, actor_id: str) -> str:
+    return (await store.actor_spec(branch, actor_id))[1]
+
+
+@pytest.mark.parametrize(
+    "who",
+    [
+        {"target": "a:grusk", "foe_threat": "deadly"},
+        {"target": "Grusk", "foe_threat": "Deadly ogre"},
+        {"foe": "Grusk", "foe_threat": "deadly"},
+        {"target": "a:grusk", "foes": [PlanFoe(name="a:grusk", threat="deadly")]},
+        {"target": "a:grusk", "foes": [PlanFoe(name="Grusk", threat="deadly")]},
+        {"foes": [PlanFoe(name="a:grusk", threat="deadly"), PlanFoe(name="a:brute")]},
+    ],
+)
+async def test_how_dangerous_someone_known_is_said_by_the_plan(
+    store: PostgresEventStore, who: dict[str, Any]
+) -> None:
+    """Live: "the one that killed six Wardens" was said of a named ogre by the player alone."""
+    engine, c, _ = await _begin(store)
+    await store.append_beat(
+        c.branch_id, [actor_created(actor_id="a:grusk", name="Grusk", threat="ogre")]
+    )
+    seen = _watch(engine)
+    await engine.run_beat(c, "p1", "I attack Grusk, never beaten", plan=_attack(engine, **who))
+    assert seen[0].threat == "deadly ogre"
+    assert await _noted(store, c.branch_id, "a:grusk") == "deadly ogre"
+    assert await _noted(store, c.branch_id, "a:brute") == ""
+
+
+@pytest.mark.parametrize(
+    ("was", "said", "stands"),
+    [
+        ("weak ogre", "deadly", "weak ogre"),  # what was first noted stands
+        ("ogre", "", "ogre"),
+        ("ogre", "colossal", "ogre"),  # no word of this game's
+        ("", "deadly", "deadly"),
+        ("minor", "deadly", "minor"),  # another game's word
+    ],
+)
+async def test_what_was_noted_before_the_attack_stands(
+    store: PostgresEventStore, was: str, said: str, stands: str
+) -> None:
+    engine, c, _ = await _begin(store)
+    await store.append_beat(
+        c.branch_id, [actor_created(actor_id="a:grusk", name="Grusk", threat=was)]
+    )
+    seen = _watch(engine)
+    plan = _attack(engine, target="a:grusk", foe_threat=said)
+    await engine.run_beat(c, "p1", "I attack Grusk", plan=plan)
+    handed = "" if was == "minor" else stands  # a ruleset is never handed another game's word
+    assert [s.threat for s in seen] == [handed]
+    assert await _noted(store, c.branch_id, "a:grusk") == stands
+
+
+async def test_a_sheet_once_made_is_not_sized_again_by_a_plan(store: PostgresEventStore) -> None:
+    engine, c, _ = await _begin(store)
+    sheet = registry.resolve("uro-basic").new_character(CharSpec(), Rng(0))
+    await store.append_beat(
+        c.branch_id, [sheet_updated(actor_id="a:brute", sheet=sheet, ruleset_id="uro-basic")]
+    )
+    seen = _watch(engine)
+    plan = _attack(engine, target="a:brute", foe_threat="deadly")
+    await engine.run_beat(c, "p1", "I attack Brute", plan=plan)
+    assert seen == [] and await _noted(store, c.branch_id, "a:brute") == ""

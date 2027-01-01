@@ -44,7 +44,7 @@ Emitters: **X** = extractor (LLM-proposed, validated) · **R** = ruleset effects
 | event_type | payload | emit | notes |
 |---|---|---|---|
 | `ActorCreated` | actor entity, tier; `provenance` (D-108, as `PlaceCreated`); `spec`, `threat` (D-112: what its sheet is built from the first time one is needed) | X P H A S | extractor creates at T1 max; the pipeline (P) makes a foe an attack names when nobody on stage is them (D-127: `provenance: "foe"`, barred where the extraction policy bars making people, never linked to by the extractor); it may set `threat` only |
-| `ActorThreatNoted` | actor_id, threat | X | the first word of the bound ruleset's threat scale (D-116), a kind of it or both (D-163), the narration shows for a KNOWN actor with none (one noted only by a kind, or only by a word, may take the other later; people are named before they are described); never a player character; the first word stands |
+| `ActorThreatNoted` | actor_id, threat | X | the first word of the bound ruleset's threat scale (D-116), a kind of it or both (D-163), the narration shows, or the plan of an attack on them says (D-163), for a KNOWN actor with none (one noted only by a kind, or only by a word, may take the other later; people are named before they are described); never a player character; the first word stands |
 | `ActorRenamed` | actor_id, name | S | D-112: a player character's name, only while its build is open (before the first beat after it was bound) |
 | `ActorPromoted` | actor_id, from_tier, to_tier, reason | P S | reason `pinned` = manual (player/API) |
 | `ActorMoved` | actor_id, from_place, to_place | X A P | |

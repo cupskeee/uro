@@ -26,6 +26,7 @@ from uro_core.domain.events import (
     ThreadState,
     WorldTime,
     actor_created,
+    actor_threat_noted,
     beat_resolved,
     check_resolved,
     claim_recorded,
@@ -127,6 +128,7 @@ from uro_core.rulesets.base import (
     build_character,
     cues_of,
     fight_view,
+    join_threat,
     leaving_sheet,
     looks_of,
     pending_choices,
@@ -2120,7 +2122,8 @@ class Engine:
         # never named) is still an attack on someone. The planner names them in a few words; one
         # by that name who is alive is that foe, else the fight makes them.
         # D-152: and it may be on several, the first of them the one attacked.
-        foes, made = await self._foes(branch, trigger, defender) if aggressor else ([], {})
+        said: dict[str, str] = {}  # how dangerous the plan calls those the world knows (D-163)
+        foes, made = await self._foes(branch, trigger, defender, said) if aggressor else ([], {})
         foes = [f for f in foes if f != aggressor]
         defender = defender or next(iter(foes), "")
         # A real encounter needs two DISTINCT, KNOWN actors on OPPOSING sides. PC identity only
@@ -2200,7 +2203,14 @@ class Engine:
                 combatants.append(Combatant(actor_id=actor_id, team=team, sheet=sheet))
                 continue
             combatant = await self._combatant(
-                branch, ctx, actor_id, team, setup, facing=facing, side=many[team]
+                branch,
+                ctx,
+                actor_id,
+                team,
+                setup,
+                facing=facing,
+                side=many[team],
+                said=said.get(actor_id, ""),
             )
             if combatant is None:
                 return None  # a ref that is not a known actor → not a real fight
@@ -2231,14 +2241,17 @@ class Engine:
         return [*setup, *enc_events, *consequences], traces
 
     async def _foes(
-        self, branch: str, trigger: PlanMechanic, target: str
+        self, branch: str, trigger: PlanMechanic, target: str, said: dict[str, str]
     ) -> tuple[list[str], dict[str, _MadeFoe]]:
         """Everyone an attack is on beside its resolved `target` (D-152), in the plan's order, and
         which of them it makes. An entry is someone ON STAGE by id, or words `_foe` reads. Several
         of one kind are one actor under a ruleset whose sheets stand for groups (`groups = True`),
         else an actor each. Passed over: the dead, a player's character, and an id nobody has,
-        which is never made into a person."""
+        which is never made into a person. `said` is filled with the plan's word for each one the
+        world already knows (D-163)."""
         listed = list(trigger.foes)
+        if target and trigger.foe_threat:
+            said[target] = trigger.foe_threat
         key = canonical_name(trigger.foe)
         # several are listed whole, the one attacked among them, and may be told apart there only
         # by what they hold ("bruiser with a club" and two of "bruiser" are two)
@@ -2270,6 +2283,8 @@ class Engine:
                 fair = actor.status != "dead" and not await self._store.is_pc(branch, ref)
                 if fair and ref != target and ref not in ids:
                     ids.append(ref)
+                if fair and entry.threat:
+                    said.setdefault(ref, entry.threat)
                 continue
             if ref.startswith("a:"):
                 continue
@@ -2282,6 +2297,8 @@ class Engine:
                     if known not in ids:
                         ids.append(known)
                         room -= 1
+                if entry.threat:
+                    said.setdefault(known, entry.threat)
                 named.setdefault(key, 1)
                 count -= 1  # and the rest of them are others like them
             count = min(room, count)
@@ -2407,9 +2424,11 @@ class Engine:
         *,
         facing: list[dict[str, Any]] | None = None,
         side: int = 1,
+        said: str = "",
     ) -> Combatant | None:
         """`actor_id` as it enters a fight on `team`, or None for an unknown actor. An unsheeted
-        one gets a first sheet from its spec (D-112), whose SheetUpdated is added to `setup`."""
+        one gets a first sheet from its spec (D-112), whose SheetUpdated is added to `setup`.
+        `said`: how dangerous the plan calls them, noted beside what the story showed (D-163)."""
         assert self._ruleset is not None
         if await self._store.get_actor(branch, actor_id) is None:
             return None
@@ -2420,9 +2439,12 @@ class Engine:
             ctx.sheets_read.setdefault(actor_id, sheet_dict)
         if sheet_dict is None:  # a known-but-unsheeted combatant: built from its spec (D-112)
             # (the one a check earlier in this beat rolled on, when there was one)
-            sheet_dict = ctx.first_sheets.get(actor_id) or await self._first_sheet(
-                branch, actor_id, facing, side
-            )
+            _, was = await self._store.actor_spec(branch, actor_id)
+            threat = await self._threat_said(was, said)
+            if threat != was:
+                setup.append(actor_threat_noted(actor_id=actor_id, threat=threat))
+            trial = ctx.first_sheets.get(actor_id) if threat == was else None
+            sheet_dict = trial or await self._first_sheet(branch, actor_id, facing, side, threat)
             setup.append(
                 sheet_updated(actor_id=actor_id, sheet=sheet_dict, ruleset_id=self._ruleset.id)
             )
@@ -2433,6 +2455,17 @@ class Engine:
             is_pc=await self._store.is_pc(branch, actor_id),
             holdings=await self._holdings(branch, actor_id),
         )
+
+    async def _threat_said(self, was: str, said: str) -> str:
+        """What is noted of a known person once a plan calls them `said` (D-163): the same rule as
+        for what the narration shows, and nothing new where play may not add to people."""
+        scale = threat_scale(self._ruleset)
+        new = read_threat(said, scale.words, scale.kinds) if scale is not None else ""
+        if scale is None or not new:
+            return was
+        if not (await self._store.get_extraction_policy()).extract_actors:
+            return was
+        return join_threat(scale, was, new)
 
     async def _join_fight(
         self,
@@ -2740,13 +2773,16 @@ class Engine:
         actor_id: str,
         facing: list[dict[str, Any]] | None = None,
         side: int = 1,
+        threat: str | None = None,
     ) -> dict[str, Any]:
         """The sheet an unsheeted actor gets the first time one is needed (D-112): built by the
-        ruleset from the spec and threat word the actor carries, else its default. A spec the
+        ruleset from the spec and threat word the actor carries (`threat` in its place, when this
+        beat notes another), else its default. A spec the
         world's ruleset can't build (a pack written for another game) falls back to the default,
         logged, rather than failing the beat."""
         assert self._ruleset is not None
-        data, threat = await self._store.actor_spec(branch_id, actor_id)
+        data, noted = await self._store.actor_spec(branch_id, actor_id)
+        threat = noted if threat is None else threat
         hint = CharSpec(threat=threat, facing=facing or [], side=max(1, side))
         try:
             return build_character(self._ruleset, hint.model_copy(update={"data": data}), Rng(0))

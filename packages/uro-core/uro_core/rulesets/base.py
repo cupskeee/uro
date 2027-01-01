@@ -148,6 +148,15 @@ def split_threat(scale: ThreatScale | None, threat: str) -> tuple[str, str]:
     return "", ""
 
 
+def join_threat(scale: ThreatScale, was: str, new: str) -> str:
+    """What is noted of someone once `new` is shown of them (D-163): what was first noted stands,
+    and a word or a kind it lacks is filled in beside it. Another game's word stands as it is."""
+    (word, kind), (more_word, more_kind) = split_threat(scale, was), split_threat(scale, new)
+    if was and not (word or kind):
+        return was
+    return f"{word or more_word} {kind or more_kind}".strip()
+
+
 class Cue(BaseModel):
     """Something a ruleset asks to be told of when a beat's narration shows it happening to the
     acting character (D-122): a key of its own and a sentence saying what it means ("the

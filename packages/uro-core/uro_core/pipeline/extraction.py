@@ -89,7 +89,7 @@ from uro_core.pipeline.prompts import DEFAULT_ENV, PromptEnv
 from uro_core.pipeline.recall import RecallBundle
 from uro_core.ports.projections import ProjectionQueries
 from uro_core.providers.base import Message
-from uro_core.rulesets.base import Cue, ThreatScale, read_threat, split_threat
+from uro_core.rulesets.base import Cue, ThreatScale, join_threat, read_threat
 from uro_core.timeline.models import ClaimView, ThreadView
 
 logger = logging.getLogger(__name__)
@@ -906,13 +906,8 @@ async def run_gauntlet(
         new = read_threat(threat, threat_words, threat_kinds)
         if was is None or not new or not policy.extract_actors:
             return
-        (word, kind), (more_word, more_kind) = (
-            split_threat(ThreatScale(words=threat_words, measures="", kinds=threat_kinds), t)
-            for t in (was, new)
-        )
-        if was and not (word or kind):
-            return  # another game's word: it stands
-        both = f"{word or more_word} {kind or more_kind}".strip()
+        scale = ThreatScale(words=threat_words, measures="", kinds=threat_kinds)
+        both = join_threat(scale, was, new)
         if both != was:
             noted[actor_id] = both
             events.append(actor_threat_noted(actor_id=actor_id, threat=both))

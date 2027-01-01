@@ -13,6 +13,7 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
   its words, so the story can have a weak ogre and a deadly one, and a pack may write `threat: deadly ogre`.
   The ruleset is told who a new foe faces (`CharSpec.facing`, `side`), and may say how it looks (`looks`).
   The engine knows nothing of levels or of ogres: what the words do is each game's.
+  An attack on someone known by name may say how dangerous they are, as one on a stranger could.
 - **A world's own weak and deadly foes.** In `uro-5e`, `[ruleset.config.foes]` says what each word makes of a
   kind: numbers, abilities, traits and actions, looks, another stat block. In `uro-composable`, a foe tier
   may have a `kind`, `ratings`, `tags`, `looks`, and `against = "facing"` to keep up with the characters.
