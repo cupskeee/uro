@@ -819,6 +819,20 @@ def _recover_slots(sheet: dict[str, Any], budget: int) -> bool:
     return got
 
 
+def _dawn(sheet: dict[str, Any]) -> None:
+    """What magic items get back each day, by their own dice."""
+    from uro_5e.items import item
+
+    for name, left in list(sheet.get("charges", {}).items()):
+        it = item(name)
+        if it is None or not it.regain or left >= it.charges:
+            continue
+        got = it.charges
+        if m := re.match(r"(\d+)(?:d(\d+)(?:\+(\d+))?)?$", it.regain):
+            got = dice_for(sheet).roll(int(m[1]), int(m[2])) + int(m[3] or 0) if m[2] else int(m[1])
+        sheet["charges"][name] = min(it.charges, left + got)
+
+
 def long_rest(sheet: dict[str, Any]) -> dict[str, Any]:
     if sheet.get("dead"):
         return sheet
@@ -829,6 +843,7 @@ def long_rest(sheet: dict[str, Any]) -> dict[str, Any]:
     sheet["slots"], sheet["pact"] = slot_table(sheet), pact(sheet)[0]
     sheet["uses"] = {k: r["max"] for k, r in resources(sheet).items()}
     sheet["exhaustion"] = max(0, sheet["exhaustion"] - 1)
+    _dawn(sheet)
     sheet["conditions"], sheet["deaths"] = [], [0, 0]
     if sheet["species"] == "human":
         sheet["inspiration"] = True

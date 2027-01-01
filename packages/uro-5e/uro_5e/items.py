@@ -14,7 +14,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from uro_5e.compile import CONDITIONS, DAMAGE, clean, number, read
-from uro_5e.content import find, rows, table
+from uro_5e.content import find, rows, slug
 
 Mod = dict[str, Any]
 _AB = {"Strength": "str", "Dexterity": "dex", "Constitution": "con", "Intelligence": "int",
@@ -35,7 +35,11 @@ class Item(BaseModel):
     hit: list[dict[str, Any]] = Field(default_factory=list)
     spells: dict[str, int] = Field(default_factory=dict)  # spell id: charges it costs
     charges: int = 0
-    dc: int = 15
+    levels: dict[str, int] = Field(default_factory=dict)  # a spell it casts above its own level
+    most: int = 0  # the charges one casting may take, each past the first a level higher
+    regain: str = ""  # what comes back at dawn: "all", dice, or nothing
+    dc: int = 0  # 0: the bearer's own
+    to_hit: int = 0
     one_use: bool = False
     use: list[dict[str, Any]] = Field(default_factory=list)
     text: str = ""
@@ -55,22 +59,8 @@ def _item(row: dict[str, Any], plus: int = 0, kind: str = "") -> Item:
         it.armor = row["detail"].lower() or "any"
     for s in re.split(r"(?<=\.)\s+", text):
         _steady(it, s)
-    if m := re.search(r"has (\d+)(?: \((\d+d\d+)[^)]*\))? charges", text):
-        it.charges = int(m[1])
-    if m := re.search(r"save DC (?:of )?(\d+)|DC (\d+)", text):
-        it.dc = int(m[1] or m[2])
-    if row["category"] in ("Staff", "Wand", "Rod", "Ring", "Wondrous Item", "Potion", "Scroll"):
-        for name in sorted((r["name"] for r in rows("spells")), key=len, reverse=True):
-            for m in re.finditer(rf"\b{re.escape(name)}\b", text):
-                near = text[max(0, m.start() - 160) : m.end() + 40]
-                if re.search(r"\bcast|\bspell|charge|effects? of", near):
-                    cost = re.search(rf"{re.escape(name)}[^.;,]{{0,30}}?\(?(\d) charges?", text)
-                    sid = table("spells").get(
-                        re.sub(r"[^a-z0-9]+", "-", name.lower().replace("’", "")).strip("-")
-                    )
-                    if sid:
-                        it.spells[sid["id"]] = int(cost[1]) if cost else 1
-                break
+    _charges(it, text)
+    _casts(it, text)
     if row["category"] == "Potion":
         it.one_use = True
         if m := re.search(r"regain (?:a number of )?.*?(\d+d\d+ \+ \d+|\d+d\d+)", text):
@@ -85,6 +75,65 @@ def _item(row: dict[str, Any], plus: int = 0, kind: str = "") -> Item:
     if kind and "giant-strength" in it.id:
         it.mods = [{"k": "score", "ability": "str", "v": _GIANT.get(kind, 21)}]
     return it
+
+
+def _charges(it: Item, text: str) -> None:
+    if m := re.search(
+        r"(?:has|have|starts with) (\d+)(?: \(\d+d\d+[^)]*\))? charges|of its (\d+) charges", text
+    ):
+        it.charges = int(m[1] or m[2])
+    elif it.id == "luck-blade":
+        it.charges = 1  # 1d3, and the fewest is the one that is sure
+    elif it.id == "robe-of-stars":
+        it.charges, it.regain = 6, "1d6"
+        return
+    back = re.search(r"regains? (all|\d+d\d+(?: \+ \d+)?|\d+) (?:of its )?expended charge", text)
+    it.regain = back[1].replace(" ", "") if back else ""
+    if m := re.search(r"save DC (?:of )?(\d+)", text):
+        it.dc = int(m[1])
+    if m := re.search(r"\(\+(\d+) to hit\)", text):
+        it.to_hit = int(m[1])
+
+
+def _casts(it: Item, text: str) -> None:
+    """The spells an item lets its bearer cast, and the charges each takes. Only what the text says
+    *you* cast: a spell named for any other reason (one it wards off, say) isn't a gift."""
+    if "1d100" in text or it.id == "helm-of-brilliance":
+        return  # rolled on a table, or paid in gems nobody counts: told, not chosen
+    text = text.replace("Pass without Trace", "Pass Without Trace")
+    names = _spell_names()
+    if "Cost" in text and "Spell" in text:
+        for m in re.finditer(rf"({names})(?: \(([^)]*)\))?(\d)(?!\d)", text):
+            sid = slug(m[1])
+            it.spells[sid] = int(m[3])
+            if lv := re.search(r"level (\d) version", m[2] or ""):
+                it.levels[sid] = int(lv[1])
+    for s in re.split(r"(?<=\.)\s+", text):
+        drunk = re.search(r"effects? of (.*)", s) if it.category == "Potion" else None
+        cast = drunk or re.search(r"\b[Yy]ou (?!can’t)(?:[^.]*? )?cast (.*)", s)
+        if not cast:
+            continue
+        spent = re.search(r"expend (?:(\d)|no more than (\d)|1 or more)", s[: cast.start(1)])
+        for x in re.finditer(rf"\b({names})\b(?: \(expends (\d) charges?\))?", cast[1]):
+            sid = slug(x[1])
+            it.spells.setdefault(sid, int(x[2] or (spent and spent[1]) or (1 if spent else 0)))
+            if lv := re.search(rf"level (\d) version of (?:the )?{re.escape(x[1])}", s):
+                it.levels[sid] = int(lv[1])
+        if spent and (spent[2] or not spent[1]):
+            it.most = int(spent[2] or it.charges)
+    if it.id == "robe-of-stars":
+        it.spells = {"magic-missile": 1}
+    if it.spells and not it.charges and not any(it.spells.values()):
+        once = re.search(r"again until (?:the next |it |you )|daily at d|for the first time", text)
+        if once:  # once a day, or once ever
+            it.charges, it.spells = 1, dict.fromkeys(it.spells, 1)
+            it.regain = "" if "first time" in once[0] else "all"
+
+
+@cache
+def _spell_names() -> str:
+    return "|".join(re.escape(n) for n in sorted((r["name"] for r in rows("spells")), key=len,
+                                                 reverse=True))  # fmt: skip
 
 
 def _steady(it: Item, s: str) -> None:

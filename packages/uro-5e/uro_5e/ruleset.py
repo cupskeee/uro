@@ -765,7 +765,7 @@ class Fifth:
             ended = steps.step(play, b, action.kind, action.target_id, dict(action.data)) or bool(
                 action.data.get("end")
             )
-            ended = ended or not b.up or self._spent(play, b)
+            ended = ended or not play.can_act(b) or self._spent(play, b)
         if ended and not play.over():
             play.finish(b)
             if not play.over():
@@ -781,11 +781,10 @@ class Fifth:
                 raise fg.Refused(f"step {i} needs a `kind`")
             if s["kind"] == "turn":
                 raise fg.Refused("a turn can't hold a turn")
-            if not b.up or play.over():
-                return
-            data = s.get("data") or {}
+            if not play.can_act(b) or play.over():
+                return  # struck down on the way: the rest of the turn is lost
             try:
-                if steps.step(play, b, s["kind"], s.get("target_id"), dict(data)):
+                if steps.step(play, b, s["kind"], s.get("target_id"), s.get("data") or {}):
                     return
             except fg.Refused as exc:
                 raise fg.Refused(f"step {i} ({s['kind']}): {exc}") from None

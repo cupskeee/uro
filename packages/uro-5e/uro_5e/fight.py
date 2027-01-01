@@ -39,6 +39,7 @@ OUT = ("incapacitated", "paralyzed", "petrified", "stunned", "unconscious", "ban
 
 
 _UNLIVING = ("construct", "undead", "elemental")
+SMITES = ("divine-smite", "searing-smite", "shining-smite", "ensnaring-strike")
 
 
 class Refused(ActionRefused):
@@ -165,6 +166,9 @@ class Play:
 
     def any(self, b: Body, names: tuple[str, ...]) -> bool:
         return b.hp <= 0 or any(c in names for e in b.effects for c in e.conditions)
+
+    def can_act(self, b: Body) -> bool:
+        return b.up and not self.any(b, OUT)
 
     def immune_to(self, b: Body, condition: str) -> bool:
         for m in self.mods(b):
@@ -801,17 +805,14 @@ class Play:
             a.flags["lifedrinker"] = True
             ride("1d6", "necrotic")
         # a smite rides on a melee weapon's hit, for a bonus action and a slot
-        smites = [
-            s
-            for s in ("divine-smite", "searing-smite", "shining-smite", "ensnaring-strike")
-            if s in ch.castable(sheet)
-        ]
+        smites = [s for s in SMITES if s in ch.castable(sheet)]
         asked = opts.get("smite")
         way = self.wants(a, "smite")
         if (
             smites
             and weapon
             and a.bonus > 0
+            and self.current() == a.id  # a Bonus Action is for one's own turn
             and (not ranged or unarmed or asked == "ensnaring-strike")
         ):
             pick = (
@@ -823,7 +824,7 @@ class Play:
             )
             if (pick and pick in ("divine-smite",)) or (pick and asked == pick):
                 least = table("spells")[pick]["level"]
-                level = self.slot_for(a, pick, int(opts.get("smite_level") or least))
+                level = self.slot_for(a, pick, opts.get("smite_level") or least)
                 if level:
                     self.pay(a, pick, level)
                     a.bonus -= 1
@@ -2159,6 +2160,15 @@ class Play:
         }
         return not any(c in taken for c in grid.cells_of(cell, grid.SIZE[b.size]))
 
+    def fits(self, b: Body, cell: Cell) -> bool:
+        """Whether a body could stand there: on the ground, in no wall, in no one's place."""
+        walls = {tuple(c) for c in self.st.walls}
+        for z in self.st.zones:
+            if z.spec.get("solid"):
+                walls |= {tuple(c) for c in z.cells}
+        body = grid.cells_of(cell, grid.SIZE[b.size])
+        return all(grid.inside(c) and c not in walls for c in body) and self._empty(b, cell)
+
     def walk(self, b: Body, to: Cell, feet: float) -> bool:
         """Goes to a square, square by square: what it passes may strike or burn it."""
         seen = self.reachable(b, feet)
@@ -2324,9 +2334,7 @@ class Play:
                 (x, y)
                 for x in range(b.pos[0] - n, b.pos[0] + n + 1)
                 for y in range(b.pos[1] - n, b.pos[1] + n + 1)
-                if grid.inside((x, y))
-                and self._empty(b, (x, y))
-                and (x, y) not in {tuple(c) for c in self.st.walls}
+                if grid.inside((x, y)) and self.fits(b, (x, y))
             ]
             if (held or near or b.sheet.get("classes")) and spots and foes:
                 to = max(
@@ -2339,8 +2347,8 @@ class Play:
                     key=lambda c: (min(grid.gap(c, 1, f.pos, grid.SIZE[f.size]) for f in foes), c),
                 )
         if to is not None:
-            if grid.gap(b.pos, 1, to, 1) > feet or not self._empty(b, to):
-                raise Refused(f"that spot is out of reach or taken (up to {feet} feet)")
+            if grid.gap(b.pos, 1, to, 1) > feet or not self.fits(b, to):
+                raise Refused(f"that spot is out of reach, walled or taken (up to {feet} feet)")
             b.pos = to
             for e in [e for e in b.effects if "grappled" in e.conditions]:
                 self.drop(b, e, "")
@@ -2476,12 +2484,17 @@ class Play:
             return None
         if spell_id not in ch.castable(b.sheet):
             return None
+        # a changed shape can't cast, unless it is a high druid's Wild Shape (Beast Spells)
+        if b.form and (b.form.get("until_temp") or ch.levels(b.sheet).get("druid", 0) < 18):
+            return None
         own = table("spells")[spell_id]["level"]
         if own == 0:
             return 0
         least = max(least, own)
         if b.use_of(f"free:{spell_id}") and least == own:
             return int(own)
+        if b.flags.get("leveled") and self.current() == b.id:
+            return None  # one slot a turn, reactions and smites with the rest
         slots = b.sheet["slots"]
         for level in range(least, 10):
             if slots.get(str(level), 0) > 0:
@@ -2491,8 +2504,11 @@ class Play:
             return int(pact_level)
         return None
 
+    def hushed(self, b: Body) -> bool:
+        return any(z.spec.get("antimagic") and self.in_zone(b, z) for z in self.st.zones)
+
     def silenced(self, b: Body, spell_id: str) -> bool:
-        if any(z.spec.get("antimagic") and self.in_zone(b, z) for z in self.st.zones):
+        if self.hushed(b):
             return True
         voiced = "V" in table("spells")[spell_id]["components"].split("(")[0]
         return voiced and any(z.spec.get("silent") and self.in_zone(b, z) for z in self.st.zones)
@@ -2506,6 +2522,8 @@ class Play:
             return
         if "boon-of-spell-recall" in b.traits and level <= 4 and self.rng.die(4) == level:
             return
+        if self.current() == b.id:
+            b.flags["leveled"] = True
         slots = b.sheet["slots"]
         if slots.get(str(level), 0) > 0:
             slots[str(level)] -= 1

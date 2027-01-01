@@ -14,10 +14,10 @@ from uro_core.rulesets.base import ActionSpec
 from uro_5e import character as ch
 from uro_5e import grid
 from uro_5e.bodies import Body, monster_sheet, spells_of, two_handed, weapon_act
+from uro_5e.compile import Act, spell
 from uro_5e.compile import monster as stat_of
-from uro_5e.compile import spell
 from uro_5e.content import class_spells, cr_value, table
-from uro_5e.fight import Play, Refused, attack_count
+from uro_5e.fight import SMITES, Play, Refused, attack_count
 from uro_5e.items import item
 
 BONUS_USES = (
@@ -58,9 +58,78 @@ ACTION_USES = (
 )
 
 
+# Steps that change how a body may move: `to` is walked after them, and before everything else.
+MOVERS = {
+    "dash",
+    "disengage",
+    "use:cunning-dash",
+    "use:cunning-disengage",
+    "use:quick-dash",
+    "use:adrenaline-rush",
+    "use:step-of-the-wind",
+    "use:patient-defense",
+}
+_YES = {"friend", "once", "reckless", "breath", "cure", "overchannel", "stay", "away", "end",
+        "stun", "focus"}  # fmt: skip
+_WORD = {"weapon", "cunning", "mastery", "technique", "form", "spell", "shape"}
+_NUMBER = {"level": (0, 9), "smite_level": (0, 9), "amount": (1, 1000)}
+
+
+def options(data: Any) -> dict[str, Any]:
+    """What a player sent with a step, each thing of the kind it should be. Anything else is
+    refused by name: the engine's own options share this dictionary, so nothing may slip in."""
+    if not isinstance(data, dict):
+        raise Refused("a step's `data` is an object")
+    out: dict[str, Any] = {}
+    for key, value in data.items():
+        if value is None:
+            continue
+        if key in _YES:
+            good, want = isinstance(value, bool), "true or false"
+        elif key in _WORD:
+            good, want = isinstance(value, str), "a word"
+        elif key in ("smite", "brutal"):
+            good, want = isinstance(value, bool | str), "a word, or true"
+        elif key in _NUMBER:
+            low, high = _NUMBER[key]
+            whole = isinstance(value, int) and not isinstance(value, bool)
+            good, want = whole and low <= value <= high, f"a whole number from {low} to {high}"
+        elif key in ("to", "at"):
+            out[key] = cell(value)
+            continue
+        elif key in ("targets", "metamagic"):
+            value = [value] if isinstance(value, str) else value
+            good = isinstance(value, list) and all(isinstance(x, str) for x in value)
+            good, want = good and len(value) <= 20, "a list of at most 20 ids"
+        else:
+            raise Refused(f"a step has no option called {str(key)[:40]!r}")
+        if not good:
+            raise Refused(f"`{key}` is {want}")
+        out[key] = value
+    return out
+
+
+def _charmed(b: Body, t: Body) -> None:
+    if any("charmed" in e.conditions and e.source == t.id for e in b.effects):
+        raise Refused("you are Charmed by them")
+
+
+def _holds(b: Body, name: str) -> bool:
+    """Whether a lasting magic item is this body's to use now."""
+    it = item(name)
+    return bool(
+        it
+        and not b.form
+        and name in b.sheet.get("items", [])
+        and (not it.attunement or name in b.sheet.get("attuned", []))
+    )
+
+
 def uses_now(play: Play, b: Body) -> dict[str, str]:
     """The features that can be used now: id to "foe", "ally", "self"."""
     out: dict[str, str] = {}
+    if b.form.get("until_temp"):  # Polymorph takes them away; Wild Shape doesn't
+        return out
     own, has = ch.levels(b.sheet), set(b.traits)
     heavy = (table("armor").get(b.sheet.get("armor") or "") or {}).get("group") == "Heavy"
     if b.bonus > 0:
@@ -144,13 +213,13 @@ def legal(play: Play, b: Body) -> list[ActionSpec]:
         for act in play.acts_of(b):
             if act.save and act.id not in b.spent and (not act.uses or b.use_of(act.id)):
                 out.append(ActionSpec(kind=f"act:{act.id}", targets=foes))
-    if b.sheet.get("classes") and (not b.form or ch.levels(b.sheet).get("druid", 0) >= 18):
+    if b.sheet.get("classes"):
         for sid in sorted(spells_of(b), key=lambda s: (spell(s).level, s)):
             s = spell(sid)
             room = (
                 b.action > 0 if s.cost == "action" else b.bonus > 0 if s.cost == "bonus" else False
             )
-            if s.target.get("on_hit") or not room or (b.flags.get("leveled") and s.level):
+            if s.target.get("on_hit") or not room:
                 continue
             if any(o["op"] == "story" for o in s.always) or play.slot_for(b, sid, s.level) is None:
                 continue
@@ -182,20 +251,17 @@ def legal(play: Play, b: Body) -> list[ActionSpec]:
             )
             out.append(ActionSpec(kind=f"use:{key}", targets=targets))
         light = [w for w in b.sheet["weapons"] if "Light" in table("weapons")[w]["properties"]]
-        if b.bonus > 0 and b.flags.get("light") and light and foes:
+        if b.bonus > 0 and b.flags.get("light") and light and foes and not b.form:
             out.append(ActionSpec(kind="offhand", targets=foes))
         for name, n in b.sheet.get("pack", {}).items():
             it = item(name)
-            if n > 0 and it and it.one_use and b.bonus > 0:
+            if n > 0 and it and it.one_use and b.bonus > 0 and not b.form:
                 out.append(ActionSpec(kind=f"item:{name}", targets=allies))
         for name in b.sheet.get("items", []):
             it = item(name)
-            if (
-                it
-                and it.spells
-                and b.action > 0
-                and (not it.attunement or name in b.sheet["attuned"])
-            ) and b.sheet.setdefault("charges", {}).get(name, it.charges or 1) > 0:
+            if (it and it.spells and b.action > 0 and _holds(b, name)) and b.sheet.get(
+                "charges", {}
+            ).get(name, it.charges) >= min(it.spells.values()):
                 out.append(ActionSpec(kind=f"item:{name}", targets=[*foes, *allies]))
     keep = b.conc if b.conc.get("again") else b.flags.get("again") or {}
     if (
@@ -232,7 +298,7 @@ def cell(value: Any) -> grid.Cell:
     if (
         isinstance(value, list | tuple)
         and len(value) == 2
-        and all(isinstance(v, int) for v in value)
+        and all(isinstance(v, int) and not isinstance(v, bool) for v in value)
     ):
         return (int(value[0]), int(value[1]))
     raise Refused("a square is two whole numbers: [x, y]")
@@ -252,7 +318,12 @@ def _target(play: Play, b: Body, target: str | None) -> Body:
 def step(play: Play, b: Body, kind: str, target: str | None, data: dict[str, Any]) -> bool:
     """Does one step. True when it ends the turn. Raises `Refused`, having changed nothing that
     matters: a refused turn is thrown away whole."""
-    if data.get("to") is not None and kind != "move":
+    data = options(data)
+    if target is not None and not isinstance(target, str):
+        raise Refused("`target_id` is one id")
+    if kind != "end" and not play.can_act(b):
+        raise Refused("you can't act now")
+    if data.get("to") is not None and kind != "move" and kind not in MOVERS:
         _walk(play, b, cell(data["to"]))
     if kind == "end":
         return True
@@ -276,8 +347,12 @@ def step(play: Play, b: Body, kind: str, target: str | None, data: dict[str, Any
         _offhand(play, b, _target(play, b, target), data)
     elif kind.startswith("act:"):
         act = next((x for x in play.acts_of(b) if x.id == kind[4:]), None)
-        if act is None:
+        if act is None or (b.sheet.get("classes") and not b.form):
             raise Refused(f"there is no {kind[4:]!r} to use")
+        if act.id in b.spent:
+            raise Refused(f"{act.name} hasn't come back yet")
+        if act.uses and not b.use_of(act.id):
+            raise Refused(f"{act.name} is used up")
         _action(b)
         t = _target(play, b, target)
         if not act.target.get("area") and not play.approach(b, t, act):
@@ -311,6 +386,9 @@ def step(play: Play, b: Body, kind: str, target: str | None, data: dict[str, Any
         play.move_zone(z, to)
     elif kind in ("grapple", "shove", "push"):
         t = _target(play, b, target)
+        if t.id == b.id:
+            raise Refused("that is you")
+        _charmed(b, t)
         unarmed = (
             weapon_act(b, "unarmed") if b.sheet.get("classes") and not b.form else play._melee(b)
         )
@@ -344,6 +422,8 @@ def step(play: Play, b: Body, kind: str, target: str | None, data: dict[str, Any
         _flee(play, b)
     else:
         raise Refused(f"{kind!r} isn't something to do in a fight")
+    if data.get("to") is not None and kind in MOVERS:
+        _walk(play, b, cell(data["to"]))
     return False
 
 
@@ -390,8 +470,9 @@ def _attack(play: Play, b: Body, t: Body, data: dict[str, Any]) -> None:
     """The Attack action: every attack it has, unless `once` asks for a single one."""
     if t.id == b.id or (t.team == b.team and not data.get("friend")):
         raise Refused("that is one of your own (send `friend` to mean it)")
-    if any("charmed" in e.conditions and e.source == t.id for e in b.effects):
-        raise Refused("you are Charmed by them")
+    _charmed(b, t)
+    if data.get("smite"):
+        _may_smite(play, b, data)
     if b.form or b.own_acts or not b.sheet.get("classes"):
         _creature_attack(play, b, t, data)
         return
@@ -431,6 +512,13 @@ def _attack(play: Play, b: Body, t: Body, data: dict[str, Any]) -> None:
         and data.get("to") is None
     ):
         play.approach(b, t, weapon_act(b, "unarmed"))
+    if data.get("breath"):
+        if not b.use_of("breath-weapon"):
+            raise Refused("you have no breath left")
+        _swing(play, b)  # it takes the place of one attack
+        _breath(play, b, t, data)
+        if not b.flags.get("attacks_left") or data.get("once") or not b.up or play.over():
+            return
     if data.get("reckless") and "reckless-attack" in b.traits:
         b.flags["reckless"] = True
         play.lend(b, b, "Reckless", [{"k": "adv_vs"}], {"kind": "start", "whose": "target"})
@@ -458,8 +546,27 @@ def _attack(play: Play, b: Body, t: Body, data: dict[str, Any]) -> None:
     if nick and b.flags.get("light") and not b.flags.get("nicked") and b.up and t.up:
         b.flags["nicked"] = True
         play.attack(b, t, weapon_act(b, _second(b, weapon), offhand=True), opts=data)
-    if data.get("breath") and b.use_of("breath-weapon"):
-        _breath(play, b, t)
+
+
+def _may_smite(play: Play, b: Body, data: dict[str, Any]) -> None:
+    """A smite asked for is refused before the dice fall, not forgotten after them."""
+    known = [s for s in SMITES if s in ch.castable(b.sheet)] if b.sheet.get("classes") else []
+    asked = data["smite"]
+    if not known or (isinstance(asked, str) and asked not in known):
+        raise Refused(f"you can't cast {asked if isinstance(asked, str) else 'a smite'}")
+    sid = asked if isinstance(asked, str) else known[0]
+    if b.bonus <= 0:
+        raise Refused("a smite takes your Bonus Action, and it's spent")
+    if play.slot_for(b, sid, data.get("smite_level", 0)) is None:
+        raise Refused(_no_slot(play, b, spell(sid).name))
+
+
+def _no_slot(play: Play, b: Body, name: str) -> str:
+    if b.form:
+        return "you can't cast spells in this shape"
+    if b.flags.get("leveled"):
+        return "one spell slot a turn"
+    return f"you have no spell slot for {name}, or can't cast here"
 
 
 def _second(b: Body, first: str) -> str:
@@ -520,31 +627,65 @@ def _cast(play: Play, b: Body, sid: str, target: str | None, data: dict[str, Any
         raise Refused(f"{s.name} is cast as you hit: send `smite` with the attack")
     if s.cost == "long":
         raise Refused(f"{s.name} takes too long to cast in a fight")
-    level = play.slot_for(b, sid, int(data.get("level") or s.level))
+    level = play.slot_for(b, sid, data.get("level") or s.level)
     if level is None:
-        raise Refused(f"you have no spell slot for {s.name}, or can't cast here")
-    if s.level and b.flags.get("leveled"):
-        raise Refused("one spell slot a turn")
-    ids = [str(x) for x in data.get("targets") or ([target] if target else [])]
-    wrong = [x for x in ids if x not in play.st.bodies]
-    if wrong:
-        raise Refused(f"no one called {wrong[0]!r} is in this fight")
+        raise Refused(_no_slot(play, b, s.name))
+    meta = _meta(b, data)
+    ids, at = _aim(play, b, s, level, target, data)
+    quick = "quickened" in meta and s.cost == "action"
+    if s.cost == "bonus" or quick:
+        _bonus(b)
+    else:
+        _action(b)
+    _pay_meta(b, meta)
+    play.pay(b, sid, level)
+    if data.get("overchannel") and "overchannel" in b.traits and 1 <= level <= 5:
+        b.flags["overchannel"] = True
+    play.cast(b, sid, ids, level=level, at=at, opts={**data, "metamagic": meta})
+
+
+def _aim(
+    play: Play, b: Body, s: Act, level: int, target: str | None, data: dict[str, Any]
+) -> tuple[list[str], grid.Cell | None]:
+    """Whom a spell is cast on, or where, once the caster has come close enough."""
+    sid = s.id
+    at = cell(data["at"]) if data.get("at") is not None else None
+    if s.target.get("weapon"):
+        t = _target(play, b, target)
+        _charmed(b, t)
+        if not play.approach(b, t, weapon_act(b, b.sheet.get("wielded") or "unarmed")):
+            raise Refused("they are out of reach")
+        return [t.id], None
+    if s.target.get("self") and not s.target.get("area"):
+        return [b.id], at
+    ids = list(data.get("targets") or ([target] if target else []))
+    for x in ids:
+        t = _target(play, b, x)
+        if t.gone or t.fled or (t.dead and not any(o["op"] == "revive" for o in s.always)):
+            raise Refused(f"{x} is beyond that")
+        if s.target.get("who", "enemy") == "enemy":
+            _charmed(b, t)
+    if at is not None and s.target.get("area"):
+        ids = []  # the spot says it all
     most = s.target.get("count")
     if most is not None:
         most += s.scale.get("count", 0) * max(0, level - s.level)
         if "twinned" in _meta(b, data) and s.scale.get("count"):
             most += 1
     if s.attack or sid == "magic-missile":
-        most = None
-    if not ids and not s.target.get("self"):
+        most = None  # a ray or a dart may strike the same one again
+    else:
+        ids = list(dict.fromkeys(ids))
+    if not ids and not s.target.get("self") and not (at is not None and s.target.get("area")):
         if s.target.get("who") == "ally":
             ids = [x.id for x in [b, *[a for a in play.allies(b) if a.id != b.id]]]
         else:
             ids = [f.id for f in sorted(play.foes(b), key=lambda f: play.gap(b, f))]
         ids = ids[: most or 1]
+        if not ids:
+            raise Refused("there is no one to cast it on")
     if most is not None and len(ids) > most:
         raise Refused(f"{s.name} reaches at most {most}")
-    at = cell(data["at"]) if data.get("at") is not None else None
     reach = s.target.get("range", 0) * (2 if "distant" in _meta(b, data) else 1)
     if (s.attack and s.attack["kind"] == "melee" and s.target.get("range", 5) <= 5) or (
         reach == 5 and ids and ids[0] != b.id
@@ -564,28 +705,16 @@ def _cast(play: Play, b: Body, sid: str, target: str | None, data: dict[str, Any
             if play.cover(b, t) == 99 and x != b.id:
                 if not play.approach(b, t, s.model_copy(update={"attack": None})):
                     raise Refused("a wall is in the way")
-        if at is not None and grid.gap(b.pos, 1, at, 1) > max(reach, 5):
+        if at is not None and not grid.inside(at):
+            raise Refused("that spot is off the ground you fight on")
+        if at is not None and grid.gap(b.pos, grid.SIZE[b.size], at, 1) > max(reach, 5):
             raise Refused(f"{s.name} reaches {reach} feet")
     elif s.target.get("origin") == "self" and ids and at is None:
         t = play.b(ids[0])
         size = s.target.get("area", {}).get("size", 5)
         if play.gap(b, t) > size:
             play.approach(b, t, s.model_copy(update={"attack": None, "target": {"range": size}}))
-    meta = _meta(b, data)
-    quick = "quickened" in meta and s.cost == "action"
-    if s.cost == "bonus" or quick:
-        _bonus(b)
-    else:
-        _action(b)
-    _pay_meta(b, meta)
-    if s.level:
-        free = b.use_of(f"free:{sid}") and level == s.level
-        play.pay(b, sid, level)
-        if not free:
-            b.flags["leveled"] = True
-    if data.get("overchannel") and "overchannel" in b.traits and 1 <= level <= 5:
-        b.flags["overchannel"] = True
-    play.cast(b, sid, ids, level=level, at=at, opts={**data, "metamagic": meta})
+    return ids, at
 
 
 META_COST = {
@@ -603,8 +732,7 @@ META_COST = {
 
 
 def _meta(b: Body, data: dict[str, Any]) -> list[str]:
-    asked = data.get("metamagic") or []
-    asked = [asked] if isinstance(asked, str) else [str(x) for x in asked]
+    asked: list[str] = list(dict.fromkeys(data.get("metamagic") or []))
     known = b.sheet.get("metamagic", [])
     wrong = [x for x in asked if x not in known]
     if wrong:
@@ -648,12 +776,15 @@ def _again(play: Play, b: Body, t: Body, data: dict[str, Any]) -> None:
     play._resolve(b, s, [t], keep["level"], data)
 
 
-def _breath(play: Play, b: Body, t: Body) -> None:
+def _breath(play: Play, b: Body, t: Body, data: dict[str, Any]) -> None:
     b.spend("breath-weapon")
     kind = ch.DRAGON[b.sheet["lineage"]]
     n = 1 + (b.level >= 5) + (b.level >= 11) + (b.level >= 17)
     dc = 8 + b.mod("con") + b.pb
-    cells = grid.area_cells({"shape": "cone", "size": 15}, b.pos, t.pos)
+    area = {"shape": "cone", "size": 15}
+    if data.get("shape") == "line":
+        area = {"shape": "line", "size": 30, "width": 5}
+    cells = grid.area_cells(area, b.pos, t.pos)
     play.say(f"{b.id} breathes {kind}")
     for f in play.foes(b):
         if any(c in cells for c in grid.cells_of(f.pos, grid.SIZE[f.size])):
@@ -693,10 +824,19 @@ def _use(play: Play, b: Body, key: str, target: str | None, data: dict[str, Any]
     elif key == "lay-on-hands":
         if who.id != b.id and not play.approach(b, who, weapon_act(b, "unarmed")):
             raise Refused("they are out of reach")
-        n = min(b.use_of("lay-on-hands"), int(data.get("amount") or who.max_hp - who.hp))
+        pool = b.use_of("lay-on-hands")
+        if data.get("cure") and pool < 5:
+            raise Refused("that takes 5 points, and you have fewer")
+        n = min(
+            pool - (5 if data.get("cure") else 0),
+            data.get("amount") or who.max_hp,
+            who.max_hp - who.hp,
+        )
+        if n <= 0 and not data.get("cure"):
+            raise Refused("they aren't hurt")
         b.spend("lay-on-hands", n)
         play.mend(who, n)
-        if data.get("cure") and b.use_of("lay-on-hands") >= 5:
+        if data.get("cure"):
             b.spend("lay-on-hands", 5)
             play.op_cure(
                 {
@@ -904,7 +1044,7 @@ def _use(play: Play, b: Body, key: str, target: str | None, data: dict[str, Any]
         play.give_temp(b, max(1, play.rng.die(8) + b.mod("wis")))
     elif key == "breath-weapon":
         b.flags["attacks_left"] = attack_count(b) - 1
-        _breath(play, b, _target(play, b, target))
+        _breath(play, b, _target(play, b, target), data)
     elif key == "dragons-breath":
         m = next(m for m in play.mods(b) if m["k"] == "breath")
         t = _target(play, b, target)
@@ -920,9 +1060,11 @@ def _item(play: Play, b: Body, name: str, target: str | None, data: dict[str, An
     it = item(name)
     if it is None:
         raise Refused(f"{name!r} isn't something the rules know")
+    if b.form:
+        raise Refused("you can't use what you carry in this shape")
     who = play.b(target) if target and target in play.st.bodies else b
     if it.one_use:
-        if b.sheet["pack"].get(name, 0) <= 0:
+        if b.sheet.get("pack", {}).get(name, 0) <= 0:
             raise Refused(f"you have no {it.name}")
         if who.id != b.id and not play.approach(b, who, weapon_act(b, "unarmed")):
             raise Refused("they are out of reach")
@@ -939,22 +1081,33 @@ def _item(play: Play, b: Body, name: str, target: str | None, data: dict[str, An
         if not it.use and not it.spells:
             play.say(it.text)
         return
+    if name not in b.sheet.get("items", []):
+        raise Refused(f"you have no {it.name}")
+    if not _holds(b, name):
+        raise Refused(f"{it.name} works only for someone attuned to it")
     charges = b.sheet.setdefault("charges", {})
-    left = charges.get(name, it.charges or 1)
+    left = charges.get(name, it.charges)
     pick = str(data.get("spell") or next(iter(it.spells), ""))
     if pick not in it.spells:
         raise Refused(f"{it.name} casts {', '.join(it.spells) or 'nothing'}")
-    if left < it.spells[pick]:
-        raise Refused(f"{it.name} has {left} charges left")
+    s = spell(pick)
+    level = base = it.levels.get(pick, s.level)
+    if it.most and data.get("level"):
+        level = data["level"]
+        if not base <= level < base + it.most:
+            raise Refused(f"{it.name} casts that at level {base} to {base + it.most - 1}")
+    cost = it.spells[pick] + level - base
+    if left < cost:
+        raise Refused(f"{it.name} has {left} charges left, and that takes {cost}")
+    if play.hushed(b):
+        raise Refused("no magic works here")
+    ids, at = _aim(play, b, s, level, target, data)
     _action(b)
-    charges[name] = left - it.spells[pick]
-    play.cast(
-        b,
-        pick,
-        [who.id if target else _target(play, b, None).id],
-        free=True,
-        at=cell(data["at"]) if data.get("at") is not None else None,
-    )
+    charges[name] = left - cost
+    if it.dc or it.to_hit:  # the item's own numbers, not its bearer's
+        b.flags["item"] = [it.dc, it.to_hit]
+    play.cast(b, pick, ids, level=level, free=True, at=at, opts={"form": data.get("form", "")})
+    b.flags.pop("item", None)
 
 
 def _flee(play: Play, b: Body) -> None:

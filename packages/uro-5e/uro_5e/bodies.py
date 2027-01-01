@@ -122,7 +122,7 @@ class Body(BaseModel):
 
     def spend(self, key: str, n: int = 1) -> None:
         box = self.sheet["uses"] if self.sheet.get("classes") else self.uses
-        box[key] = max(0, box.get(key, 0) - n)
+        box[key] = max(0, box.get(key, 0) - max(0, n))
 
 
 def _speeds(text: str) -> dict[str, int]:
@@ -506,6 +506,9 @@ def from_character(sheet: dict[str, Any], body_id: str, team: str, name: str = "
 
 def spell_numbers(body: Body, spell_id: str = "") -> tuple[int, int, int]:
     """Save DC, attack bonus and ability modifier for a spell this body casts."""
+    if item := body.flags.get("item"):  # a magic item casting with numbers of its own
+        dc, to_hit = item
+        return dc or 8 + to_hit, to_hit or dc - 8, 0
     if body.monster and not body.sheet.get("classes"):
         if body.summon.get("dc"):
             return body.summon["dc"], body.summon["bonus"], body.summon["mod"]
