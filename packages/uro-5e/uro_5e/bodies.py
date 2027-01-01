@@ -8,7 +8,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from uro_5e import character as ch
-from uro_5e.compile import CONDITIONS, DAMAGE, Act, compile_action, spell
+from uro_5e.compile import CONDITIONS, DAMAGE, Act, area_of, compile_action, spell
 from uro_5e.compile import monster as stat_of
 from uro_5e.content import cr_value, slug, table
 from uro_5e.items import worn
@@ -241,6 +241,12 @@ def _trait(name: str, text: str) -> list[Mod]:
         return [{"k": "adv", "on": "attack", "if": "bloodied"}]
     if "Saving Throw:" in text:
         act = compile_action({"name": name, "text": text})
+        if "underwater" in text:  # the ground is dry land
+            return []
+        if "area" not in act.target and (area := area_of(text)):
+            act.target["area"] = area
+        if near := re.search(r"within (\d+) feet", text):
+            act.target.setdefault("range", int(near[1]))
         when = (
             "dies"
             if re.search(r"when it dies|explodes|when the [\w ]+ dies", text)
@@ -258,7 +264,9 @@ def _trait(name: str, text: str) -> list[Mod]:
         if re.search(r"(?:hits? it|touches|hits the \w+)[^.]*melee|melee attack", text):
             return [{"k": "thorns", **burn}]
         if m2 := re.search(
-            r"end of each of [^.]*turns?, each creature in an? (\d+)-foot Emanation", text
+            r"end of each of [^.]*turns?, each creature(?: of [\w’ -]+? choice)? in an? "
+            r"(\d+)-foot Emanation",
+            text,
         ):
             return [{"k": "burn_aura", "feet": int(m2[1]), **burn}]
     if m := re.search(r"Absorption|absorb", name.title()):
@@ -518,7 +526,7 @@ def from_character(sheet: dict[str, Any], body_id: str, team: str, name: str = "
         level=ch.total_level(sheet),
         size="small" if sheet["species"] in ("gnome", "halfling") else "medium",
         hp=hp,
-        max_hp=ch.effective_max(sheet),
+        max_hp=max(1, ch.effective_max(sheet) - int(sheet.get("max_lost", 0))),
         temp=int(sheet.get("temp", 0)),
         ac=armor_class(sheet, a),
         speeds=speeds,
@@ -532,6 +540,8 @@ def from_character(sheet: dict[str, Any], body_id: str, team: str, name: str = "
         exhaustion=int(sheet.get("exhaustion", 0)),
         dead=bool(sheet.get("dead")),
     )
+    if sheet.get("max_lost"):  # a drain lasts until a long rest
+        body.flags["max_lost"] = int(sheet["max_lost"])
     for i, e in enumerate(sheet.get("lasting", [])):
         body.effects.append(Eff.model_validate({**e, "id": -1 - i}))
     return body

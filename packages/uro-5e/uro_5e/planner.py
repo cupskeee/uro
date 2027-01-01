@@ -11,7 +11,7 @@ from uro_5e import grid
 from uro_5e.bodies import Body, spell_numbers, spells_of, weapon_act
 from uro_5e.compile import Act, spell
 from uro_5e.compile import monster as stat_of
-from uro_5e.content import table
+from uro_5e.content import find, table
 
 if TYPE_CHECKING:
     from uro_5e.fight import Play
@@ -79,6 +79,8 @@ def worth(
             total += 3 * min(2.0, t.level / 3 + 0.6)
         elif o["op"] in ("kill", "if_hp"):
             total += t.hp if t.hp <= o.get("max_hp", o.get("max", 0)) else 20
+        elif o["op"] == "slay":
+            total += t.hp
         elif o["op"] in ("swallow", "prismatic", "polymorph", "divine_word"):
             total += 20
     return total
@@ -154,16 +156,25 @@ def _spot(play: Play, a: Body, act: Act, foes: list[Body]) -> tuple[grid.Cell | 
     return best
 
 
-def multi_plan(b: Body) -> list[list[str]]:
-    """The attacks a Multiattack makes, by name (a list of choices for each)."""
-    m = stat_of(b.monster).multi
-    out: list[list[str]] = [[name] for name, n in m.get("sets", []) for _ in range(n)]
-    out += [list(m["mix"])] * m.get("count", 0) if m.get("mix") else []
-    return out
+def ways(b: Body) -> list[list[dict[str, Any]]]:
+    """The ways its Multiattack can go, each a list of steps (see `compile_multiattack`)."""
+    if b.monster and not b.own_acts:
+        return list(stat_of(b.monster).multi.get("ways", []))
+    return [[{"atk": [b.own_acts[0].name]}] * b.summon.get("multi", 1)] if b.own_acts else []
 
 
 def ready(b: Body, act: Act) -> bool:
     return act.id not in b.spent and (not act.uses or b.use_of(act.id) > 0)
+
+
+def usable(play: Play, b: Body, act: Act, f: Body) -> bool:
+    """Whether an act may be used on someone: some need them Grappled, or Charmed, already."""
+    having = act.target.get("having", [])
+    if having and not any(
+        f in play.held_by(b) if h == "grappled" else play.is_(f, h) for h in having
+    ):
+        return False
+    return ready(b, act) and f"safe:{act.id}:{b.id}" not in f.flags
 
 
 def use(b: Body, act: Act) -> None:
@@ -244,31 +255,23 @@ def _creature(play: Play, b: Body, foes: list[Body]) -> None:
         elif act.save or act.attack:
             for f in order[:3]:
                 near = play.reaches(b, f, act) or play.gap(b, f) <= play.left(b) + _far(act)
-                having = act.target.get("having")
-                if having and not any(play.is_(f, h) for h in having):
-                    continue
-                if near and not (act.save and f"safe:{act.id}:{b.id}" in f.flags):
+                if near and usable(play, b, act, f):
                     options.append((score(play, b, f, act), "act", (act, f)))
-    plan = (
-        multi_plan(b)
-        if b.monster and not b.own_acts
-        else [[acts[0].name]] * b.summon.get("multi", 1)
-        if acts
-        else []
-    )
-    if plan:
+    for way in ways(b):
         total = 0.0
-        for names in plan:
-            values = [score(play, b, first, x) for x in acts if x.name in names and x.attack]
-            total += max(values, default=0)
-        extra = [
-            x
-            for x in acts
-            if b.monster and x.name in stat_of(b.monster).multi.get("uses", []) and ready(b, x)
-        ]
-        total += sum(score(play, b, first, x) for x in extra)
+        for st in way:
+            among = [x for x in acts if x.name in st.get("atk", st.get("use", [])) and ready(b, x)]
+            total += max((score(play, b, first, x) for x in among), default=0)
         if total:
-            options.append((total, "multi", (plan, first)))
+            options.append((total, "multi", way))
+    for act in acts:  # an action that is only a spell
+        if act.save or act.attack or act.target.get("area") or not ready(b, act):
+            continue
+        for o in act.ops():
+            if o["op"] == "cast" and not play.hushed(b):
+                best = _spell_for(play, b, o, order)
+                if best[0] > 0:
+                    options.append((best[0], "cast", (act, best[1], best[2])))
     if not b.own_acts and not play.silenced(b, "fireball"):
         options += _casting(play, b, foes, order)
     options.sort(key=lambda o: -o[0])
@@ -291,7 +294,13 @@ def _creature(play: Play, b: Body, foes: list[Body]) -> None:
             elif not b.up:
                 return
         elif kind == "multi":
-            done = _multi(play, b, what[0], order)
+            done = _multi(play, b, what, order)
+        elif kind == "cast":
+            act, sid, f = what
+            use(b, act)
+            b.flags["cast_pick"] = sid
+            play.perform(b, act, [f.id], f.pos)
+            done = True
         elif kind == "spell":
             sid, level, ids, spot = what
             if f"spell:{sid}" in b.uses:
@@ -318,8 +327,16 @@ def _creature(play: Play, b: Body, foes: list[Body]) -> None:
             return
         does = {x["op"] for x in act.ops()}
         if act.save or act.attack:
-            if not play.reaches(b, live[0], act) and not act.target.get("area"):
+            live = [f for f in live if usable(play, b, act, f)]
+            if not live or (not play.reaches(b, live[0], act) and not act.target.get("area")):
                 continue
+        elif does & {"heal", "temp"} and not does & {"damage", "condition", "do"}:
+            # a boon: for itself, not for whoever it is fighting
+            if b.hp < b.max_hp or "temp" in does:
+                b.bonus -= 1
+                use(b, act)
+                play.perform(b, act, [b.id], b.pos)
+            continue
         elif "take" in does and not does & {"do", "teleport", "heal", "temp", "cast"}:
             _slip(play, b, act, live[0])
             continue
@@ -360,17 +377,23 @@ def _far(act: Act) -> int:
     return int(max(atk.get("reach", 5), atk.get("range", 0)))
 
 
-def _multi(play: Play, b: Body, plan: list[list[str]], order: list[Body]) -> bool:
+def _multi(play: Play, b: Body, way: list[dict[str, Any]], order: list[Body]) -> bool:
+    """One way of a Multiattack, step by step. True when anything came of it."""
     acts = {x.name: x for x in play.acts_of(b)}
-    struck = False
-    for names in plan:
+    struck, left = False, list(way)
+    if b.monster and not b.own_acts:
+        struck = _swap(play, b, left, acts, order)
+    for st in left:
         live = [f for f in order if f.up]
-        if not live or not b.up:
+        if not live or not b.up or play.over():
             break
-        choices = [acts[n] for n in names if n in acts and acts[n].attack]
+        if "use" in st:
+            struck = _along(play, b, [acts[n] for n in st["use"]], st["one"], live) or struck
+            continue
+        choices = [acts[n] for n in st["atk"] if n in acts and acts[n].attack]
+        choices = [x for x in choices if ready(b, x)]
         if not choices:
             continue
-        done = False
         for f in live:
             within = [x for x in choices if play.reaches(b, f, x)]
             best = max(within, key=lambda x: score(play, b, f, x), default=None)
@@ -381,26 +404,10 @@ def _multi(play: Play, b: Body, plan: list[list[str]], order: list[Body]) -> boo
                         return True
                     continue
                 best = melee
+            use(b, best)
             play.attack(b, f, best)
-            struck = done = True
+            struck = True
             break
-        if not done:
-            break
-    if b.monster and not b.own_acts:
-        for x in stat_of(b.monster).actions:
-            if (
-                x.name in stat_of(b.monster).multi.get("uses", [])
-                and ready(b, x)
-                and b.up
-                and not play.over()
-            ):
-                live = [
-                    f for f in order if f.up and (x.target.get("area") or play.reaches(b, f, x))
-                ]
-                if live:
-                    use(b, x)
-                    play.perform(b, x, [live[0].id], live[0].pos)
-                    struck = True
     also = b.summon.get("also")
     if also in {x.id for x in play.acts_of(b)} and not play.over() and b.up:
         x = next(x for x in play.acts_of(b) if x.id == also)
@@ -408,6 +415,91 @@ def _multi(play: Play, b: Body, plan: list[list[str]], order: list[Body]) -> boo
         if live:
             play.perform(b, x, [live[0].id], live[0].pos)
     return struck
+
+
+def _along(play: Play, b: Body, acts: list[Act], one: bool, live: list[Body]) -> bool:
+    """The actions a Multiattack uses along the way: every one, or the best when it says "or"."""
+    can: list[tuple[float, Act, Body]] = []
+    for x in acts:
+        on = [
+            f
+            for f in live
+            if usable(play, b, x, f) and (x.target.get("area") or play.reaches(b, f, x))
+        ]
+        if x.always and any(o["op"] == "reel" for o in x.always):
+            on = play.held_by(b) and live[:1]
+        if on and ready(b, x):
+            can.append((max(score(play, b, on[0], x), 0.1), x, on[0]))
+    can.sort(key=lambda c: -c[0])
+    for _, x, f in can[:1] if one else can:
+        if f.up and b.up and not play.over():
+            use(b, x)
+            play.perform(b, x, [f.id], f.pos)
+    return bool(can)
+
+
+def _swap(
+    play: Play, b: Body, left: list[dict[str, Any]], acts: dict[str, Act], order: list[Body]
+) -> bool:
+    """Something better in an attack's place, where the stat block allows it: a breath, a spell."""
+    multi = stat_of(b.monster).multi
+    at = [i for i, st in enumerate(left) if "atk" in st]
+    live = [f for f in order if f.up]
+    n = multi.get("swap_n", 1)
+    if len(at) < n or not live:
+        return False
+    usual = max((score(play, b, live[0], acts[x]) for x in left[at[-1]]["atk"]), default=0.0) * n
+    best: tuple[float, Any] = (usual, None)
+    for name in multi.get("swap", []):
+        x = acts[name]
+        for f in live[:2]:
+            if usable(play, b, x, f) and (x.target.get("area") or play.reaches(b, f, x)):
+                value = _spot(play, b, x, live)[1] if x.target.get("area") else score(play, b, f, x)
+                if value > best[0]:
+                    best = (value, (x, f))
+    row = find("spells", multi.get("spell", "")) if multi.get("spell") else None
+    if row and not play.silenced(b, row["id"]):
+        s, level = spell(row["id"]), max(row["level"], multi.get("spell_level", 0))
+        f = live[0]
+        if play.gap(b, f) <= max(5, s.target.get("range", 5)) and play.cover(b, f) < 99:
+            area = s.target.get("area")
+            value = _spot(play, b, s, live)[1] if area else score(play, b, f, s, level)
+            if value > best[0]:
+                best = (value, (s, f))
+    if best[1] is None:
+        return False
+    x, f = best[1]
+    for i in reversed(at[-n:]):
+        left.pop(i)
+    if x.school:
+        play.cast(b, x.id, [f.id], level=max(x.level, multi.get("spell_level", 0)), free=True,
+                  at=f.pos)  # fmt: skip
+    else:
+        use(b, x)
+        play.perform(b, x, [f.id], f.pos)
+    return True
+
+
+def _spell_for(
+    play: Play, b: Body, o: dict[str, Any], order: list[Body]
+) -> tuple[float, str, Body]:
+    """Which of the spells an action names is worth casting now, and on whom."""
+    best: tuple[float, str, Body] = (0.0, "", order[0])
+    for name in o["spells"]:
+        row = find("spells", name)
+        if row is None or (spell(row["id"]).concentration and b.conc):
+            continue
+        s = spell(row["id"])
+        if s.attack or s.save:
+            for f in order[:3]:
+                if play.gap(b, f) <= max(5, s.target.get("range", 5)) and play.cover(b, f) < 99:
+                    value = score(play, b, f, s, max(s.level, o.get("level", 0)))
+                    if value > best[0]:
+                        best = (value, s.id, f)
+        elif s.target.get("who") == "ally" and s.always and not play.eff(b, s.name):
+            if best[0] < 4:
+                best = (4.0, s.id, order[0])
+    return best
 
 
 def _levels(play: Play, b: Body, sid: str) -> int | None:
@@ -581,6 +673,8 @@ def legendary(play: Play, b: Body) -> None:
     best: tuple[float, Act | None, Body | None] = (0.0, None, None)
     for act in acts:
         for f in foes[:2]:
+            if not usable(play, b, act, f):
+                continue
             value = (
                 score(play, b, f, act)
                 if act.save or act.attack

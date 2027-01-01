@@ -1027,6 +1027,7 @@ def long_rest(sheet: dict[str, Any]) -> dict[str, Any]:
     if sheet.get("dead"):
         return sheet
     sheet["lasting"] = [e for e in sheet["lasting"] if e.get("rounds", 0) > 4800]
+    sheet.pop("max_lost", None)
     sheet["hp"] = effective_max(sheet)
     sheet["temp"] = 0
     sheet["hit_dice"] = dict(levels(sheet))

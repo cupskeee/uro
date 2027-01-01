@@ -301,8 +301,9 @@ class Fifth:
             for _ in range(min(days, 10)):
                 new = ch.long_rest(new)
         elif new.get("monster"):
-            new["hps"] = [new["max_hp"]] * len(new.get("hps", [1]))
-            new["hp"], new["uses"] = new["max_hp"], {}
+            # time mends the hurt, not the dead
+            new["hps"] = [new["max_hp"] if n > 0 else 0 for n in new.get("hps", [1])]
+            new["hp"], new["uses"] = max(new["hps"]), {}
         return new if new != sheet else None
 
     # --- choices ---------------------------------------------------------------------------
@@ -727,7 +728,7 @@ class Fifth:
         st = _fight(state)
         play = fg.Play.__new__(fg.Play)
         play.st = st
-        if play.over() or st.round > 100:
+        if play.over() or _long(st):
             return None
         return st.bodies[st.order[st.turn]].owner
 
@@ -764,6 +765,7 @@ class Fifth:
         play = fg.Play(_fight(state), rng)
         b = play.b(play.st.order[play.st.turn])
         ended = True
+        play.st.steered = play.st.steered or not (action.data.get("auto") or b.hp <= 0)
         if b.hp <= 0:
             play.death_save(b)
             if b.up:  # a 20: up at the start of the turn, with the whole of it to take
@@ -854,7 +856,7 @@ class Fifth:
     def is_over(self, state: EncounterState) -> EncounterOutcome | None:
         play = fg.Play(_fight(state), Rng(0))
         teams = play.teams_up()
-        if len(teams) > 1 and play.st.round <= 100:
+        if len(teams) > 1 and not _long(play.st):
             return None
         groups: dict[str, list[Body]] = {}
         for b in play.st.bodies.values():
@@ -975,6 +977,9 @@ class Fifth:
             if (b.dead or b.out) and b.sheet.get("monster") and not b.summoner:
                 xp[b.team] = xp.get(b.team, 0) + int(table("monsters")[b.sheet["monster"]]["xp"])
         for actor_id in sorted(pcs & set(final)):
+            self._after(final[actor_id], any(
+                b.up and b.team == teams[actor_id] for b in st.bodies.values()
+            ))  # fmt: skip
             if final[actor_id]["dead"] or not final[actor_id].get("classes"):
                 continue
             won = teams[actor_id] == outcome.winner_team
@@ -984,6 +989,18 @@ class Fifth:
                 final[actor_id], Award(data={"xp": gained, "wins": int(won)})
             )
         return final
+
+    def _after(self, sheet: Sheet, friends: bool) -> None:
+        """What becomes of someone left dying: a friend steadies them, or the dice decide."""
+        if not sheet.get("classes") or sheet["dead"] or sheet["hp"] > 0:
+            return
+        rng, good, ill = ch.dice_for(sheet), 0, 0
+        while not friends and good < 3 and ill < 3:
+            roll = rng.d20()
+            good += 3 if roll == 20 else roll >= 10
+            ill += 2 if roll == 1 else roll < 10
+        sheet["dead"] = ill >= 3 and good < 3
+        sheet["hp"] = 0 if sheet["dead"] else 1  # a few hours later, awake
 
     def fight_view(self, state: EncounterState) -> dict[str, Any]:
         """The ground and who stands where: only what everyone at the table can see."""
@@ -1063,6 +1080,12 @@ class Fifth:
                 "reach": [list(c) for c in play.reachable(now, play.left(now))][:420],
             }
         return view
+
+
+def _long(st: fg.Fight) -> bool:
+    """A fight no one can win ends undecided, while the survivors can still be named: an automatic
+    one is given 200 turns in all by the engine, and a crowd takes them fast."""
+    return st.round > 100 or (not st.steered and st.taken >= 190)
 
 
 def _plain(slugged: str) -> str:

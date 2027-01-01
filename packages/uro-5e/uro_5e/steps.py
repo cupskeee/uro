@@ -695,24 +695,29 @@ def _offhand(play: Play, b: Body, t: Body, data: dict[str, Any]) -> None:
 
 
 def _creature_attack(play: Play, b: Body, t: Body, data: dict[str, Any]) -> None:
-    from uro_5e.planner import _multi, multi_plan
+    from uro_5e.planner import _multi, ways
 
     acts = [x for x in play.acts_of(b) if x.attack]
     if not acts:
         raise Refused("this shape has no attack")
     _action(b)
-    plan = (
-        multi_plan(b)
-        if b.monster and not b.own_acts
-        else [[acts[0].name]] * b.summon.get("multi", 1)
-    )
+    among = ways(b) or [[{"atk": [x.name for x in acts]}]]
+    way = among[0]
     if data.get("weapon"):
-        plan = [[x.name for x in acts if x.id == data["weapon"]]] * max(1, len(plan))
+        named = [x.name for x in acts if x.id == data["weapon"]]
+        if not named:
+            raise Refused(f"this shape has no {data['weapon']!r}")
+        # the way that has it, with nothing else put in its place
+        way = [{"atk": named}]
+        for w in among:
+            if any(named[0] in st.get("atk", []) for st in w):
+                way = w
+                break
     if (
         not _multi(
             play,
             b,
-            plan or [[x.name for x in acts]],
+            way,
             [t, *[f for f in play.foes(b) if f.id != t.id]],
         )
         and b.up
