@@ -26,7 +26,7 @@ from uro_5e.compile import Act, spell
 from uro_5e.compile import monster as stat_of
 from uro_5e.content import class_spells, cr_value, table
 from uro_5e.fight import SMITES, Play, Refused, attack_count
-from uro_5e.items import item
+from uro_5e.items import Item, item
 
 BONUS_USES = (
     "rage",
@@ -280,10 +280,21 @@ def legal(play: Play, b: Body) -> list[ActionSpec]:
             out.append(ActionSpec(kind="offhand", targets=foes))
         for name, n in b.sheet.get("pack", {}).items():
             it = item(name)
-            if n > 0 and it and it.one_use and b.bonus > 0 and not b.form:
-                out.append(ActionSpec(kind=f"item:{name}", targets=allies))
+            if not (n > 0 and it and it.one_use) or b.form:
+                continue
+            scroll = it.category == "Scroll"
+            if (b.action if scroll else b.bonus) > 0:
+                who_ = [*foes, *allies] if scroll else allies
+                out.append(ActionSpec(kind=f"item:{name}", targets=who_))
         for name in b.sheet.get("items", []):
             it = item(name)
+            if it and it.active and _holds(b, name):
+                free = it.active["cost"] == "free"
+                room = free or (b.bonus if it.active["cost"] == "bonus" else b.action) > 0
+                if room and b.sheet.get("charges", {}).get(name, it.charges or 1) > 0:
+                    targets = foes if it.active.get("foe") else []
+                    if targets or not it.active.get("foe"):
+                        out.append(ActionSpec(kind=f"item:{name}", targets=targets))
             if (it and it.spells and b.action > 0 and _holds(b, name)) and b.sheet.get(
                 "charges", {}
             ).get(name, it.charges) >= min(it.spells.values()):
@@ -1254,6 +1265,56 @@ def _use(play: Play, b: Body, key: str, target: str | None, data: dict[str, Any]
             play.hurt(f, [(total // (2 if ok else 1), kind)], b, magic=True)
 
 
+def _scroll(
+    play: Play, b: Body, name: str, it: Item, target: str | None, data: dict[str, Any]
+) -> None:
+    """A Spell Scroll: for one who has the spell on a list of their own, and a check if it is of a
+    higher level than they can cast. Spent either way."""
+    s = spell(next(iter(it.spells)))
+    lists = [c for c in ch.levels(b.sheet) if c in ch.CASTING and s.id in class_spells(c)]
+    if not lists:
+        raise Refused("that scroll is unreadable to you")
+    if s.cost not in ("action", "bonus") or play.hushed(b):
+        raise Refused(f"{s.name} can't be read in a fight now")
+    ids, at = _aim(play, b, s, s.level, target, data)
+    _action(b, magic=True) if s.cost == "action" else _bonus(b)
+    b.sheet["pack"][name] -= 1
+    play.say(f"{b.id} reads {it.name}")
+    top = max(ch.known_spells(c, ch.levels(b.sheet)[c])[2] for c in lists)
+    if s.level > top and not play.check(b, ch.CASTING[lists[0]], 10 + s.level):
+        play.say("the words come to nothing")
+        return
+    b.flags["item"] = [it.dc, it.to_hit]
+    play.cast(b, s.id, ids, free=True, at=at, opts={"choice": data.get("choice", "")})
+    b.flags.pop("item", None)
+
+
+def _set_going(play: Play, b: Body, name: str, it: Item, target: str | None) -> None:
+    """An item that is switched on, or set on someone."""
+    charges = b.sheet.setdefault("charges", {})
+    if it.charges and charges.get(name, it.charges) <= 0:
+        raise Refused(f"{it.name} has nothing left until dawn")
+    how = it.active
+    t = _target(play, b, target) if how.get("foe") else b
+    if "act" in how:
+        act = Act(id=it.id, name=it.name, **how["act"])
+        if not play.approach(b, t, act):
+            raise Refused("they are out of reach")
+    if how["cost"] != "free":
+        _action(b, magic=True) if how["cost"] == "action" else _bonus(b)
+    if it.charges:
+        charges[name] = charges.get(name, it.charges) - 1
+    play.say(f"{b.id} uses {it.name}")
+    if "act" in how:
+        play.perform(b, act, [t.id])
+    elif "ops" in how:
+        play.apply(how["ops"], b, t, Act(id=it.id, name=it.name))
+    else:
+        mods = [{**m, "by": b.id} if m.get("by") == "me" else m for m in how.get("mods", [])]
+        got = play.lend(b, t, it.name, mods, _rounds(how["rounds"]))
+        got.conditions = list(how.get("conditions", []))
+
+
 def _intervene(play: Play, b: Body, target: str | None, data: dict[str, Any]) -> None:
     """Divine Intervention: any cleric spell of level 5 or lower, for nothing."""
     sid = str(data.get("spell") or "mass-cure-wounds")
@@ -1275,6 +1336,9 @@ def _item(play: Play, b: Body, name: str, target: str | None, data: dict[str, An
     if it.one_use:
         if b.sheet.get("pack", {}).get(name, 0) <= 0:
             raise Refused(f"you have no {it.name}")
+        if it.category == "Scroll":
+            _scroll(play, b, name, it, target, data)
+            return
         if who.id != b.id and not play.approach(b, who, weapon_act(b, "unarmed")):
             raise Refused("they are out of reach")
         _bonus(b)
@@ -1286,7 +1350,8 @@ def _item(play: Play, b: Body, name: str, target: str | None, data: dict[str, An
         if it.use:
             play.apply(it.use, b, who, fake)
         for sid in list(it.spells)[:1]:
-            play.cast(b, sid, [who.id], free=True)
+            level = it.levels.get(sid, 0)
+            play.cast(b, sid, [who.id], level=level, free=True, opts={"unheld": True})
         if not it.use and not it.spells:
             play.say(it.text)
         return
@@ -1294,6 +1359,9 @@ def _item(play: Play, b: Body, name: str, target: str | None, data: dict[str, An
         raise Refused(f"you have no {it.name}")
     if not _holds(b, name):
         raise Refused(f"{it.name} works only for someone attuned to it")
+    if it.active and not data.get("spell"):
+        _set_going(play, b, name, it, target)
+        return
     charges = b.sheet.setdefault("charges", {})
     left = charges.get(name, it.charges)
     pick = str(data.get("spell") or next(iter(it.spells), ""))

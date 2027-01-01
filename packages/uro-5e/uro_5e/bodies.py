@@ -118,7 +118,9 @@ class Body(BaseModel):
         return not (self.dead or self.fled or self.gone)
 
     def mod(self, ability: str) -> int:
-        return (self.abilities.get(ability, 10) - 10) // 2
+        lent = [m["v"] for e in self.effects for m in e.mods
+                if m["k"] == "score" and m["ability"] == ability]  # fmt: skip
+        return (max([self.abilities.get(ability, 10), *lent]) - 10) // 2
 
     def has(self, feature: str) -> bool:
         return feature in self.traits
@@ -647,14 +649,14 @@ def weapon_act(body: Body, weapon_id: str, *, offhand: bool = False, thrown: boo
     if "archery" in sheet["style"] and not melee:
         bonus += 2
     extra: list[dict[str, Any]] = []
+    changed: dict[str, Any] = {}
     for it in worn(sheet):
-        fits = it.weapon and (
-            it.weapon in ("any", weapon_id) or weapon_id in it.weapon or "any" in it.weapon
-        )
-        if fits and weapon_id == sheet.get("wielded"):
+        if it.suits(weapon_id) and (it.damage or weapon_id == sheet.get("wielded")):
             bonus += it.plus
-            flat += it.plus
-            extra += [{**o, "weapon": True} for o in it.hit]
+            flat += it.plus + it.damage
+            kind = w["type"].lower()
+            extra += [{**o, "type": kind if o["type"] == "same" else o["type"]} for o in it.hit]
+            changed |= it.attack
     reach = 10 if "Reach" in props else 5
     rng = re.search(r"Range (\d+)/(\d+)", props)
     can_throw = "Thrown" in props
@@ -674,6 +676,7 @@ def weapon_act(body: Body, weapon_id: str, *, offhand: bool = False, thrown: boo
             # thrown, it is held in one hand
             "thrown": dice(one_hand, flat) if both and can_throw else "",
             "mastery": w["mastery"].lower() if weapon_id in sheet["masteries"] else "",
+            **changed,
         },
         hit=[
             {"op": "damage", "dice": dice(die, flat), "type": w["type"].lower(), "weapon": True},

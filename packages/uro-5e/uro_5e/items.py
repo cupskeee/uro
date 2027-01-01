@@ -14,7 +14,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from uro_5e.compile import CONDITIONS, DAMAGE, clean, number, read
-from uro_5e.content import find, rows, slug
+from uro_5e.content import find, rows, slug, table
 
 Mod = dict[str, Any]
 _AB = {"Strength": "str", "Dexterity": "dex", "Constitution": "con", "Intelligence": "int",
@@ -41,12 +41,28 @@ class Item(BaseModel):
     dc: int = 0  # 0: the bearer's own
     to_hit: int = 0
     one_use: bool = False
+    damage: int = 0  # added to damage alone, whatever carries it (Bracers of Archery)
+    attack: dict[str, Any] = Field(default_factory=dict)  # what it changes of its weapon's attack
+    # switched on or set off: {cost: bonus|action|free, rounds, mods, hit} or {cost, act}, on `foe`s
+    active: dict[str, Any] = Field(default_factory=dict)
     use: list[dict[str, Any]] = Field(default_factory=list)
     text: str = ""
 
     @property
     def mechanical(self) -> bool:
-        return bool(self.mods or self.plus or self.hit or self.spells or self.use)
+        return bool(
+            self.mods or self.plus or self.hit or self.spells or self.use or self.active
+            or self.damage
+        )  # fmt: skip
+
+    def suits(self, weapon_id: str) -> bool:
+        """Whether its gifts go with this weapon ("Any Melee Weapon", "Longbow or Shortbow")."""
+        row = table("weapons").get(weapon_id)
+        if not self.weapon or row is None:
+            return False
+        if self.weapon.startswith("any"):
+            return "melee" not in self.weapon or "Melee" in row["group"]
+        return weapon_id in [slug(w) for w in re.split(r",? or |, ", self.weapon)]
 
 
 def _item(row: dict[str, Any], plus: int = 0, kind: str = "") -> Item:
@@ -57,8 +73,11 @@ def _item(row: dict[str, Any], plus: int = 0, kind: str = "") -> Item:
         it.weapon = row["detail"].lower() or "any"
     if row["category"] == "Armor":
         it.armor = row["detail"].lower() or "any"
+    if "magic Quarterstaff" in text:
+        it.weapon = "quarterstaff"
     for s in re.split(r"(?<=\.)\s+", text):
-        _steady(it, s)
+        if row["category"] == "Potion" or not _SWITCHED.search(s):
+            _steady(it, s)
     _charges(it, text)
     _casts(it, text)
     if row["category"] == "Potion":
@@ -74,7 +93,170 @@ def _item(row: dict[str, Any], plus: int = 0, kind: str = "") -> Item:
         it.mods = []
     if kind and "giant-strength" in it.id:
         it.mods = [{"k": "score", "ability": "str", "v": _GIANT.get(kind, 21)}]
+        if it.one_use:
+            it.use, it.mods = [_boon(600, *it.mods)], []
+    if hand := by_hand(it, kind):
+        return it.model_copy(update=hand)
     return it
+
+
+# what an item gives only when it is set going, or only for a while, isn't a steady gift
+_SWITCHED = re.compile(
+    r"(?:Magic|Bonus) action|\bexpend|for \d+ (?:minute|hour)|\buntil\b|^If you do|^During this|"
+    r"^In an area|^While (?:the \w+ is ablaze|that property)",
+)
+
+
+def _boon(rounds: int, *mods: Mod) -> dict[str, Any]:
+    return {"op": "mod", "mods": list(mods), "until": {"kind": "rounds", "rounds": rounds}}
+
+
+def _resist(*types: str, k: str = "resist") -> list[Mod]:
+    return [{"k": k, "type": t} for t in types]
+
+
+_BPS = ("bludgeoning", "piercing", "slashing")
+_IOUN: dict[str, Mod] = {
+    "strength": {"k": "score_up", "ability": "str", "v": 2},
+    "agility": {"k": "score_up", "ability": "dex", "v": 2},
+    "fortitude": {"k": "score_up", "ability": "con", "v": 2},
+    "intellect": {"k": "score_up", "ability": "int", "v": 2},
+    "insight": {"k": "score_up", "ability": "wis", "v": 2},
+    "leadership": {"k": "score_up", "ability": "cha", "v": 2},
+    "protection": {"k": "ac", "v": 1},
+}
+
+
+def _extra(dice: str, kind: str, **more: Any) -> dict[str, Any]:
+    return {"op": "damage", "dice": dice, "type": kind, **more}
+
+
+def by_hand(it: Item, kind: str) -> dict[str, Any]:
+    """Items whose words no pattern tells apart: switched on, of a chosen kind (`ring@cold`), only
+    on a 20, only when thrown. Dice and numbers are the text's own (`tests/test_items.py`)."""
+    chosen = kind if kind in (*_BPS, "acid", "cold", "fire", "force", "lightning", "necrotic",
+                              "poison", "psychic", "radiant", "thunder") else "fire"  # fmt: skip
+    undead = {"kinds": ["fiend", "undead"]}
+    once = {"charges": 1, "regain": "all"}
+    fixed: dict[str, dict[str, Any]] = {
+        "ioun-stone": {"mods": [_IOUN[kind]] if kind in _IOUN else []},
+        "ring-of-resistance": {"mods": _resist(chosen)},
+        "armor-of-resistance": {"mods": _resist(chosen)},
+        "dragon-scale-mail": {"mods": _resist(chosen)},
+        "potion-of-resistance": {"use": [_boon(600, *_resist(chosen))]},
+        "potion-of-invulnerability": {"use": [_boon(10, *_resist("all"))]},
+        "potion-of-heroism": {"use": [{"op": "temp", "dice": "10"}]},
+        "potion-of-vitality": {"use": [{"op": "cure", "names": ["poisoned"]}, {"op": "rested"}]},
+        "elixir-of-health": {
+            "use": [{"op": "cure", "names": ["blinded", "deafened", "paralyzed", "poisoned"]}]
+        },
+        "armor-of-invulnerability": {
+            "mods": _resist(*_BPS),
+            "active": {"cost": "action", "rounds": 100, "mods": _resist(*_BPS, k="immune")},
+            **once,
+        },
+        "boots-of-speed": {
+            "active": {"cost": "bonus", "rounds": 100, "mods": [{"k": "speed_mult", "v": 2}]},
+            **once,
+        },
+        "boots-of-striding-and-springing": {"mods": []},
+        "robe-of-scintillating-colors": {"mods": [], "spells": {}},
+        "winged-boots": {
+            "active": {"cost": "action", "rounds": 600, "mods": [{"k": "fly", "v": 30}]},
+        },
+        "broom-of-flying": {
+            "mods": [],
+            "active": {"cost": "action", "rounds": 14400, "mods": [{"k": "fly", "v": 50}]},
+        },
+        "ring-of-invisibility": {
+            "active": {"cost": "action", "rounds": 14400, "conditions": ["invisible"]},
+        },
+        "animated-shield": {
+            "active": {"cost": "bonus", "rounds": 10, "mods": [{"k": "ac", "v": 2}]},
+        },
+        "flame-tongue": {
+            "hit": [],
+            "active": {
+                "cost": "bonus",
+                "rounds": 14400,
+                "mods": [{"k": "extra", "dice": "2d6", "type": "fire", "when": "weapon"}],
+            },
+        },
+        "oathbow": {
+            "hit": [],
+            "active": {
+                "cost": "free",
+                "foe": True,
+                "rounds": 14400,
+                "mods": [
+                    {"k": "extra_from_source", "dice": "3d6", "type": "piercing"},
+                    {"k": "adv_vs", "by": "me"},
+                ],
+            },
+            **once,
+        },
+        "periapt-of-health": {
+            "mods": [{"k": "adv", "on": "save_vs:poisoned"}],
+            "active": {"cost": "action", "ops": [{"op": "heal", "dice": "2d4+2"}]},
+            **once,
+        },
+        "wand-of-paralysis": {
+            "active": {
+                "cost": "action",
+                "foe": True,
+                "act": {
+                    "target": {"range": 60, "count": 1},
+                    "save": {"ability": "con", "dc": 15},
+                    "fail": [
+                        {
+                            "op": "condition",
+                            "name": "paralyzed",
+                            "save_ends": "each",
+                            "until": {"kind": "rounds", "rounds": 10},
+                        }
+                    ],
+                },
+            },
+        },
+        "necklace-of-fireballs": {"spells": {"fireball": 1}, "charges": 6, "most": 6, "dc": 15},
+        "defender": {"mods": []},
+        "dwarven-thrower": {
+            "hit": [_extra("1d8", "force", thrown=True)],
+            "attack": {"kind": "both", "range": 20, "long": 60},
+        },
+        "mace-of-disruption": {"hit": [_extra("2d6", "radiant", **undead)]},
+        "holy-avenger": {"hit": [_extra("2d10", "radiant", **undead)]},
+        "vicious-weapon": {"hit": [_extra("2d6", "same")]},
+        "sword-of-life-stealing": {"hit": [_extra("15", "necrotic", on_crit=True)]},
+        "vorpal-sword": {"mods": [], "hit": [_extra("30", "slashing", on_crit=True)]},
+        "bracers-of-archery": {"weapon": "longbow or shortbow", "damage": 2},
+        "ring-of-free-action": {
+            "mods": [
+                {"k": "free_move"},
+                {"k": "condition_immune", "name": "paralyzed"},
+                {"k": "condition_immune", "name": "restrained"},
+            ]
+        },
+        "periapt-of-wound-closure": {"mods": [{"k": "death_floor", "v": 10}]},
+        "stone-of-good-luck-luckstone": {"mods": [{"k": "check", "v": 1}, {"k": "save", "v": 1}]},
+    }
+    if it.id == "spell-scroll":
+        return _scroll(kind)
+    return fixed.get(it.id, {})
+
+
+def _scroll(spell_id: str) -> dict[str, Any]:
+    """A Spell Scroll of one spell: its save DC and attack bonus go by the spell's level."""
+    row = table("spells").get(spell_id)
+    if row is None:
+        return {}
+    dc, hit = {0: (13, 5), 1: (13, 5), 2: (13, 5), 3: (15, 7), 4: (15, 7), 5: (17, 9), 6: (17, 9),
+               7: (18, 10), 8: (18, 10), 9: (19, 11)}[row["level"]]  # fmt: skip
+    return {"name": f"Scroll of {row['name']}", "one_use": True, "spells": {spell_id: 0},
+            "dc": dc, "to_hit": hit}  # fmt: skip
+
+
+_YOURS = re.compile(r"\b[Yy]ou (?:also )?(?:have|gain|are)\b|^When you drink")
 
 
 def _charges(it: Item, text: str) -> None:
@@ -160,14 +342,14 @@ def _steady(it: Item, s: str) -> None:
     if m := re.search(
         rf"(Resistance|Immunity) to ((?:{DAMAGE})(?:(?:, | and |, and )(?:{DAMAGE}))*) damage", s
     ):
-        for t in re.findall(DAMAGE, m[2]):
+        for t in re.findall(DAMAGE, m[2]) if _YOURS.search(s[: m.end()]) else []:
             add({"k": "resist" if m[1] == "Resistance" else "immune", "type": t.lower()})
     if m := re.search(
         rf"Immunity to the ((?:{CONDITIONS})(?:(?:, | and |, and )(?:{CONDITIONS}))*) condition", s
     ):
-        for c in re.findall(CONDITIONS, m[1]):
+        for c in re.findall(CONDITIONS, m[1]) if _YOURS.search(s[: m.end()]) else []:
             add({"k": "condition_immune", "name": c.lower()})
-    if m := re.search(r"[Yy]our (?:Speed|walking speed) (?:increases by|becomes) (\d+)", s):
+    if m := re.search(r"[Yy]our (?:Speed|walking speed) increases by (\d+)", s):
         add({"k": "speed", "v": int(m[1])})
     if re.search(r"[Yy]our Speed is doubled|double your Speed", s):
         add({"k": "speed_mult", "v": 2})

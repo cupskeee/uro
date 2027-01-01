@@ -42,3 +42,8 @@ CR_VALUE = {"0": 0.0, "1/8": 0.125, "1/4": 0.25, "1/2": 0.5}
 
 def cr_value(cr: str) -> float:
     return CR_VALUE[cr] if cr in CR_VALUE else float(cr)
+
+
+def thing(name: str) -> str:
+    """The id of something carried, with its kind when it has one: `spell-scroll@fireball`."""
+    return "@".join(slug(part) for part in name.split("@"))

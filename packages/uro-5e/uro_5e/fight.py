@@ -600,9 +600,12 @@ class Play:
         """One attack roll and what follows. True on a hit."""
         opts = opts or {}
         atk = act.attack or {}
-        if atk.get("thrown") and self.gap(a, t) > atk.get("reach", 5):
+        far = atk.get("kind") == "both" and self.gap(a, t) > atk.get("reach", 5)
+        if (far and atk.get("thrown")) or any(o.get("thrown") for o in act.hit):
             act = act.model_copy(deep=True)
-            act.hit[0]["dice"] = atk["thrown"]
+            if far and atk.get("thrown"):
+                act.hit[0]["dice"] = atk["thrown"]
+            act.hit = [o for o in act.hit if far or not o.get("thrown")]
         dist = self.gap(a, t)
         melee_reach = atk.get("reach", 5) if atk["kind"] in ("melee", "both") else 0
         ranged = atk["kind"] == "ranged" or (atk["kind"] == "both" and dist > melee_reach)
@@ -1247,6 +1250,8 @@ class Play:
                 continue
             if o.get("charge") and a.flags.get("charged", 0) < o["charge"]:
                 continue
+            if (o.get("on_crit") and not crit) or t.kind not in o.get("kinds", [t.kind]):
+                continue
             expr = o["dice"]
             if (other := o.get("instead")) and (
                 (other.get("if_advantage") and adv)
@@ -1778,7 +1783,7 @@ class Play:
             t.hp = min(t.hp, t.max_hp)
         if e.spell in ("polymorph", "true-polymorph", "shapechange", "animal-shapes") and t.form:
             self.revert(t)
-        if e.name == "Haste":
+        if e.name == "Haste" and e.conc:  # a potion's leaves no lethargy
             self.afflict(t, "incapacitated", t, {"kind": "end", "whose": "target"}, name="Lethargy")
 
     def hold(self, a: Body, act: Act, level: int, targets: list[str], **more: Any) -> None:
@@ -1997,6 +2002,11 @@ class Play:
         if pick and (among == "skill" or pick in among):
             m[by] = f"check:{pick}" if by == "on" and m["k"] in ("adv", "dis") else pick
         return m
+
+    def op_rested(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        t.exhaustion = 0
 
     def op_goodberry(
         self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
@@ -3030,6 +3040,8 @@ class Play:
         """A spell, once it's paid for."""
         opts = opts or {}
         act = spell(spell_id)
+        if opts.get("unheld"):  # a potion's spell: nobody concentrates on it
+            act = act.model_copy(update={"concentration": False})
         self.burst = None
         level = max(level, act.level)
         a.flags["casting_level"] = level
@@ -3853,6 +3865,7 @@ class Play:
         adv, dis = self.lean(b, "death")
         roll, _ = self.d20(b, adv, dis)
         good = next((m["v"] for m in b.passive if m["k"] == "death_good"), 20)
+        roll = max([roll, *(m["v"] for m in b.passive if m["k"] == "death_floor")])
         bonus = self.plus(b, "save", "death") - 2 * b.exhaustion
         self.show(
             b, "death save", [roll], bonus, 10, "success" if roll + bonus >= 10 else "failure"

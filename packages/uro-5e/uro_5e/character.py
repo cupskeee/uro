@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from uro_core.rulesets.base import CharSpecError, SpecProblem
 from uro_core.rulesets.rng import Rng
 
-from uro_5e.content import class_spells, find, rows, slug, table
+from uro_5e.content import class_spells, find, rows, slug, table, thing
 
 ABILITIES = ("str", "dex", "con", "int", "wis", "cha")
 Ability = Literal["str", "dex", "con", "int", "wis", "cha"]
@@ -595,7 +595,8 @@ def build(spec: Spec, rng: Rng) -> dict[str, Any]:
         if w not in table("weapons"):
             raise bad("weapons", f"{w!r}: not a weapon")
     for item in spec.items:
-        if not (find("magic_items", item) or find("gear", item)):
+        base = thing(item).partition("@")[0]
+        if not (find("magic_items", base) or find("gear", base)):
             raise bad("items", f"{item!r}: not a thing the rules know")
     sheet: dict[str, Any] = {
         "kind": "character", "classes": classes, "species": species, "lineage": lineage,
@@ -604,7 +605,7 @@ def build(spec: Spec, rng: Rng) -> dict[str, Any]:
         "style": [], "masteries": [], "metamagic": [], "invocations": [], "initiate": [],
         "cantrips": [], "prepared": [], "armor": armor,
         "shield": kit.get("shield", False) if spec.shield is None else spec.shield,
-        "weapons": weapons, "wielded": weapons[0], "items": [slug(i) for i in spec.items],
+        "weapons": weapons, "wielded": weapons[0], "items": [thing(i) for i in spec.items],
         "attuned": [], "pack": {"potion-of-healing": 1}, "gold": kit["gold"],
         "xp": XP[sum(classes.values()) - 1], "wins": 0, "levels_ready": 0,
         "temp": 0, "exhaustion": 0, "inspiration": species == "human", "conditions": [], "lasting": [],

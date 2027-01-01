@@ -41,7 +41,7 @@ from uro_5e.bodies import (
     weapon_act,
 )
 from uro_5e.compile import spell
-from uro_5e.content import class_spells, find, slug, table
+from uro_5e.content import class_spells, find, slug, table, thing
 from uro_5e.items import item
 
 Sheet = dict[str, Any]
@@ -466,7 +466,7 @@ class Fifth:
             ch.together(new)
             return new
         if choice_id == "use":
-            return self._drink(new, slug(str(answer.get("item", ""))))
+            return self._drink(new, thing(str(answer.get("item", ""))))
         raise ch.bad("choice_id", "no such choice")
 
     def _equip(self, new: Sheet, answer: dict[str, Any]) -> Sheet:
@@ -481,15 +481,15 @@ class Fifth:
         if "shield" in answer:
             new["shield"] = bool(answer["shield"])
         if "add" in answer:
-            thing = slug(str(answer["add"]))
-            if thing in table("weapons"):
-                new["weapons"].append(thing)
-            elif thing in table("armor") and thing != "shield":
-                new["armor"] = thing
-            elif (it := item(thing)) is not None and it.one_use:
-                new["pack"][thing] = new["pack"].get(thing, 0) + 1
-            elif it is not None or find("gear", thing):
-                new["items"].append(thing)
+            new_id = thing(str(answer["add"]))
+            if new_id in table("weapons"):
+                new["weapons"].append(new_id)
+            elif new_id in table("armor") and new_id != "shield":
+                new["armor"] = new_id
+            elif (it := item(new_id)) is not None and it.one_use:
+                new["pack"][new_id] = new["pack"].get(new_id, 0) + 1
+            elif it is not None or find("gear", new_id):
+                new["items"].append(new_id)
             else:
                 raise ch.bad("add", f"{answer['add']!r}: not a thing the rules know")
         if "drop" in answer:
