@@ -742,7 +742,12 @@ def play(
                     cid, _, raw = intent[8:].strip().partition(" ")
                     try:
                         view = await answer_character_choice(
-                            store, campaign, PARTICIPANT, cid, json.loads(raw) if raw else {}
+                            store,
+                            campaign,
+                            PARTICIPANT,
+                            cid,
+                            json.loads(raw) if raw else {},
+                            on_days=engine.rest,
                         )
                         left = ", ".join(c.id for c in view.choices) or "none"
                         typer.echo(f"  · answered {cid}; choices left: {left}")

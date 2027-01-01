@@ -18,6 +18,7 @@ This is a composition module (it resolves rulesets through the registry), outsid
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -30,6 +31,7 @@ from uro_core.domain.events import (
     sheet_updated,
 )
 from uro_core.domain.ids import new_id
+from uro_core.errors import StaleStateError
 from uro_core.pipeline.encounter import still_held
 from uro_core.ports.projections import EngineStore
 from uro_core.providers.base import Message
@@ -41,7 +43,7 @@ from uro_core.rulesets.base import (
     Ruleset,
     Sheet,
     SpecProblem,
-    answer_choice,
+    answered,
     build_character,
     check_holdings,
     creation_guidance,
@@ -530,18 +532,59 @@ class ChoiceError(ValueError):
     """An answer that can't be taken now (D-113): the character changed meanwhile."""
 
 
+async def _someone_near(
+    store: EngineStore, campaign: Campaign, ruleset: Ruleset, target: str
+) -> tuple[dict[str, Sheet | None], dict[str, Sheet]]:
+    """Whom an answer may be for (D-154), with their sheet as stored and as the ruleset is given
+    it: another character of this campaign, or someone alive whom the last turn left there, in no
+    fight. Refuses anyone else."""
+    branch = campaign.branch_id
+
+    def no(why: str) -> CharSpecError:
+        return CharSpecError([SpecProblem(loc=["answer", "target"], message=why)])
+
+    actor = await store.get_actor(branch, target)
+    last = await store.recent_beats(branch, 1)
+    scene = last[-1].scene if last else None
+    here = target in await store.campaign_pcs(campaign.campaign_id) or (
+        scene is not None and target in scene.present
+    )
+    if actor is None or actor.status == "dead" or not here:
+        raise no("they aren't with you")
+    for started, log in await store.open_encounters(branch):
+        if target in still_held(ruleset, started, log):
+            raise no("they are in a fight")
+    sheet = await store.get_sheet(branch, target)
+    if sheet is not None:
+        return {target: sheet}, {target: sheet}
+    data, threat = await store.actor_spec(branch, target)
+    try:
+        built = build_character(ruleset, CharSpec(data=data, threat=threat), Rng(0))
+    except CharSpecError:  # a spec written for another game
+        built = build_character(ruleset, CharSpec(threat=threat), Rng(0))
+    return {target: None}, {target: built}
+
+
 async def answer_character_choice(
     store: EngineStore,
     campaign: Campaign,
     participant_id: str,
     choice_id: str,
     answer: dict[str, Any],
+    *,
+    on_days: Callable[[Campaign, int, str], Awaitable[Any]] | None = None,
 ) -> CharacterView:
     """Answer one of the choices the ruleset left on a participant's character (D-113): the
     ruleset checks the answer and returns the new sheet, committed as `SheetUpdated` only if the
-    sheet hasn't changed since it was read (`amend_sheet`). Not a beat: no turn, no narration. A
+    sheet hasn't changed since it was read. Not a beat: no turn, no narration. A
     refused answer or a choice that isn't pending raises `CharSpecError`; a sheet that changed
-    meanwhile, `ChoiceError`; no PC, KeyError."""
+    meanwhile, `ChoiceError`; no PC, KeyError.
+
+    An answer may name someone it is for (`target`, an actor id): a ruleset that reads others is
+    given their sheet and may change it for the better (D-154). One that takes days hands them to
+    `on_days(campaign, days, actor_id)` (`Engine.rest`), which a caller with an engine passes;
+    without it the clock alone moves. At a table of several the clock stays: one player's night
+    isn't everyone's (D-77)."""
     if not isinstance(answer, dict):
         raise CharSpecError([SpecProblem(loc=["answer"], message="an answer is a JSON object")])
     actor_id = await _pc(store, campaign, participant_id)
@@ -554,17 +597,37 @@ async def answer_character_choice(
     for started, log in await store.open_encounters(campaign.branch_id):
         if actor_id in still_held(ruleset, started, log):
             raise ChoiceError("your character is in a fight; answer this when it is over")
-    new = answer_choice(ruleset, sheet, choice_id, answer)
+    read: dict[str, Sheet | None] = {}
+    others: dict[str, Sheet] = {}
+    target = answer.get("target")
+    if isinstance(target, str) and target and target != actor_id:
+        read, others = await _someone_near(store, campaign, ruleset, target)
+    got = answered(ruleset, sheet, choice_id, answer, others)
     cause = CausedBy(kind="player_action", participant_id=participant_id)
+    changed = {actor_id: got.sheet, **got.others}
     try:
-        await store.amend_sheet(
+        await store.append_beat(
             campaign.branch_id,
-            actor_id,
-            sheet,
-            [sheet_updated(actor_id=actor_id, sheet=new, ruleset_id=ruleset.id, caused_by=cause)],
+            [
+                sheet_updated(actor_id=a, sheet=s, ruleset_id=ruleset.id, caused_by=cause)
+                for a, s in changed.items()
+            ],
+            sheets_read={actor_id: sheet, **{a: s for a, s in read.items() if a in changed}},
         )
-    except ValueError as exc:
-        raise ChoiceError(str(exc)) from exc
+    except StaleStateError as exc:
+        raise ChoiceError("the character changed meanwhile; read it again") from exc
+    if got.days and len(await store.campaign_pcs(campaign.campaign_id)) == 1:
+        if on_days is not None:
+            await on_days(campaign, got.days, actor_id)
+        else:
+            await store.advance_day(
+                campaign.branch_id,
+                based_on_day=None,
+                days=got.days,
+                reason="rest",
+                evidence="",
+                caused_by=cause,
+            )
     return await own_character(store, campaign, participant_id)
 
 

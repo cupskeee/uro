@@ -62,6 +62,10 @@ class MechanicsResult(BaseModel):
     sheets: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # actor_id → a first sheet the engine built for an NPC so its check could roll (D-114)
     built: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # in-fiction days the acting character's checks took (D-155): a night slept
+    days: int = 0
+    # those among `sheets` another's check changed: someone helped (D-154)
+    helped: set[str] = Field(default_factory=set)
     # actor_id → the sheet the store had when the engine read it for these checks (D-139)
     read: dict[str, dict[str, Any] | None] = Field(default_factory=dict)
 
@@ -85,6 +89,8 @@ def resolve_mechanics(
     rng: Rng,
     holdings: dict[str, list[Holding]] | None = None,
     modifiers: dict[str, Any] | None = None,
+    reach: dict[int, list[str]] | None = None,
+    passive: set[str] | None = None,
 ) -> MechanicsResult:
     """Resolve the plan's NON-encounter affordance checks. `sheets` maps actor_id → opaque sheet
     dict (not modified); a mechanic on an unsheeted actor is skipped (nothing to roll). A check
@@ -93,25 +99,33 @@ def resolve_mechanics(
     reproduces the same results. `holdings` is what each actor holds (D-112), handed to the
     ruleset on its check; a ruleset may ignore it. `modifiers` is what the game says bears on the
     ACTING character's checks this beat (D-130): handed to the ruleset on those checks only, never
-    on another actor's, and read by the engine not at all."""
+    on another actor's, and read by the engine not at all. `reach` is, by a mechanic's place in the
+    plan, whom an acting character's check is for (D-154), the target first: the ruleset is given
+    their sheets and may hand back ones it changed, never anyone else's. `passive` are those who
+    can be helped and not made to act: another player's character."""
     aff_by_id = {a.id: a for a in ruleset.affordances()}
     current = dict(sheets)
     out = MechanicsResult()
-    for m in plan.mechanics:
+    for i, m in enumerate(plan.mechanics):
         aff = aff_by_id.get(m.affordance)
         if aff is None or aff.starts_encounter:
             continue  # unknown (validation should have caught) or encounter-starting (the loop)
         actor_id = m.actor or pc_actor_id
         sheet = current.get(actor_id)
-        if sheet is None:
+        if sheet is None or actor_id in (passive or ()):
             continue  # unsheeted actor — no check to make
         mods = dict(modifiers or {}) if actor_id == pc_actor_id else {}
+        near = (reach or {}).get(i, []) if actor_id == pc_actor_id else []
+        others = {a: current[a] for a in near if a in current and a != actor_id}
         req = CheckRequest(
             sheet=sheet,
             stat=aff.stat,
             difficulty=aff.difficulty,
             modifiers=mods,
             holdings=(holdings or {}).get(actor_id, []),
+            context=m.context,
+            target=near[0] if near else "",
+            others=others,
         )
         result = ruleset.resolve_check(req, rng)
         out.resolved.append(
@@ -119,4 +133,10 @@ def resolve_mechanics(
         )
         if result.sheet is not None and result.sheet != sheet:
             current[actor_id] = out.sheets[actor_id] = result.sheet
+        if actor_id == pc_actor_id:
+            out.days = max(out.days, result.days)
+        for other, after in result.others.items():
+            if other in others and after != others[other]:
+                current[other] = out.sheets[other] = after
+                out.helped.add(other)
     return out

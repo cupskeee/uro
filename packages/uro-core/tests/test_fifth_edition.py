@@ -7,8 +7,8 @@ from typing import Any
 import pytest
 from uro_5e import character as ch
 from uro_core.adapters.postgres.store import PostgresEventStore
-from uro_core.characters import start_campaign
-from uro_core.domain.events import actor_created, sheet_updated
+from uro_core.characters import answer_character_choice, start_campaign
+from uro_core.domain.events import SceneTold, actor_created, beat_resolved, sheet_updated
 from uro_core.domain.ids import new_id
 from uro_core.pipeline.encounter import ChoiceRefused, TurnChoice
 from uro_core.pipeline.engine import Engine
@@ -17,7 +17,7 @@ from uro_core.providers.adapters.stub import hashing_embedding
 from uro_core.providers.base import CompletionRequest
 from uro_core.providers.router import ProviderRouter
 from uro_core.rulesets import registry
-from uro_core.rulesets.base import CharSpec
+from uro_core.rulesets.base import CharSpec, CharSpecError
 from uro_core.rulesets.rng import Rng
 
 
@@ -141,3 +141,80 @@ async def test_every_event_of_a_fight_rebuilds_the_same_sheets(store: PostgresEv
     live = await store.get_sheet(campaign.branch_id, pc)
     await store.rebuild_projections(campaign.world_id)
     assert await store.get_sheet(campaign.branch_id, pc) == live
+
+
+async def _with_tobin(store: PostgresEventStore, spec: dict[str, Any]) -> tuple[Any, Any, str]:
+    """A story with a hurt companion in it, just told as being there."""
+    engine, campaign, _ = await _play(store, spec, {"monster": "ogre"})
+    hurt = {**engine._ruleset.new_character(CharSpec(data={"monster": "guard"}), Rng(0))}
+    hurt |= {"hps": [2], "hp": 2}
+    await store.append_beat(
+        campaign.branch_id,
+        [
+            actor_created(actor_id="a:tobin", name="Tobin"),
+            sheet_updated(actor_id="a:tobin", sheet=hurt, ruleset_id="uro-5e"),
+            beat_resolved(
+                beat_id=new_id(),
+                participant_id="p1",
+                intent_text="I wait",
+                narration="Tobin limps in.",
+                scene=SceneTold(present=["a:tobin"]),
+            ),
+        ],
+    )
+    return engine, campaign, await store.campaign_pc(campaign.campaign_id)
+
+
+async def test_a_spell_said_in_words_is_paid_for_and_reaches_a_friend(
+    store: PostgresEventStore,
+) -> None:
+    engine, campaign, pc = await _with_tobin(
+        store, {"class": "cleric", "level": 3, "spells": ["cure-wounds"]}
+    )
+    before = await store.get_sheet(campaign.branch_id, pc)
+    plan = BeatPlan(
+        mechanics=[PlanMechanic(affordance="use-power", context="Cure Wounds", target="Tobin")]
+    )
+    beat = await engine.run_beat(campaign, "p1", "I cast Cure Wounds on Tobin", plan=plan)
+    assert beat.outcomes[0].outcome == "success" and "Tobin" in beat.check_traces[0]
+    assert "a:tobin" not in beat.check_traces[0]
+    after = await store.get_sheet(campaign.branch_id, pc)
+    assert after["slots"]["1"] == before["slots"]["1"] - 1
+    assert (await store.get_sheet(campaign.branch_id, "a:tobin"))["hp"] > 2
+    await store.rebuild_projections(campaign.world_id)
+    assert (await store.get_sheet(campaign.branch_id, "a:tobin"))["hp"] > 2
+
+
+async def test_a_night_said_or_chosen_is_a_day_and_rests_everyone(
+    store: PostgresEventStore,
+) -> None:
+    engine, campaign, _ = await _with_tobin(store, {"class": "wizard", "level": 3})
+    branch = campaign.branch_id
+    began = await store.current_world_time(branch)
+    short = BeatPlan(mechanics=[PlanMechanic(affordance="rest", context="short")])
+    await engine.run_beat(campaign, "p1", "We stop for an hour", plan=short)
+    assert await store.current_world_time(branch) == began
+    long = BeatPlan(mechanics=[PlanMechanic(affordance="rest", context="long")])
+    # the player's own words pass a day too: it is the same night, not two
+    beat = await engine.run_beat(campaign, "p1", "We sleep until morning", plan=long)
+    assert beat.world_day == await store.current_world_time(branch) == began + 1
+    assert (await store.get_sheet(branch, "a:tobin"))["hp"] == 11
+
+    rested = {"rest": "long"}
+    await answer_character_choice(store, campaign, "p1", "rest", rested, on_days=engine.rest)
+    assert await store.current_world_time(branch) == began + 2
+    await answer_character_choice(store, campaign, "p1", "rest", rested)
+    assert await store.current_world_time(branch) == began + 3
+
+
+async def test_an_answer_reaches_who_is_there_and_nobody_else(store: PostgresEventStore) -> None:
+    _, campaign, _ = await _with_tobin(
+        store, {"class": "cleric", "level": 3, "spells": ["cure-wounds"]}
+    )
+    cure = {"spell": "cure-wounds", "target": "a:tobin"}
+    await answer_character_choice(store, campaign, "p1", "cast", cure)
+    assert (await store.get_sheet(campaign.branch_id, "a:tobin"))["hp"] > 2
+    for who in ("a:nobody", next(a.actor_id for a in await store.list_actors(campaign.branch_id)
+                                 if a.name == "Ogre")):  # fmt: skip
+        with pytest.raises(CharSpecError, match="aren't with you"):
+            await answer_character_choice(store, campaign, "p1", "cast", {**cure, "target": who})

@@ -20,6 +20,13 @@ No migration.
   `resolve_action`, and the player is told why with nothing committed.
 
 - **A ruleset knows a player's own build from an author's (D-151):** `CharSpec.player`.
+- **Spells, potions and features by name (D-153).** With `uro-5e`, "I cast Detect Magic" spends the
+  slot and does what the spell does, outside a fight too, or says why it can't. Any ruleset can read
+  what a check is for in `CheckRequest.context`.
+- **Helping a friend outside a fight (D-154).** A check or an answered choice may change the sheet of
+  someone it is for: a healing spell, a potion handed over.
+- **A night's rest takes a night (D-155).** A rest taken from the sheet or said in the story moves the
+  clock a day, and the companions rest too.
 - **Fights with more than two (D-152).** An attack may be on several (`foes`) with friends beside the
   player's character (`allies`), as the planner reads the scene. The narrator is told that a fight's
   opening move has not been made yet, so it no longer tells your first blow before the dice.

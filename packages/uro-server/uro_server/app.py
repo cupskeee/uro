@@ -694,7 +694,10 @@ def engine_deps(
         campaign = await store.get_campaign(campaign_id)
         if campaign is None:
             raise KeyError("no such campaign")
-        view = await answer_character_choice(store, campaign, participant, choice_id, answer)
+        playing = await engine_for(campaign)
+        view = await answer_character_choice(
+            store, campaign, participant, choice_id, answer, on_days=playing.rest
+        )
         return view.model_dump()
 
     async def fight_status(campaign_id: str, participant: str | None) -> dict[str, Any] | None:

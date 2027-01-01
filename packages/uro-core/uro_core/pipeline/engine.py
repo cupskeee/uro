@@ -297,16 +297,18 @@ def outcome_line(
     return f"outcome: {', '.join(won) or winner_team} prevail{'s' if len(won) == 1 else ''}"
 
 
+def by_name(text: str, names: dict[str, str]) -> str:
+    """A ruleset's words with each actor id read as their name."""
+    for actor_id in sorted(names, key=len, reverse=True):
+        text = text.replace(actor_id, names[actor_id])
+    return text
+
+
 def fight_lines(events: list[DomainEvent], names: dict[str, str]) -> list[str]:
     """A fight's turns as the narrator is told them (D-118): who acted, on whom, the ruleset's
     own trace with ids read as names, and who that left out of the fight. A bare trace ("attack
     14 vs AC 11 → hit for 4") doesn't say whose blow it was, and live the narrator gave a foe's
     blows to the player's character and never said a character had fallen."""
-
-    def named(text: str) -> str:
-        for actor_id in sorted(names, key=len, reverse=True):
-            text = text.replace(actor_id, names[actor_id])
-        return text
 
     lines = []
     for p in (e.payload for e in events if e.event_type == "EncounterTurnTaken"):
@@ -315,7 +317,7 @@ def fight_lines(events: list[DomainEvent], names: dict[str, str]) -> list[str]:
         who = names.get(p["actor_id"], p["actor_id"])
         target = p.get("target_id") or ""
         aim = f" at {names.get(target, target)}" if target else ""
-        line = f"{who} ({p['action']}{aim}): {named(p['trace'])}"
+        line = f"{who} ({p['action']}{aim}): {by_name(p['trace'], names)}"
         fallen = [names.get(a, a) for a in p.get("out") or []]
         if fallen:
             line += f". Now out of the fight: {', '.join(fallen)}"
@@ -374,6 +376,7 @@ class _Context(BaseModel):
     cue_days: int = 0
     cue_evidence: str = ""
     world_day: int = 0
+    rest_days: int = 0  # of those, the ones a check of the player's spent resting (D-155)
     # The quiet thread the pacing director names to the narrator on this beat (D-95), if any.
     paced_thread: ThreadView | None = None
     # D-112, a fight played turn by turn: the open fight (its start and turns) and the player's
@@ -969,6 +972,10 @@ class Engine:
             await search
         finally:
             search.cancel()  # the turn was refused, or stopped: nobody waits for its memories
+        if ctx.rest_days and not cue_days:
+            world_day = await self._store.current_world_time(campaign.branch_id)
+        if ctx.rest_days > cue_days:  # the rules say how long what was done takes (D-155)
+            cue_days, cue_evidence = ctx.rest_days, intent_text
         ctx.cue_days, ctx.cue_evidence, ctx.world_day = cue_days, cue_evidence, world_day
         return ctx
 
@@ -1032,6 +1039,7 @@ class Engine:
             sheets_read=gate.read,
             preview=preview,
             checks=gate.resolved,
+            rest_days=gate.days,
             directives=plan.narration_directives,
             suggestions=plan.suggestions,
             pc_actor_id=pc_actor_id,
@@ -1796,10 +1804,19 @@ class Engine:
                     logger.info("the clock moved during the beat; its %d day(s) aren't added", days)
                     return
                 await self._time_passed(campaign.branch_id, commit)
+                if ctx.rest_days:  # a night the rules know as rest: everyone else has it too
+                    await self._downtime(campaign.branch_id, ctx.rest_days, but=ctx.pc_actor_id)
         except Exception as exc:
             logger.warning("time passed in play wasn't recorded; the beat stands: %s", exc)
 
-    async def _downtime(self, branch_id: str, days: int) -> None:
+    async def rest(self, campaign: Campaign, days: int, actor_id: str = "") -> None:
+        """Days a character's own rest took, outside a turn (D-155): the clock moves, the world
+        answers, and everyone but `actor_id`, who has rested already, has the same downtime."""
+        await self.pass_time(campaign, days, reason="rest")
+        async with self._react_lock(campaign.branch_id):
+            await self._downtime(campaign.branch_id, days, but=actor_id)
+
+    async def _downtime(self, branch_id: str, days: int, *, but: str = "") -> None:
         """Downtime (D-63): each of the bound ruleset's sheets on the branch after `days` of rest —
         the ruleset decides what that means (Uro Pool clears strain; others may change nothing).
         One commit, caused by the ruleset. No ruleset bound → nothing to rest."""
@@ -1817,7 +1834,7 @@ class Engine:
         for row in rows:
             if row.get("ruleset_id") != self._ruleset.id:
                 continue  # another ruleset's (or an untagged legacy) sheet isn't this one's to rest
-            if row["actor_id"] in fighting:
+            if row["actor_id"] in fighting or row["actor_id"] == but:
                 continue
             try:
                 after = self._ruleset.downtime(row["sheet"], days)
@@ -2143,12 +2160,7 @@ class Engine:
         """Who the plan says fights beside the one attacking (D-152): known, alive, not away from
         the scene, in no fight, and never a player's character, who enters fights by its own
         player's word. Anyone else named is passed over: the fight goes on without them."""
-        recall = ctx.recall
-        away = (
-            {a.actor_id for a in scene_split(recall.scene, recall.actors)[1]}
-            if (recall.scene is not None)
-            else set()
-        )
+        away = self._away(ctx.recall)
         out: list[str] = []
         for ref in trigger.allies:
             ally = await self._resolve_ref(branch, ref.strip().strip("[]"))
@@ -2420,13 +2432,19 @@ class Engine:
     ) -> MechanicsResult:
         """Mechanics gate [3]: resolve the plan's free-roam checks via the ruleset. No LLM."""
         assert self._ruleset is not None
+        branch = campaign.branch_id
         actor_ids = {pc_actor_id} if pc_actor_id else set()
         actor_ids |= {m.actor for m in plan.mechanics if m.actor}
+        reach = await self._reach(campaign, plan, recall, pc_actor_id)
+        near = {a for ids in reach.values() for a in ids}
         sheets: dict[str, dict[str, Any]] = {}
         read: dict[str, dict[str, Any] | None] = {}
         built: dict[str, dict[str, Any]] = {}
-        for aid in actor_ids:
+        passive: set[str] = set()
+        for aid in sorted(actor_ids | near):
             if aid != pc_actor_id and await self._store.is_pc(campaign.branch_id, aid):
+                passive.add(aid)
+            if aid in passive and aid not in near:
                 # Another player's PC rolls in THEIR beats, never in this one (P7 x D-61 review,
                 # the same rule as the fight path's PvP guard): left unsheeted, the gate skips it.
                 logger.info("check on %r skipped: it is another participant's PC", aid)
@@ -2449,16 +2467,70 @@ class Engine:
         held = {aid: await self._holdings(campaign.branch_id, aid) for aid in sheets}
         rng = await self._beat_rng(campaign, preview=preview)
         gate = resolve_mechanics(
-            self._ruleset, plan, sheets, pc_actor_id, rng, holdings=held, modifiers=modifiers
+            self._ruleset,
+            plan,
+            sheets,
+            pc_actor_id,
+            rng,
+            holdings=held,
+            modifiers=modifiers,
+            reach=reach,
+            passive=passive,
         )
+        if near:  # the ruleset knows people by id; whoever reads its words knows them by name
+            names = {a: v.name for a in near if (v := await self._store.get_actor(branch, a))}
+            for check in gate.resolved:
+                check.result.trace = by_name(check.result.trace, names)
         # Only the ACTING PC's sheet takes a check's consequences (strain, XP). An NPC's check rolls
         # and is reported (CheckResolved), but costs and advancement are a player character's, as
         # in a fight (D-63).
-        gate.sheets = {k: v for k, v in gate.sheets.items() if k == pc_actor_id}
+        # Someone that PC helped is the other exception (D-154).
+        kept = {pc_actor_id, *gate.helped}
+        gate.sheets = {k: v for k, v in gate.sheets.items() if k in kept}
         gate.read = read
         rolled = {r.actor_id for r in gate.resolved}
         gate.built = {k: v for k, v in built.items() if k in rolled}  # only sheets a check used
         return gate
+
+    async def _reach(
+        self, campaign: Campaign, plan: BeatPlan, recall: RecallBundle, pc_actor_id: str
+    ) -> dict[int, list[str]]:
+        """Whom each of the acting character's own checks is for (D-154), by its place in the plan:
+        its target, then any `allies` it names. Only who can be helped now: known, alive, not away
+        from the scene, and in no fight, which holds the sheets of those in it."""
+        assert self._ruleset is not None
+        branch = campaign.branch_id
+        fights = {a.id for a in self._ruleset.affordances() if a.starts_encounter}
+        asked = {
+            i: [r for r in (m.target, *m.allies) if r]
+            for i, m in enumerate(plan.mechanics)
+            if m.affordance not in fights and m.actor in ("", pc_actor_id)
+        }
+        if not pc_actor_id or not any(asked.values()):
+            return {}
+        held = {
+            a
+            for s, log in await self._store.open_encounters(branch)
+            for a in self._bound_to(s, log)
+        }
+        away = self._away(recall)
+        out: dict[int, list[str]] = {}
+        for i, refs in asked.items():
+            for ref in refs[:MAX_FOES]:
+                who = await self._resolve_ref(branch, ref.strip().strip("[]"))
+                if not who or who == pc_actor_id or who in held | away or who in out.get(i, []):
+                    continue
+                actor = await self._store.get_actor(branch, who)
+                if actor is not None and actor.status != "dead":
+                    out.setdefault(i, []).append(who)
+        return out
+
+    @staticmethod
+    def _away(recall: RecallBundle) -> set[str]:
+        """Those the scene says are only spoken of (D-145); nobody, when it wasn't recorded."""
+        if recall.scene is None:
+            return set()
+        return {a.actor_id for a in scene_split(recall.scene, recall.actors)[1]}
 
     async def _holdings(self, branch_id: str, actor_id: str) -> list[Holding]:
         """What an actor holds, as a check or a fight sees it (D-112)."""

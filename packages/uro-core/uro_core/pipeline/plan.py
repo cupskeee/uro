@@ -161,7 +161,10 @@ def build_planner_messages(
         '("bruiser"), `count` how many of that kind'
         + (", `threat` as for `foe_threat`" if scale else "")
         + ". In `allies` put the ids of those ON STAGE and here who fight on the player's side "
-        "(a companion, a hired guard); never someone who only watches.\n\n"
+        "(a companion, a hired guard); never someone who only watches. In any other mechanic, "
+        "`target` is who it is done to or for (`allies` the others it is for), and `context` says "
+        "what is done in a few words: the spell, thing or ability BY NAME when the player names "
+        "one.\n\n"
         'Return JSON: {"intent_class": "dialogue|action|movement|examine|meta", '
         '"targets": [ids], "triggers": [categories], '
         '"mechanics": [{"affordance","actor","target","context","foe","foe_threat",'

@@ -18,6 +18,7 @@ from uro_core.rulesets.base import (
     CheckRequest,
     CheckResult,
     Choice,
+    ChoiceAnswer,
     Combatant,
     Effect,
     EncounterCtx,
@@ -30,7 +31,7 @@ from uro_core.rulesets.rng import Rng
 
 from uro_5e import character as ch
 from uro_5e import fight as fg
-from uro_5e import grid, planner, steps
+from uro_5e import grid, planner, powers, steps
 from uro_5e.bodies import (
     REACTIONS,
     Body,
@@ -134,6 +135,13 @@ _KNOWN = [
     "treant",
     "unicorn",
 ]
+HURTS = {"damage", "drop", "kill", "prismatic", "divine_word", "max_hp_loss"}
+
+
+def revives(s: Any) -> bool:
+    return any(o["op"] == "revive" for o in s.always)
+
+
 _DC = {"easy": 10, "medium": 15, "hard": 20, "very hard": 25}
 _ALIAS = {
     **{a: a for a in ch.ABILITIES},
@@ -440,10 +448,26 @@ class Fifth:
         return bool(it and it.attunement)
 
     def answer_choice(self, sheet: Sheet, choice_id: str, answer: dict[str, Any]) -> Sheet:
+        return self.choose(sheet, choice_id, answer, {}).sheet
+
+    def choose(
+        self, sheet: Sheet, choice_id: str, answer: dict[str, Any], others: dict[str, Sheet]
+    ) -> ChoiceAnswer:
+        """An answer, for the one who chose, whoever a spell or a potion was for, and the clock."""
         if sheet.get("dead"):
             raise ch.bad("choice_id", "the dead choose nothing")
         try:
-            return self._answer(sheet, choice_id, _checked(choice_id, answer))
+            given = _checked(choice_id, answer)
+            if choice_id in ("cast", "use"):
+                new = copy.deepcopy(sheet)
+                if choice_id == "cast":
+                    after, helped, _ = self._cast(new, given, others)
+                else:
+                    name = thing(str(given.get("item", "")))
+                    after, helped, _ = self._drink(new, name, others)
+                return ChoiceAnswer(sheet=after, others=helped)
+            slept = choice_id == "rest" and given.get("rest") == "long"
+            return ChoiceAnswer(sheet=self._answer(sheet, choice_id, given), days=int(slept))
         except ValidationError as exc:  # a spec inside an answer: pydantic's words, our refusal
             problems = [
                 SpecProblem(loc=[str(x) for x in e["loc"]], message=e["msg"]) for e in exc.errors()
@@ -486,8 +510,6 @@ class Fifth:
                     raise ch.bad(k, f"one of {', '.join(REACTIONS)}")
                 new.setdefault("reactions", {})[k] = v
             return new
-        if choice_id == "cast":
-            return self._cast(new, answer)
         if choice_id.startswith("prepare-"):
             name = choice_id.removeprefix("prepare-")
             if name not in ch.CASTING or name not in ch.levels(new):
@@ -514,8 +536,6 @@ class Fifth:
             new["known"][name]["prepared"] = asked
             ch.together(new)
             return new
-        if choice_id == "use":
-            return self._drink(new, thing(str(answer.get("item", ""))))
         raise ch.bad("choice_id", "no such choice")
 
     def _equip(self, new: Sheet, answer: dict[str, Any]) -> Sheet:
@@ -591,13 +611,46 @@ class Fifth:
         play = fg.Play(st, rng)
         return play, play.b(body.id)
 
-    def _cast(self, new: Sheet, answer: dict[str, Any]) -> Sheet:
-        sid = slug(str(answer.get("spell", "")))
+    def _beside(self, play: fg.Play, others: dict[str, Sheet]) -> dict[str, list[Body]]:
+        """Others within reach of someone alone, on their side."""
+        out: dict[str, list[Body]] = {}
+        for i, (actor_id, sheet) in enumerate(others.items()):
+            out[actor_id] = fg.bodies_for(Combatant(actor_id=actor_id, team="you", sheet=sheet))
+            for n, x in enumerate(out[actor_id]):
+                x.pos = (6 + n, 4 + i)
+                play.st.bodies[x.id] = x
+        return out
+
+    def _changed(
+        self, play: fg.Play, beside: dict[str, list[Body]], others: dict[str, Sheet]
+    ) -> dict[str, Sheet]:
+        """The sheets of those beside them that came out better. Never a worse one: outside a
+        fight nobody is hurt by what a player says."""
+        out = {}
+        for actor_id, some in beside.items():
+            now = [play.b(x.id) for x in some]
+            after, was = self._sheet_of(play, now), others[actor_id]
+            if after.get("hp", 0) >= was.get("hp", 0) and after != was:
+                out[actor_id] = after
+        return out
+
+    def _cast(
+        self,
+        new: Sheet,
+        answer: dict[str, Any],
+        others: dict[str, Sheet] | None = None,
+        rng: Rng | None = None,
+    ) -> tuple[Sheet, dict[str, Sheet], list[str]]:
+        """A spell outside a fight: the caster's sheet, those of whoever it changed, and what was
+        said. `others`, the one it is for first."""
+        sid, others = slug(str(answer.get("spell", ""))), others or {}
         if sid not in ch.castable(new):
             raise ch.bad("spell", "a spell you know or have prepared")
-        rng = ch.dice_for(new)
-        play, b = self._alone(new, rng)
+        play, b = self._alone(new, rng or ch.dice_for(new))
         s = spell(sid)
+        if s.target.get("self"):
+            others = {}  # it is for its caster, whoever was named
+        beside = self._beside(play, others)
         ritual = bool(answer.get("ritual")) and "Ritual" in table("spells")[sid]["casting_time"]
         level = s.level if ritual else play.slot_for(b, sid, int(answer.get("level") or s.level))
         if level is None:
@@ -609,19 +662,131 @@ class Fifth:
         told = not s.always or any(o["op"] == "story" for o in s.always)
         if not told and s.target.get("who") in ("ally", "any") and not s.save:
             opts = {"choice": str(answer.get("choice", ""))}
-            play.cast(b, sid, [b.id], level=level, free=True, opts=opts)
+            most = s.target.get("count") or 99
+            most += s.scale.get("count", 0) * max(0, level - s.level)
+            # for whoever was named; for the caster too when there is room, or nobody was
+            up = [x[0].id for x in beside.values() if x[0].dead == revives(s)]
+            if others and not up:
+                raise ch.bad("target", f"{s.name} can do nothing for them")
+            ids = [*up, *([b.id] if not up or most > max(1, len(up)) else [])]
+            play.cast(b, sid, ids[:most], level=level, free=True, opts=opts)
+        elif others and (s.save or not told):
+            self._tell_on(play, b, sid, level, next(iter(beside.values()))[0])
+        else:
+            play.say(f"{b.id} casts {s.name}" + (" as a ritual" if ritual else ""))
         out = self._sheet_of(play, [b])
         out["study"] = {k: n for k, n in out.get("study", {}).items() if n < ch.ANY}
         words = s.text if len(s.text) < 260 else s.text[:257].rsplit(" ", 1)[0] + "…"
         out["last_spell"] = {"name": s.name, "level": level, "text": words}
-        return out
+        return out, self._changed(play, beside, others), [*play.log, words]
 
-    def _drink(self, new: Sheet, name: str) -> Sheet:
-        if new["pack"].get(name, 0) <= 0:
+    def _tell_on(self, play: fg.Play, b: Body, sid: str, level: int, t: Body) -> None:
+        """A spell on someone who may not want it, with no fight on: they save, the story is told
+        how it went, and their sheet stays as it was. One that hurts is an attack."""
+        s = spell(sid)
+        if s.attack or not s.save or any(o["op"] in HURTS for o in s.ops()):
+            raise ch.bad("target", f"{s.name} on someone is an attack: that starts a fight")
+        t.team = "them"
+        play.say(f"{b.id} casts {s.name} on {t.id}")
+        kinds = s.target.get("kinds")
+        ok = bool(kinds and t.kind and t.kind not in kinds) or play.save(
+            t, s.save["ability"], spell_numbers(b, sid)[0], "magic"
+        )
+        play.say(f"{t.id} {'resists it' if ok else 'is under it'}")
+
+    def _drink(
+        self,
+        new: Sheet,
+        name: str,
+        others: dict[str, Sheet] | None = None,
+        rng: Rng | None = None,
+    ) -> tuple[Sheet, dict[str, Sheet], list[str]]:
+        if new["pack"].get(name, 0) <= 0 and name not in new["items"]:
             raise ch.bad("item", "you carry none")
-        play, b = self._alone(new, ch.dice_for(new))
-        steps.step(play, b, f"item:{name}", b.id, {})
-        return self._sheet_of(play, [b])
+        return self._do(new, f"item:{name}", others or {}, rng)
+
+    def _do(
+        self, new: Sheet, kind: str, others: dict[str, Sheet], rng: Rng | None = None
+    ) -> tuple[Sheet, dict[str, Sheet], list[str]]:
+        """One of a turn's steps, taken with nobody to fight."""
+        play, b = self._alone(new, rng or ch.dice_for(new))
+        beside = self._beside(play, others)
+        b = play.b(b.id)
+        who = next(iter(beside.values()))[0].id if beside else b.id
+        if beside and kind.startswith("item:") and (it := item(kind[5:])) and it.save:
+            raise ch.bad("target", f"{it.name} is no kindness: that starts a fight")
+        steps.step(play, b, kind, who, {})
+        b = play.b(b.id)
+        return self._sheet_of(play, [b]), self._changed(play, beside, others), play.log
+
+    def _rest(self, req: CheckRequest) -> CheckResult:
+        """A rest the player says they take: an hour, or the night and the day it costs (D-155)."""
+        said = f" {slug(req.context).replace('-', ' ')} "
+        long = not any(w in said for w in (" short ", " hour ", " breather ", " catch "))
+        kind = "long" if long else "short"
+        sheet = copy.deepcopy(req.sheet)
+        if not sheet.get("classes") or sheet.get("dead"):
+            return CheckResult(outcome="failure", trace="there is no rest to be had")
+        before = int(sheet["hp"])
+        new = ch.long_rest(sheet) if long else ch.short_rest(sheet)
+        what = (
+            "a long rest: the night passes, and they wake with spells and strength back"
+            if long
+            else "a short rest: an hour passes"
+        )
+        return CheckResult(
+            outcome="success",
+            trace=f"{what}; hit points {before} to {new['hp']} of {ch.effective_max(new)}",
+            detail={"rest": kind},
+            sheet=new,
+            days=int(long),
+            player_view={"power": f"{kind.capitalize()} rest", "band": "done"},
+        )
+
+    def _power(self, req: CheckRequest, rng: Rng) -> CheckResult:
+        """A spell, a thing or a feature named in words: it costs what it costs and does what it
+        does, or says why it can't and costs nothing (D-153)."""
+        sheet, said = copy.deepcopy(req.sheet), req.context
+        got = powers.named(sheet, said) if sheet.get("classes") else None
+
+        def no(why: str) -> CheckResult:
+            name = got.name if got else said[:60]
+            return CheckResult(
+                outcome="failure",
+                trace=f"{name or 'that'}: {why}. It does NOT happen, and nothing is spent",
+                detail={"power": name},
+                player_view={"power": name, "band": "failure", "says": why},
+            )
+
+        if got is None:
+            return no("nothing they have goes by that name")
+        if got.kind == "unknown":
+            return no("they don't have that spell ready")
+        if got.kind == "fight":
+            return no("it is for a fight")
+        try:
+            if got.kind == "spell":
+                answer = {"spell": got.id, "ritual": "ritual" in said.lower()}
+                if level := powers.level_said(said):
+                    answer["level"] = level
+                new, others, log = self._cast(sheet, answer, req.others, rng)
+            elif got.kind == "item":
+                new, others, log = self._drink(sheet, got.id, req.others, rng)
+            else:
+                new, others, log = self._do(sheet, f"use:{got.id}", req.others, rng)
+        except CharSpecError as exc:
+            return no("; ".join(p.message for p in exc.problems))
+        except fg.Refused as exc:
+            return no(str(exc))
+        resisted = any("resists it" in x for x in log)
+        return CheckResult(
+            outcome="failure" if resisted else "success",
+            trace=f"{got.name}: " + "; ".join(x.removeprefix("you ") for x in log),
+            detail={"power": got.name},
+            sheet=new if new != req.sheet else None,
+            others=others,
+            player_view={"power": got.name, "band": "resisted" if resisted else "done"},
+        )
 
     # --- what a sheet says -----------------------------------------------------------------
 
@@ -746,6 +911,23 @@ class Fifth:
                 description="keep your own mind (a Wisdom saving throw)",
             ),
             Affordance(
+                id="use-power",
+                stat="use-power",
+                trigger_categories=["magic"],
+                description="cast a spell, drink or give a potion, read a scroll, use a magic item "
+                "or a class feature, outside a fight and not to hurt anyone. ALWAYS invoke it for "
+                "these, even when nothing could go wrong: it pays what they cost. `context` is its "
+                "name (and the slot level, or `ritual`, if said), `target` whoever it is for",
+            ),
+            Affordance(
+                id="rest",
+                stat="rest",
+                trigger_categories=["rest"],
+                description="sleep the night or make camp (a long rest), or stop for an hour (a "
+                "short rest), somewhere safe enough to. ALWAYS invoke it when the player rests. "
+                "`context`: `long` or `short`",
+            ),
+            Affordance(
                 id="attack",
                 stat="str",
                 trigger_categories=["violence"],
@@ -755,6 +937,10 @@ class Fifth:
         ]
 
     def resolve_check(self, req: CheckRequest, rng: Rng) -> CheckResult:
+        if slug(req.stat) == "use-power":
+            return self._power(req, rng)
+        if slug(req.stat) == "rest":
+            return self._rest(req)
         sheet = copy.deepcopy(req.sheet)
         before = copy.deepcopy(sheet)
         play, b = self._alone(sheet, rng)
@@ -1072,6 +1258,20 @@ class Fifth:
         st = _fight(state)
         final = self.sheets(st)
         teams = {b.owner: b.team for b in st.bodies.values() if not b.summoner}
+        # a friend who fell beside a player's character is left wounded, as the engine records them,
+        # not a body: a stat block has no death saves to say which (D-152)
+        for actor_id in sorted(set(final) - pcs):
+            friend = final[actor_id]
+            if friend.get("monster") and teams[actor_id] in {teams[p] for p in pcs & set(final)}:
+                friend["hps"] = [
+                    1 if n <= 0 and b.id in st.stood else n
+                    for n, b in zip(
+                        friend["hps"],
+                        [b for b in st.bodies.values() if b.owner == actor_id and not b.summoner],
+                        strict=True,
+                    )
+                ]
+                friend["hp"], friend["dead"] = max(friend["hps"]), not any(friend["hps"])
         xp: dict[str, int] = {}
         for b in st.bodies.values():
             if b.id not in st.stood:
@@ -1203,7 +1403,7 @@ _ANSWERS: dict[str, tuple[Any, str]] = {
     **dict.fromkeys(("hit_dice", "level"), (int, "a whole number from 0 to 20")),
     **dict.fromkeys(
         ("rest", "land", "wield", "armor", "add", "drop", "attune", "spell", "choice", "item",
-         "class", "feat", "style"),
+         "target", "class", "feat", "style"),
         (str, "a word"),
     ),
     **dict.fromkeys(
