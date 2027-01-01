@@ -259,7 +259,9 @@ class ActorRenamedPayload(BaseModel):
 class ActorThreatNotedPayload(BaseModel):
     """The danger word for an actor who had none (D-112's live pass): people are usually named
     before they are described, so the first word the narration shows for a known, untagged person
-    is recorded. The first one stands; it is only what the actor's first sheet is built from."""
+    is recorded. The first one stands, and a word may later join a kind, or a kind a word, whole
+    in `threat` (D-163: "ogre", then "deadly ogre"). It is only what the
+    actor's first sheet is built from."""
 
     v: int = 1
     actor_id: str

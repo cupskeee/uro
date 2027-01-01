@@ -39,8 +39,12 @@ async def _actor_created(conn: asyncpg.Connection, branch_id: str, p: dict[str, 
 
 
 async def _actor_threat_noted(conn: asyncpg.Connection, branch_id: str, p: dict[str, Any]) -> None:
-    await conn.execute(  # the first word stands: only an actor with none takes one
-        "UPDATE proj_actors SET threat = $3 WHERE branch_id = $1 AND actor_id = $2 AND threat = ''",
+    # what was first noted stands: an actor with none takes it, and one known only by a kind or only
+    # by a word takes the other beside it (D-163)
+    await conn.execute(
+        "UPDATE proj_actors SET threat = $3 WHERE branch_id = $1 AND actor_id = $2 AND "
+        "(threat = '' OR starts_with($3, threat || ' ') "
+        "OR right($3, length(threat) + 1) = ' ' || threat)",
         branch_id,
         p["actor_id"],
         p["threat"],

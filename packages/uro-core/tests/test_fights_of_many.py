@@ -415,3 +415,28 @@ async def test_a_word_and_a_kind_are_kept_on_someone_met(store: PostgresEventSto
     assert [e.payload["threat"] for e in events if e.event_type == "ActorCreated"] == [
         "deadly ogre"
     ]
+
+
+async def test_a_word_joins_a_kind_noted_before_it(store: PostgresEventStore) -> None:
+    """Live: "the ogre Grusk" in one turn, and how deadly only in a later one."""
+    _, c, _ = await _begin(store)
+
+    async def told(name: str, threat: str) -> str:
+        events = await run_gauntlet(
+            store,
+            c.branch_id,
+            Extraction(actors=[ProposedActor(name=name, threat=threat)]),
+            threat_words=("weak", "deadly"),
+            threat_kinds=("ogre", "troll"),
+        )
+        if events:
+            await store.append_beat(c.branch_id, events)
+        rows = (await store.query_across([c.branch_id], ["actors"]))[c.branch_id]["actors"]
+        return str(next(r["threat"] for r in rows if r["name"] == name))
+
+    assert await told("Grusk", "ogre") == "ogre"
+    assert await told("Grusk", "deadly") == "deadly ogre"
+    assert await told("Grusk", "weak troll") == "deadly ogre"  # what was first noted stands
+    assert await told("Brute", "deadly") == "deadly"  # known, and nothing noted yet
+    assert await told("Brute", "deadly troll") == "deadly troll"
+    assert await told("Brute", "weak") == "deadly troll"
