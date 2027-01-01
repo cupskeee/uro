@@ -92,7 +92,8 @@ The story sizes a foe up by a word (`harmless`, `weak`, `average`, `strong`, `de
 - `foe_levels`: `"creature"` (the default: a tougher sort of person), `"numbers"` (the same sort with
   other numbers) or `"fixed"` (the same whoever they meet).
 
-A world can say what its own are. What it writes is used as written, at any level:
+A world can say what its own are. What it writes is used as written, at any level. A word it leaves out
+starts from its `average`, when it wrote one:
 
 ```toml
 [ruleset.config.foes.ogre.weak]

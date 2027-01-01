@@ -94,6 +94,13 @@ def test_each_is_there_once_and_says_something(kind: str) -> None:
         ("Cloak of Displacement", "4,000 GP"),
         ("Potion of Heroism", "2,000 GP"),  # used up, so half
         ("Dust of Disappearance", "200 GP"),
+        ("Marvelous Pigments", "20,000 GP"),
+        ("Manual of Golems", "20,000 GP"),
+        ("Necklace of Fireballs", "2,000 GP"),
+        ("ammunition-1-2-or-3",
+         "200 GP (+1), 2,000 GP (+2), or 20,000 GP (+3) for ten pieces, plus the ammunition’s own "
+         "cost"),
+        ("ammunition-of-slaying", "20,000 GP, plus the ammunition’s own cost"),
         ("Dragon Orb", "Priceless"),
         ("Spell Scroll", "Varies"),
         ("Vorpal Sword", "200,000 GP, plus the weapon’s own cost"),
@@ -103,6 +110,12 @@ def test_each_is_there_once_and_says_something(kind: str) -> None:
 )  # fmt: skip
 def test_what_a_magic_item_is_worth(item: str, value: str) -> None:
     assert (catalogue(R, "items", item) or {})["value"] == value
+
+
+def test_a_formula_and_the_rule_after_it_are_two() -> None:
+    text = (catalogue(R, "rules", "travel-pace-special-movement") or {})["text"]
+    assert text[-2] == "Slow pace = Miles per day × 2/3 (round down)"
+    assert text[-1].startswith("If the characters are flying")
 
 
 @pytest.mark.parametrize(("kind", "entry"), [("spells", "no-such"), ("secrets", ""), ("x", "y")])

@@ -213,3 +213,73 @@ def test_the_readmes_ogres_load() -> None:
     config = tomllib.loads(block)["ruleset"]["config"]
     assert made("deadly ogre", **config)["change"]["name"] == "Purple ogre"
     assert made("marsh-ogre", **config)["monster"] == "ogre"
+
+
+@pytest.mark.parametrize(
+    "threat", ["strong", "deadly", "strong goblin-warrior", "deadly goblin-warrior", "deadly ogre"]
+)
+def test_a_crowd_can_be_met_at_level_one(threat: str) -> None:
+    """A share of the budget under the least any creature is worth is still somebody."""
+    assert len(made(threat, hero("fighter", 1), side=20, count=20)["hps"]) == 20
+
+
+def test_a_casters_spell_attack_moves_with_its_dc() -> None:
+    told = 0
+    for r in rows("monsters"):
+        was = from_monster(r["id"], "x", "x", "t").stat.casting
+        if not was or not was["bonus"]:
+            continue
+        told += 1
+        for n in (2, -3, -12):
+            now = from_monster(r["id"], "x", "x", "t", change={"attack": n}).stat.casting
+            assert now["bonus"] == was["bonus"] + n, r["id"]
+            assert now["dc"] == max(1, was["dc"] + n)
+    assert told > 10
+
+
+def test_a_word_left_out_starts_from_the_kinds_own_average() -> None:
+    config = {
+        "marsh-ogre": {
+            "stat_block": "ogre",
+            "average": {
+                "looks": "hung with weed", "hp": 3, "ac": 4, "attack": 3, "damage": 8, "cr": "8",
+            },
+            "strong": {"hp": 2},
+        }
+    }  # fmt: skip
+    game, me = Fifth({"foes": config}), hero("fighter", 20)
+    weak, plain, deadly = (
+        made(w, me, foes=config) for w in ("weak marsh-ogre", "marsh-ogre", "deadly marsh-ogre")
+    )
+    assert {looks_of(game, x) for x in (weak, plain, deadly)} == {"hung with weed"}
+    assert weak["max_hp"] < plain["max_hp"] < deadly["max_hp"]
+    assert row(weak)["xp"] < row(plain)["xp"] < row(deadly)["xp"]
+    assert row(deadly)["ac"] >= row(plain)["ac"]
+    # no match for it at level 1: no less than it is
+    assert made("deadly marsh-ogre", hero("fighter", 1), foes=config) == plain
+    # a word that is written is used as written
+    assert made("strong marsh-ogre", me, foes=config)["change"] == {"hp": 2}
+
+
+@pytest.mark.parametrize("cr", ["8", "19"])
+def test_a_small_creature_has_the_hit_points_it_is_worth(cr: str) -> None:
+    for who in ("kobold-warrior", "goblin-warrior", "noble", "skeleton"):
+        own = table("monsters")[who]
+        want = own["hp"] * foes.usual()[cr][0] / foes.usual()[own["cr"]][0]
+        assert foes.block(who, foes.moved(who, cr))["hp"] == pytest.approx(want, abs=1)
+
+
+def test_a_world_may_give_a_foe_another_creatures_spells() -> None:
+    config = {"ogre": {"deadly": {"actions": [{"name": "Magic", "like": "mage/Spellcasting"}]}}}
+    shaman = made("deadly ogre", hero("fighter", 5), foes=config)
+    body = bodies_for(Combatant(actor_id="a:o", team="t", sheet=shaman))[0]
+    assert "fireball" in body.stat.casting["spells"]
+
+
+def test_a_changed_ability_moves_the_skills_it_is_behind() -> None:
+    def stealth(**abilities: int) -> int:
+        change = {"abilities": abilities}
+        return from_monster("goblin-warrior", "x", "x", "t", change=change).skills["stealth"]
+
+    plain = from_monster("goblin-warrior", "x", "x", "t").skills["stealth"]
+    assert (stealth(dex=10), stealth(wis=10), stealth(dex=-14)) == (plain + 5, plain, plain - 7)

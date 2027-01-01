@@ -603,7 +603,8 @@
    "Miles per hour = Speed ÷ 10",
    "Miles per day (Normal pace) = Miles per hour × number of hours traveled (typically 8)",
    "Fast pace = Miles per day × 1⅓ (round down)",
-   "Slow pace = Miles per day × 2/3 (round down) If the characters are flying or their special movement allows them to ignore Difficult Terrain, they can move at a Fast pace regardless of the terrain."
+   "Slow pace = Miles per day × 2/3 (round down)",
+   "If the characters are flying or their special movement allows them to ignore Difficult Terrain, they can move at a Fast pace regardless of the terrain."
   ]
  },
  {

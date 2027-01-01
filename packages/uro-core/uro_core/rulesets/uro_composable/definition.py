@@ -18,6 +18,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from uro_core.rulesets.five_words import FIVE_WORDS
+
 _STRICT = ConfigDict(extra="forbid", populate_by_name=True)
 Key = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
 Text = Annotated[str, StringConstraints(max_length=400)]
@@ -441,7 +443,7 @@ class FoeTier(BaseModel):
     kind: Key | None = None
     ratings: dict[Key, int] = Field(default_factory=dict)
     tags: list[Key] = Field(default_factory=list, max_length=8)
-    looks: Text = ""
+    looks: Annotated[str, StringConstraints(max_length=300)] = ""  # as much as is ever told
     against: Literal["scale", "facing"] = "scale"
 
 
@@ -760,7 +762,13 @@ class Definition(BaseModel):
                     said = f"threat {word!r}" if word else f"kind {f.kind!r} with no word"
                     problems.append(f"foe tier {f.key}: {said} already picks a tier")
                 claimed.add((f.kind, word))
+        ends = {t for tr in self.tracks for t in (tr.at_min, tr.at_max) if t}
+        for f in self.foes:
+            for end in sorted(ends & set(f.tags)):
+                problems.append(f"foe tier {f.key}: {end!r} is a track's to give and take")
         words = {w for f in self.foes for w in f.threat}
+        if words <= set(FIVE_WORDS.words):  # the scale is then all five of them
+            words = set(FIVE_WORDS.words)
         for both in sorted(words & {f.kind for f in self.foes if f.kind}):
             problems.append(f"foe tiers: {both!r} is both a threat word and a kind")
         for dup in sorted(k for k, n in Counter(c.key for c in self.cues).items() if n > 1):
@@ -792,6 +800,7 @@ class Definition(BaseModel):
                 # The tag is the pack's alone to give and take, and it can't lapse.
                 over = self.pack.load.over
                 given = {t for tr in self.tracks for t in (tr.at_min, tr.at_max) if t}
+                given |= {t for f in self.foes for t in f.tags}
                 given |= {t for opts in self.lists.values() for o in opts for t in o.tags}
                 done: list[Effect | UseEffect] = [
                     e for a in self.actions for effs in a.effects.values() for e in effs

@@ -472,9 +472,10 @@ def item(item_id: str) -> Item | None:
 
 # gone once used, beside the potions: the SRD halves what these are worth without listing them
 _USED_UP = {
-    "ammunition-1-2-or-3", "ammunition-of-slaying", "bead-of-force", "bead-of-nourishment",
-    "candle-of-invocation", "dust-of-disappearance", "dust-of-dryness",
-    "dust-of-sneezing-and-choking", "elemental-gem", "sovereign-glue", "universal-solvent",
+    "ammunition-1-2-or-3", "ammunition-of-slaying", "bag-of-beans", "bead-of-force",
+    "bead-of-nourishment", "candle-of-invocation", "dust-of-disappearance", "dust-of-dryness",
+    "dust-of-sneezing-and-choking", "elemental-gem", "manual-of-golems", "marvelous-pigments",
+    "necklace-of-fireballs", "sovereign-glue", "universal-solvent",
 }  # fmt: skip
 
 
@@ -491,7 +492,11 @@ def worth(row: dict[str, Any]) -> str:
     if rarity == "Rarity Varies":
         return "Varies"
     value = re.sub(r"Common|Uncommon|Very Rare|Rare|Legendary|Artifact", cost, rarity)
-    if row["category"] in ("Armor", "Weapon"):
+    if row["detail"] == "Any Ammunition":
+        # "Ten pieces of this ammunition are equivalent in value to a potion of the same rarity"
+        ten = " for ten pieces" if "Ten pieces" in " ".join(row["text"]) else ""
+        value += f"{ten}, plus the ammunition’s own cost"
+    elif row["category"] in ("Armor", "Weapon"):
         value += f", plus the {row['category'].lower()}’s own cost"
     return value
 

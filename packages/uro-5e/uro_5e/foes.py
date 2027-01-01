@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from uro_5e.character import SKILLS
 from uro_5e.content import Row, cr_value, rows, slug, table
 
 Word = Literal["harmless", "weak", "average", "strong", "deadly"]
@@ -104,11 +105,16 @@ class Change(BaseModel):
 
     @model_validator(mode="after")
     def _played(self) -> Change:
-        from uro_5e.compile import compile_action
+        from uro_5e.compile import compile_action, compile_spellcasting
 
         for part in ("actions", "bonus_actions"):
             for f in getattr(self, part):
-                act = compile_action(_feature(f))
+                own = _feature(f)
+                # as `compile.monster` tells casting from any other action
+                casts = f.name == "Spellcasting" or "casts one of the following" in own["text"]
+                if casts and compile_spellcasting(own["text"])["spells"]:
+                    continue
+                act = compile_action(own)
                 if not (act.attack or act.save or any(o["op"] != "note" for o in act.always)):
                     raise ValueError(
                         f"{f.name}: nothing in its text can be played; write it as a stat block "
@@ -207,23 +213,31 @@ def usual() -> dict[str, tuple[float, float, float, float]]:
     return out
 
 
-def moved(monster_id: str, cr: str) -> dict[str, Any]:
-    """What takes a stat block's numbers from its own challenge rating to another."""
-    row = table("monsters")[monster_id]
+def moved(monster_id: str, cr: str, own: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What takes a stat block's numbers from its own challenge rating to another. `own` is what
+    already sets its kind apart in this world: the move starts from there, and keeps it. Not held
+    to a `Change`'s limits, which are for authors: a kobold worth a dragon has a dragon's hit
+    points, or it isn't worth one."""
+    own = own or {}
+    row = block(monster_id, own)
     if row["cr"] == cr:
-        return {}
+        return own
     a, b = usual()[row["cr"]], usual()[cr]
     hit = _hit(row)
-    got = Change.model_validate(
-        {
-            "hp": round(min(10, max(0.1, b[0] / a[0])), 2),
-            "ac": max(-10, min(10, round(b[1] - a[1]))),
-            "attack": max(-10, min(10, round(b[2] - a[2]))),
-            "damage": max(-50, min(50, round(hit * (b[3] / a[3] - 1)))),
-            "cr": cr,
-        }
-    )
-    return got.model_dump(exclude_defaults=True)
+    added = {
+        "ac": round(b[1] - a[1]),
+        "attack": round(b[2] - a[2]),
+        "damage": round(hit * (b[3] / a[3] - 1)),
+    }
+    numbers = {k: own.get(k, 0) + n for k, n in added.items()}
+    hp = round(own.get("hp", 1) * b[0] / a[0], 3)
+    kept = {k: v for k, v in own.items() if k not in (*numbers, "hp")}
+    return {
+        **kept,
+        **({"hp": hp} if hp != 1 else {}),
+        **{k: n for k, n in numbers.items() if n},
+        "cr": cr,
+    }
 
 
 # --- picking ------------------------------------------------------------------------------------
@@ -248,8 +262,8 @@ def budget(word: str, facing: list[dict[str, Any]], side: int) -> int | None:
 
 
 def _rung(xp: int) -> str:
-    """The highest challenge rating worth no more than that."""
-    return [cr for cr in ladder() if worth()[cr] <= xp][-1]
+    """The highest challenge rating worth no more than that; the lowest when none is."""
+    return next((cr for cr in reversed(ladder()) if worth()[cr] <= xp), ladder()[0])
 
 
 def _along(cr: str, steps: int) -> str:
@@ -275,13 +289,16 @@ def choose(
         if written is not None:
             change = written.model_dump(exclude_defaults=True)
             return change.pop("stat_block", base), change
-        cr = table("monsters")[base]["cr"]
         if word in ("", "average"):
             return base, {}
+        # a word the world doesn't write starts from what its kind is when nobody calls it anything
+        plain = own.average.model_dump(exclude_defaults=True) if own.average else {}
+        base = plain.pop("stat_block", base)
+        cr = block(base, plain)["cr"]
         if share is None or STEPS[word] < 0:
-            return base, moved(base, _along(cr, STEPS[word]))
+            return base, moved(base, _along(cr, STEPS[word]), plain)
         # one that is a match for them already needs no more
-        return base, moved(base, max(cr, _rung(share), key=cr_value))
+        return base, moved(base, max(cr, _rung(share), key=cr_value), plain)
     base = PEOPLE.get(word, "commoner")
     if share is None:
         return base, {}
@@ -329,7 +346,8 @@ def _sharper(text: str, more: int) -> str:
         n = int(m[2].replace("−", "-")) + more
         return f"{m[1]}{n:+d}".replace("-", "−")
 
-    text = re.sub(r"(Attack Roll: |to hit with spell attacks\D{0,20})([+−-]\d+)", put, text)
+    text = re.sub(r"(Attack Roll: )([+−-]\d+)", put, text)
+    text = re.sub(r"()([+−-]\d+)(?= to hit with spell attacks)", put, text)
     return re.sub(r"\bDC (\d+)", lambda m: f"DC {max(1, int(m[1]) + more)}", text)
 
 
@@ -340,13 +358,20 @@ def _block(monster_id: str, key: str) -> Row:
     row["name"] = change.get("name") or row["name"]
     row["hp"] = max(1, round(row["hp"] * change.get("hp", 1)))
     row["ac"] = max(1, row["ac"] + change.get("ac", 0))
+    listed = dict(re.findall(r"([A-Z][\w ]+?) ([+−-]\d+)", row.get("skills", "")))
+    skills = {k: int(v.replace("−", "-")) for k, v in listed.items()}
     for ability, n in change.get("abilities", {}).items():
         was = row["abilities"][ability]
         now = row["abilities"][ability] = max(1, min(30, was + n))
         more = (now - 10) // 2 - (was - 10) // 2
         row["saves"][ability] += more
+        for name in skills:
+            if SKILLS.get(slug(name)) == ability:
+                skills[name] += more
         if ability == "dex":
             row["initiative"] += more
+    if skills:
+        row["skills"] = ", ".join(f"{k} {n:+d}" for k, n in skills.items()).replace("-", "−")
     if faster := change.get("speed", 0):
         row["speed"] = re.sub(
             r"\d+", lambda m: str(max(5, int(m[0]) + faster)), row["speed"], count=1

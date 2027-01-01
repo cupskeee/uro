@@ -367,8 +367,6 @@ class _Context(BaseModel):
     checks: list[ResolvedCheck] = Field(default_factory=list)
     # the acting player's own turn in a fight, shown beside the checks (D-118)
     fight_outcomes: list[CheckOutcome] = Field(default_factory=list)
-    # actor_id → the first sheet built this beat for a known NPC whose check needed one (D-114)
-    first_sheets: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # actor_id → the sheet this beat's dice were rolled on, as the store had it (None: none yet).
     # A sheet is committed whole, so the beat commits only if these still stand (D-139).
     sheets_read: dict[str, dict[str, Any] | None] = Field(default_factory=dict)
@@ -1066,7 +1064,6 @@ class Engine:
             plan=plan,
             mechanics_traces=[c.trace for c in gate.checks],
             check_sheets=gate.sheets,
-            first_sheets=gate.built,
             sheets_read=gate.read,
             preview=preview,
             checks=gate.resolved,
@@ -2172,16 +2169,7 @@ class Engine:
             (defender, "defender"),
             *((f, "defender") for f in more),
         ]
-        # D-163: whoever gets their first sheet here is told who they face, and beside how many
-        there: dict[str, list[dict[str, Any]]] = {"aggressor": [], "defender": []}
-        many = dict.fromkeys(there, 0)
-        for actor_id, team in entering:
-            many[team] += made[actor_id].many if actor_id in made else 1
-            if actor_id not in made and (
-                known := ctx.check_sheets.get(actor_id)
-                or await self._store.get_sheet(branch, actor_id)
-            ):
-                there[team].append(known)
+        entering, there, many = await self._sized_against(branch, ctx, entering, made, said)
         for actor_id, team in entering:
             facing = there["defender" if team == "aggressor" else "aggressor"]
             if (new := made.get(actor_id)) is not None:
@@ -2240,6 +2228,57 @@ class Engine:
         traces.append(outcome_line(outcome.winner_team, combatants, names))
         return [*setup, *enc_events, *consequences], traces
 
+    async def _sized_against(
+        self,
+        branch: str,
+        ctx: _Context,
+        entering: list[tuple[str, str]],
+        made: dict[str, _MadeFoe],
+        said: dict[str, str],
+    ) -> tuple[list[tuple[str, str]], dict[str, list[dict[str, Any]]], dict[str, int]]:
+        """What whoever gets their first sheet in this fight is told (D-163): the sheets on each
+        side, and how many stand on it. Those already beaten are counted on neither, and come
+        out of `entering`, whose first is the one attacking and whose first defender is the one
+        attacked: those two stay. Someone known who has no sheet yet counts by the one their own
+        spec gives them, unless a word of danger is what decides it: they are sized, not faced."""
+        sheets: dict[str, dict[str, Any]] = {}
+        for actor_id, _ in entering:
+            if actor_id not in made and (
+                known := ctx.check_sheets.get(actor_id)
+                or await self._store.get_sheet(branch, actor_id)
+            ):
+                sheets[actor_id] = known
+        sure = {entering[0][0], next(a for a, team in entering if team == "defender")}
+        if set(sheets) - sure:  # only someone beside those two can be left out
+            there_now = [
+                Combatant(
+                    actor_id=a,
+                    team=team,
+                    sheet=sheets[a],
+                    is_pc=await self._store.is_pc(branch, a),
+                    holdings=await self._holdings(branch, a),
+                )
+                for a, team in entering
+                if a in sheets
+            ]
+            able = {c.actor_id for c in self._able(there_now, sure)}
+            entering = [(a, team) for a, team in entering if a not in sheets or a in able]
+        there: dict[str, list[dict[str, Any]]] = {"aggressor": [], "defender": []}
+        many = dict.fromkeys(there, 0)
+        for actor_id, team in entering:
+            many[team] += made[actor_id].many if actor_id in made else 1
+            if actor_id in sheets:
+                there[team].append(sheets[actor_id])
+        for actor_id, team in entering:
+            if actor_id in made or actor_id in sheets:
+                continue
+            if await self._store.get_actor(branch, actor_id) is None:
+                continue
+            data, was = await self._store.actor_spec(branch, actor_id)
+            if data or not await self._threat_said(was, said.get(actor_id, "")):
+                there[team].append(await self._first_sheet(branch, actor_id))
+        return entering, there, many
+
     async def _foes(
         self, branch: str, trigger: PlanMechanic, target: str, said: dict[str, str]
     ) -> tuple[list[str], dict[str, _MadeFoe]]:
@@ -2250,8 +2289,6 @@ class Engine:
         which is never made into a person. `said` is filled with the plan's word for each one the
         world already knows (D-163)."""
         listed = list(trigger.foes)
-        if target and trigger.foe_threat:
-            said[target] = trigger.foe_threat
         key = canonical_name(trigger.foe)
         # several are listed whole, the one attacked among them, and may be told apart there only
         # by what they hold ("bruiser with a club" and two of "bruiser" are two)
@@ -2320,6 +2357,11 @@ class Engine:
                 ids.append(foe.actor_id)
                 made[foe.actor_id] = foe
                 kinds[key, new.threat] = foe.actor_id
+        # a word said of `foe` is the target's only when they are one and the same
+        foe_key = canonical_name(trigger.foe)
+        meant = not foe_key or trigger.foe == target or any(same_kind(foe_key, n) for n in targets)
+        if target and trigger.foe_threat and meant:
+            said.setdefault(target, trigger.foe_threat)
         return ids, made
 
     async def _allies(
@@ -2438,13 +2480,13 @@ class Engine:
             sheet_dict = await self._store.get_sheet(branch, actor_id)
             ctx.sheets_read.setdefault(actor_id, sheet_dict)
         if sheet_dict is None:  # a known-but-unsheeted combatant: built from its spec (D-112)
-            # (the one a check earlier in this beat rolled on, when there was one)
+            # (not the one a check earlier in this beat rolled on, which knew nothing of who else is
+            # in the fight: alone against the player's character, the two come out the same)
             _, was = await self._store.actor_spec(branch, actor_id)
             threat = await self._threat_said(was, said)
             if threat != was:
                 setup.append(actor_threat_noted(actor_id=actor_id, threat=threat))
-            trial = ctx.first_sheets.get(actor_id) if threat == was else None
-            sheet_dict = trial or await self._first_sheet(branch, actor_id, facing, side, threat)
+            sheet_dict = await self._first_sheet(branch, actor_id, facing, side, threat)
             setup.append(
                 sheet_updated(actor_id=actor_id, sheet=sheet_dict, ruleset_id=self._ruleset.id)
             )
@@ -2652,7 +2694,6 @@ class Engine:
         near = {a for ids in reach.values() for a in ids}
         sheets: dict[str, dict[str, Any]] = {}
         read: dict[str, dict[str, Any] | None] = {}
-        built: dict[str, dict[str, Any]] = {}
         passive: set[str] = set()
         for aid in sorted(actor_ids | near):
             if aid != pc_actor_id and await self._store.is_pc(campaign.branch_id, aid):
@@ -2670,11 +2711,10 @@ class Engine:
             ):
                 # A known NPC's check rolls on a first sheet (D-114) built from the spec and
                 # danger word it carries. For the roll only: it is not committed (see _beat_events).
-                # Sized up against who they meet (D-163), as the fight that may follow would.
+                # Sized up against the player's character alone (D-163); a fight that follows
+                # builds its own, knowing everyone in it.
                 met = await self._store.get_sheet(campaign.branch_id, pc_actor_id)
-                sheet = built[aid] = await self._first_sheet(
-                    campaign.branch_id, aid, [met] if met else None
-                )
+                sheet = await self._first_sheet(campaign.branch_id, aid, [met] if met else None)
             if sheet is not None:
                 sheets[aid] = sheet
         if pc_actor_id and pc_actor_id not in sheets:
@@ -2706,8 +2746,6 @@ class Engine:
         kept = {pc_actor_id, *gate.helped}
         gate.sheets = {k: v for k, v in gate.sheets.items() if k in kept}
         gate.read = read
-        rolled = {r.actor_id for r in gate.resolved}
-        gate.built = {k: v for k, v in built.items() if k in rolled}  # only sheets a check used
         return gate
 
     async def _reach(

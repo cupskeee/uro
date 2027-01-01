@@ -101,7 +101,8 @@ class ThreatScale(BaseModel):
     `kinds` (D-163) are what someone may BE, beside how much of a match they are: a game's own
     creatures or callings, in no order. The two are separate, so a threat is a word ("deadly"), a
     kind ("ogre"), or a word and then a kind ("deadly ogre"). What a deadly ogre is, and how it
-    differs from any other, is the ruleset's or the world's to say."""
+    differs from any other, is the ruleset's or the world's to say. They come beside words, never
+    alone: a scale with no words counts as none."""
 
     words: tuple[str, ...]
     measures: str
@@ -224,7 +225,7 @@ def threat_scale(ruleset: Any) -> ThreatScale | None:
     a pack's `threat` is refused at validate, and one an actor already carries is not passed on."""
     hook = getattr(ruleset, "threat_scale", None)
     scale = hook() if hook is not None else None
-    return scale if scale is not None and (scale.words or scale.kinds) else None
+    return scale if scale is not None and scale.words else None
 
 
 def looks_of(ruleset: Any, sheet: Sheet) -> str:

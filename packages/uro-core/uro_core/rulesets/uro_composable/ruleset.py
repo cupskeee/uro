@@ -496,7 +496,7 @@ def _best(defn: Definition, facing: list[SheetDict]) -> int:
     """The best rating of those a foe meets, on average; with nobody known, a new character's."""
     tops = [max(load(defn, s).ratings.values()) for s in facing if defn.ratings]
     if not tops:
-        return max(defn.base_step(r.key) for r in defn.ratings)
+        return max((defn.base_step(r.key) for r in defn.ratings), default=0)
     return round(sum(tops) / len(tops))
 
 

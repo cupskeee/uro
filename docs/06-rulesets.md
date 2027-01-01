@@ -59,7 +59,7 @@ told to pick one; `examples`). The engine carries the word as an opaque string, 
 actor (refused at validate if the pack's ruleset doesn't name it) or by the extractor for a new
 person (asked only in the bound ruleset's words), and hands it back the first time that actor
 needs a sheet; a word from another game's scale is passed as none. A ruleset with no hook is never
-handed one. A scale's words are distinct, lowercase and trimmed. A scale may also list `kinds` (D-163), what someone may be beside how
+handed one. A scale's words are distinct, lowercase and trimmed. A scale may also list `kinds` beside its words (D-163; never alone), what someone may be beside how
 much of a match they are; a threat is then a word (`deadly`), a kind (`ogre`) or both (`deadly ogre`), which
 `split_threat(scale, threat)` takes apart. What a deadly ogre is, and whether anyone grows with the characters, is
 your game's or the world's to say: the engine only tells you, when a fight or a check gives someone their first sheet, who they face

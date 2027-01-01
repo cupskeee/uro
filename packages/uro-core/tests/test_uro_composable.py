@@ -2150,6 +2150,8 @@ def test_a_tier_may_keep_up_with_those_it_faces() -> None:
         ({"kind": "ogre", "ratings": {"nope": 1}}, "nope"),
         ({"kind": "ogre", "tags": ["nope"]}, "nope"),
         ({"kind": "weak"}, "both a threat word and a kind"),
+        ({"kind": "average"}, "both a threat word and a kind"),  # one of the five no tier lists
+        ({"kind": "troll", "looks": "x" * 301}, "at most 300"),
         ({"threat": ["weak"]}, "already picks a tier"),
         ({"kind": "ogre"}, "already picks a tier"),
     ],
@@ -2158,3 +2160,29 @@ def test_a_kind_that_does_not_fit_the_game_is_refused(foe: dict[str, Any], says:
     tags = [*CLASSIC["definition"].get("tags", []), {"key": "raging", "label": "Raging"}]
     with pytest.raises(Exception, match=says):
         _game(_with(CLASSIC, foes=[*_OGRES, {"key": "x", "steps": 0, **foe}], tags=tags))
+
+
+def test_a_foe_cannot_wear_what_something_else_takes_off() -> None:
+    def refused(config: dict[str, Any], tag: str, says: str) -> None:
+        foe = {"key": "x", "steps": 0, "kind": "troll", "tags": [tag]}
+        _game(_with(config, foes=[{**foe, "tags": []}]))
+        with pytest.raises(ValueError, match=says):
+            _game(_with(config, foes=[foe]))
+
+    refused(_THINGS, "burdened", "is also given or taken elsewhere")
+    tracks = deepcopy(CLASSIC["definition"]["tracks"])
+    next(x for x in tracks if x["key"] == "hp")["at_min"] = "spent"
+    tags = [*CLASSIC["definition"].get("tags", []), {"key": "spent"}]
+    refused(_with(CLASSIC, tracks=tracks, tags=tags), "spent", "a track's to give and take")
+
+
+def test_a_game_without_ratings_still_builds_a_foe_that_keeps_up() -> None:
+    foe = {"key": "o", "threat": ["weak"], "steps": 0, "against": "facing"}
+    game = _game({"definition": {"foes": [foe]}})
+    assert _sheet(game, threat="weak")["ratings"] == {}
+
+
+def test_all_of_a_foes_looks_are_told() -> None:
+    said = "x" * 300
+    game = _game(_with(CLASSIC, foes=[{"key": "o", "kind": "ogre", "steps": 0, "looks": said}]))
+    assert looks_of(game, _sheet(game, threat="ogre")) == said

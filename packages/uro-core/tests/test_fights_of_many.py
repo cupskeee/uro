@@ -25,7 +25,14 @@ from uro_core.providers.adapters.stub import hashing_embedding
 from uro_core.providers.base import CompletionRequest
 from uro_core.providers.router import ProviderRouter
 from uro_core.rulesets import registry
-from uro_core.rulesets.base import CharSpec, ThreatScale, read_threat, split_threat
+from uro_core.rulesets.base import (
+    CharSpec,
+    ThreatScale,
+    read_threat,
+    split_threat,
+    threat_problem,
+    threat_scale,
+)
 from uro_core.rulesets.rng import Rng
 
 
@@ -378,9 +385,9 @@ async def test_a_foe_is_made_knowing_who_it_faces(store: PostgresEventStore) -> 
     await engine.run_beat(c, "p1", "I rush Brute and his ogres", plan=plan)
     pc = await store.campaign_pc(c.campaign_id)
     mine = await store.get_sheet(c.branch_id, pc)
-    assert len(seen) == 3  # Brute, known and never sheeted, and the two made here
-    assert all(s.facing == [mine] and s.side == 3 for s in seen)
-    assert [s.threat for s in seen] == ["", "deadly", "deadly"]
+    # the first is Brute's as those against him would meet it; then his own, and the two made here
+    assert all(s.facing == [mine] and s.side == 3 for s in seen[1:])
+    assert [s.threat for s in seen] == ["", "", "deadly", "deadly"]
     assert "ogre [as the game has them: red and huge]" in narrator.asked
 
 
@@ -484,7 +491,7 @@ async def test_how_dangerous_someone_known_is_said_by_the_plan(
     )
     seen = _watch(engine)
     await engine.run_beat(c, "p1", "I attack Grusk, never beaten", plan=_attack(engine, **who))
-    assert seen[0].threat == "deadly ogre"
+    assert {s.threat for s in seen} - {""} == {"deadly ogre"}
     assert await _noted(store, c.branch_id, "a:grusk") == "deadly ogre"
     assert await _noted(store, c.branch_id, "a:brute") == ""
 
@@ -524,3 +531,97 @@ async def test_a_sheet_once_made_is_not_sized_again_by_a_plan(store: PostgresEve
     plan = _attack(engine, target="a:brute", foe_threat="deadly")
     await engine.run_beat(c, "p1", "I attack Brute", plan=plan)
     assert seen == [] and await _noted(store, c.branch_id, "a:brute") == ""
+
+
+async def test_a_companion_with_no_sheet_yet_is_faced_too(store: PostgresEventStore) -> None:
+    engine, c, _ = await _begin(store)
+    mara = actor_created(actor_id="a:mara", name="Mara", spec={"level": 5})
+    grusk = actor_created(actor_id="a:grusk", name="Grusk", threat="deadly")
+    await store.append_beat(c.branch_id, [mara, grusk])
+    seen = _watch(engine)
+    plan = _attack(engine, target="a:grusk", allies=["a:mara"])
+    await engine.run_beat(c, "p1", "Mara and I attack Grusk", plan=plan)
+    (foe,) = [s for s in seen if s.threat]
+    mine = await store.get_sheet(c.branch_id, await store.campaign_pc(c.campaign_id))
+    assert foe.facing == [mine, await store.get_sheet(c.branch_id, "a:mara")]
+
+
+async def test_the_beaten_count_for_neither_side(store: PostgresEventStore) -> None:
+    engine, c, _ = await _begin(store)
+    sheet = {**registry.resolve("uro-basic").new_character(CharSpec(), Rng(0)), "hp": 0}
+    await store.append_beat(
+        c.branch_id,
+        [
+            actor_created(actor_id="a:grusk", name="Grusk", threat="deadly"),
+            *(
+                sheet_updated(actor_id=a, sheet=sheet, ruleset_id="uro-basic")
+                for a in ("a:tobin", "a:brute")
+            ),
+        ],
+    )
+    seen = _watch(engine)
+    plan = _attack(
+        engine,
+        target="a:grusk",
+        allies=["a:tobin"],
+        foes=[PlanFoe(name=n) for n in ("a:grusk", "a:brute")],
+    )
+    await engine.run_beat(c, "p1", "Tobin and I attack Grusk and Brute", plan=plan)
+    (foe,) = seen
+    assert foe.side == 1
+    assert foe.facing == [
+        await store.get_sheet(c.branch_id, await store.campaign_pc(c.campaign_id))
+    ]
+    assert await _sides(store, c.branch_id) == {"aggressor": ["Ada"], "defender": ["Grusk"]}
+
+
+@pytest.mark.parametrize(
+    ("foes", "noted"),
+    [
+        ([], ""),
+        (
+            [PlanFoe(name="a:brute", threat="weak"), PlanFoe(name="cultist", threat="deadly")],
+            "weak",
+        ),
+    ],
+)
+async def test_a_word_for_someone_else_is_not_the_targets(
+    store: PostgresEventStore, foes: list[PlanFoe], noted: str
+) -> None:
+    engine, c, _ = await _begin(store)
+    _watch(engine)
+    plan = _attack(
+        engine, target="a:brute", foe="the hooded cultist", foe_threat="deadly", foes=foes
+    )
+    await engine.run_beat(c, "p1", "I attack Brute", plan=plan)
+    assert await _noted(store, c.branch_id, "a:brute") == noted
+
+
+async def test_a_check_before_the_fight_does_not_size_it(store: PostgresEventStore) -> None:
+    """A check is rolled on a sheet made for one against the player's character; the fight after it
+    knows who else is there."""
+    engine, c, _ = await _begin(store)
+    await store.append_beat(
+        c.branch_id, [actor_created(actor_id="a:grusk", name="Grusk", threat="deadly")]
+    )
+    seen = _watch(engine)
+    rules = engine._ruleset
+    assert rules is not None
+    check = next(a for a in rules.affordances() if not a.starts_encounter)
+    attack = _attack(engine, target="a:grusk", foes=[PlanFoe(name="rat", count=3)])
+    plan = BeatPlan(
+        mechanics=[PlanMechanic(affordance=check.id, actor="a:grusk"), *attack.mechanics]
+    )
+    await engine.run_beat(c, "p1", "Grusk sniffs; I attack them all", plan=plan)
+    assert [s.side for s in seen if s.threat] == [1, 4]  # the check's, then the fight's
+
+
+def test_kinds_come_beside_words_never_alone() -> None:
+    class Kinds:
+        id = "kinds"
+
+        def threat_scale(self) -> ThreatScale:
+            return ThreatScale(words=(), measures="x", kinds=("ogre",))
+
+    assert threat_scale(Kinds()) is None
+    assert "reads no threat word" in (threat_problem(Kinds(), "ogre") or "")

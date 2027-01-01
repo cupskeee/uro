@@ -689,6 +689,14 @@ def rules(srd: Srd) -> list[dict[str, Any]]:
         for name, under, lines in raw
     ]  # fmt: skip
     by = {r["id"]: r for r in out}
+    # a paragraph back at the margin after a block of formulas
+    special = by["travel-pace-special-movement"]
+    cut = "(round down) If the characters"
+    special["text"] = [
+        part
+        for t in special["text"]
+        for part in t.replace(cut, cut.replace(") ", ")\n")).split("\n")
+    ]
     # a sidebar, whose heading is in small capitals
     sold = [x.text for x in srd.lines(89, 89) if x.table and x.left == 108 and x.size == 14]
     out.append(
