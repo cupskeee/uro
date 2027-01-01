@@ -8,6 +8,8 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
 
 ## [Unreleased]
 
+## [0.29.0] - 2027-01-01
+
 Migration 033: run `uro db migrate`.
 
 ### Added
@@ -17,10 +19,9 @@ Migration 033: run `uro db migrate`.
   plays the open 2024 rules, SRD 5.2.1: the twelve classes to level 20 and any two together, every
   spell, every stat block, magic items, and fights on a grid. What it does by numbers and what it
   leaves to the narrator is in its README. Played through the engine and the server with a scripted
-  narrator, and through the engine with a real model (a short story with one fight).
+  narrator, and through the engine with a real model (five short stories, four of them with a fight).
 - **A ruleset can refuse an action in its own words (D-149):** raise `ActionRefused` from
   `resolve_action`, and the player is told why with nothing committed.
-
 - **A ruleset knows a player's own build from an author's (D-151):** `CharSpec.player`.
 - **Levels from the story (D-157).** With `uro-5e`, a plot seen to its end counts as a won fight
   (one the story began, or one its author marked `ends_in_play`).
@@ -1665,7 +1666,8 @@ milestones** below (P1–P10) are the pre-1.0 history folded into this release.
 - Initial design: re-scoped from a consumer *platform* to a headless *engine* (the engine/platform
   boundary). Decisions D-1…D-15 (see [`docs/decisions.md`](docs/internal/decisions.md)).
 
-[Unreleased]: https://github.com/cupskeee/uro/compare/v0.28.0...HEAD
+[Unreleased]: https://github.com/cupskeee/uro/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/cupskeee/uro/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/cupskeee/uro/compare/v0.27.1...v0.28.0
 [0.27.1]: https://github.com/cupskeee/uro/compare/v0.27.0...v0.27.1
 [0.27.0]: https://github.com/cupskeee/uro/compare/v0.26.0...v0.27.0
