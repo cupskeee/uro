@@ -12,9 +12,10 @@ No migration.
 
 ### Added
 - **Fifth edition rules, as a plugin (D-150).** `uro-5e` (`packages/uro-5e`, installed on its own)
-  plays the open 2024 rules, SRD 5.2.1: the twelve classes to level 20, every spell, every stat
-  block, and fights on a grid. What it does by numbers and what it leaves to the narrator is in its
-  README. Not yet run with a real model.
+  plays the open 2024 rules, SRD 5.2.1: the twelve classes to level 20 and any two together, every
+  spell, every stat block, magic items, and fights on a grid. What it does by numbers and what it
+  leaves to the narrator is in its README. Played through the engine and the server with a scripted
+  narrator; not yet run with a real model.
 - **A ruleset can refuse an action in its own words (D-149):** raise `ActionRefused` from
   `resolve_action`, and the player is told why with nothing committed.
 

@@ -611,6 +611,12 @@ def build(spec: Spec, rng: Rng) -> dict[str, Any]:
         "temp": 0, "exhaustion": 0, "inspiration": species == "human", "conditions": [], "lasting": [],
         "deaths": [0, 0], "dead": False, "rolls": 0,
     }  # fmt: skip
+    from uro_5e.items import item as magic
+
+    for i in list(sheet["items"]):  # what is used up once goes in the pack
+        if (it := magic(i)) is not None and it.one_use:
+            sheet["items"].remove(i)
+            sheet["pack"][i] = sheet["pack"].get(i, 0) + 1
     feat = bg["feat"]
     sheet["feats"].append(slug(feat.split("(")[0]))
     if "(" in feat:

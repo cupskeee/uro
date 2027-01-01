@@ -23,7 +23,7 @@ fmt:
     uv run ruff format .
     uv run ruff check --fix .
 
-# Cut a release vX.Y.Z: gate + tag (bump the 3 pyproject versions + CHANGELOG first). See docs/14.
+# Cut a release vX.Y.Z: gate + tag (bump the 4 pyproject versions + CHANGELOG first). See docs/14.
 release version:
     uv run python -c "import sys,tomllib,glob; bad=[p for p in glob.glob('packages/*/pyproject.toml') if tomllib.load(open(p,'rb'))['project']['version']!='{{version}}']; sys.exit(0 if not bad else print('bump ALL package versions to {{version}} first; still off:', bad) or 1)"
     grep -q '^## \[{{version}}\]' CHANGELOG.md || { echo "add a CHANGELOG '## [{{version}}]' section first"; exit 1; }

@@ -51,7 +51,7 @@ down. Never point a test or a script at `uro`, `uro_loom` or another live databa
   force-push it.
 - Build a phase's pieces first, then review once at its end: independent reviewers over what changed
   and what it touches, each finding checked against the code before it counts.
-- A user-visible change adds a `CHANGELOG.md` `[Unreleased]` entry. All three packages share one
+- A user-visible change adds a `CHANGELOG.md` `[Unreleased]` entry. All packages share one
   version. Releasing is in `docs/14`; publishing to PyPI is the owner's step.
 - Commit messages: no `Co-Authored-By` footer. Write the message to a file and use `git commit -F`.
 

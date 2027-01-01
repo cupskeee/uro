@@ -1,8 +1,9 @@
 # PyPI publish (D-43, docs/14). OWNER-ACTIVATED and MANUAL by design.
 #
-# One job per package, each in its OWN GitHub environment (pypi-core / pypi-server / pypi-cli).
+# One job per package, each in its OWN GitHub environment (pypi-core / pypi-server / pypi-cli /
+# pypi-5e).
 # Why not one shared environment: a PyPI *pending* trusted publisher must be unique on
-# (owner, repo, workflow, environment) — three packages sharing `environment: pypi` collide
+# (owner, repo, workflow, environment) — packages sharing `environment: pypi` collide
 # ("a pending trusted publisher matching this configuration has already been registered for a
 # different project name"). Distinct environments give each package a distinct publisher config.
 #
@@ -74,4 +75,23 @@ jobs:
       - name: Build uro-cli
         run: uv build --package uro-cli
       - name: Publish uro-cli
+        run: uv publish
+
+  # a ruleset plugin on uro-core alone: its own failure holds up nothing else
+  uro-5e:
+    needs: uro-core
+    runs-on: ubuntu-latest
+    environment: pypi-5e
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Build uro-5e
+        run: uv build --package uro-5e
+      - name: Publish uro-5e
         run: uv publish

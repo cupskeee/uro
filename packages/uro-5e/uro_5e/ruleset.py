@@ -6,7 +6,7 @@ import copy
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from uro_core.rulesets.base import (
     RULESET_API_VERSION,
     Action,
@@ -416,6 +416,19 @@ class Fifth:
         return bool(it and it.attunement)
 
     def answer_choice(self, sheet: Sheet, choice_id: str, answer: dict[str, Any]) -> Sheet:
+        if sheet.get("dead"):
+            raise ch.bad("choice_id", "the dead choose nothing")
+        try:
+            return self._answer(sheet, choice_id, _checked(choice_id, answer))
+        except ValidationError as exc:  # a spec inside an answer: pydantic's words, our refusal
+            problems = [
+                SpecProblem(loc=[str(x) for x in e["loc"]], message=e["msg"]) for e in exc.errors()
+            ]
+            raise CharSpecError(problems) from None
+        except fg.Refused as exc:  # a potion, a scroll or a spell the rules of a turn refuse
+            raise ch.bad(choice_id, str(exc)) from None
+
+    def _answer(self, sheet: Sheet, choice_id: str, answer: dict[str, Any]) -> Sheet:
         new = copy.deepcopy(sheet)
         if choice_id == "class":
             got = ch.Spec.model_validate(answer)
@@ -451,6 +464,8 @@ class Fifth:
             return self._cast(new, answer)
         if choice_id.startswith("prepare-"):
             name = choice_id.removeprefix("prepare-")
+            if name not in ch.CASTING or name not in ch.levels(new):
+                raise ch.bad("choice_id", f"no spells to prepare as a {name}")
             _, n, top = ch.known_spells(name, ch.levels(new)[name])
             listed = class_spells(name)
             asked = list(dict.fromkeys(slug(str(s)) for s in answer.get("spells", [])))
@@ -1080,6 +1095,55 @@ class Fifth:
                 "reach": [list(c) for c in play.reachable(now, play.left(now))][:420],
             }
         return view
+
+
+_ANSWERS: dict[str, tuple[Any, str]] = {
+    **dict.fromkeys(("ritual", "shield"), (bool, "true or false")),
+    **dict.fromkeys(("hit_dice", "level"), (int, "a whole number from 0 to 20")),
+    **dict.fromkeys(
+        ("rest", "land", "wield", "armor", "add", "drop", "attune", "spell", "choice", "item",
+         "class", "feat", "style"),
+        (str, "a word"),
+    ),
+    **dict.fromkeys(
+        ("spells", "cantrips", "raises", "masteries", "metamagic", "invocations", "expertise",
+         "arcana"),
+        (list, "a list of ids"),
+    ),
+    "options": (dict, "a word for each feature"),
+}  # fmt: skip
+
+
+def _checked(choice_id: str, answer: Any) -> dict[str, Any]:
+    """An answer with every part of the kind it should be; what isn't is refused by name."""
+    if not isinstance(answer, dict):
+        raise ch.bad("answer", "an object")
+    if choice_id == "class":  # a whole spec, checked as one
+        return answer
+    if choice_id == "reactions":
+        for k, v in answer.items():
+            if k not in REACTIONS:
+                raise ch.bad(str(k), f"one of {', '.join(REACTIONS)}")
+            if not isinstance(v, bool) and not (k == "smite" and v in ("crit", "always")):
+                raise ch.bad(k, "true or false" + (", crit or always" if k == "smite" else ""))
+        return answer
+    out = {}
+    for k, v in answer.items():
+        if v is None:
+            continue
+        if k not in _ANSWERS:
+            raise ch.bad(str(k), "not part of this answer")
+        kind, words = _ANSWERS[k]
+        good = isinstance(v, kind) and (kind is bool or not isinstance(v, bool))
+        if good and kind is int:
+            good = 0 <= v <= 20
+        elif good and kind in (list, dict):
+            parts = v if kind is list else [*v, *v.values()]
+            good = len(v) <= 60 and all(isinstance(x, str) for x in parts)
+        if not good:
+            raise ch.bad(k, words)
+        out[k] = v
+    return out
 
 
 def _long(st: fg.Fight) -> bool:

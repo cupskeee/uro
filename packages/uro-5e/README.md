@@ -35,29 +35,53 @@ Each legal action can be sent alone, or a whole turn at once, so the story is to
   {"kind": "end"}]}}
 ```
 
-One step the rules don't allow refuses the turn whole, and says which and why. The map is on the
-fight's `view`: squares, walls, areas, who stands where, and how far you can move.
+One step the rules don't allow refuses the turn whole, and says which and why. So does an option
+nobody reads. The map is on the fight's `view`: squares, walls, areas, who stands where, and how far
+you can move.
+
+What a step's `data` may hold:
+
+| For | Options |
+|---|---|
+| any step | `to` (walk there first; after it for Dash and Disengage) |
+| `attack` | `weapon`, `once`, `friend`, `nonlethal`, `smite`, `smite_level`, `reckless`, `brutal`, `cunning`, `mastery`, `stun`, `breath`, `shape` |
+| `cast:<spell>` | `level`, `targets`, `at` (a square), `along` (which way a wall runs), `choice` (a damage type, an ability, a curse), `form`, `metamagic`, `overchannel` |
+| `use:<feature>` | `amount`, `cure`, `level`, `spell`, `form`, `at`, `technique`, `focus` |
+| `item:<thing>` | `spell`, `level`, `at` |
+
+Beside the legal actions, a turn may hold `stand` and `drop-prone`.
 
 Reactions are set beforehand (the standing choice `reactions`): opportunity attacks, Shield,
 Counterspell, Uncanny Dodge and the rest happen when they would help.
 
+Things come in kinds: `spell-scroll@fireball`, `ring-of-resistance@cold`, `weapon-1@longsword`,
+`potion-of-giant-strength@fire`, `ioun-stone@protection`.
+
 ## What is played by numbers
 
-- **Characters:** 12 classes with their open subclass to level 20, multiclassing, 9 species, 4
+- **Characters:** 12 classes with their open subclass to level 20, any multiclass, 9 species, 4
   backgrounds, feats, weapon mastery, rests.
 - **Fights:** a grid with walls, cover, difficult ground, reach and range, opportunity attacks,
-  conditions, concentration, death saves, areas that stay, legendary actions, recharge, summons.
-- **Content:** all 339 spells and 330 stat blocks of the SRD can be cast and fought. Weapons, armour
-  and most magic items.
+  grapples, conditions, concentration, death saves, areas that stay, legendary actions, recharge,
+  summons.
+- **Content:** every spell can be cast and every stat block fought. 620 of 763 stat block actions do
+  all they say in numbers; 228 of 339 spells and 148 of 258 magic items do their part in a fight.
 
 ## What is left to the narrator
 
 A rule this package doesn't turn into numbers is never dropped: its own words go to the narrator with
 the turn. That is most of what isn't about a fight (Teleport, Wish, Speak with Dead), and parts of
-some stat blocks. `uv run python packages/uro-5e/tools/coverage.py` lists every such sentence.
+some stat blocks. `uv run python packages/uro-5e/tools/coverage.py -v` lists every such sentence.
 
-Not here: height (a flying creature is over a square), mounted combat, and asking a player mid-turn
-whether to react.
+Not here:
+
+- **On the map:** height (a flying creature is over a square), light and darkness beyond a spell's,
+  mounted combat.
+- **On a turn:** Ready, surprise, and asking a player mid-turn whether to react.
+- **Things:** ammunition and thrown weapons aren't counted, and curses on items are told.
+- **Creatures:** trolls die at 0 hit points, and nothing splits in two or changes its shape by itself.
+- **Features:** some high-level ones, such as Quivering Palm, Countercharm, Holy Nimbus and Thief's
+  Reflexes.
 
 ## Licence
 
