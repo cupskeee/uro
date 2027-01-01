@@ -55,6 +55,18 @@ def read_ref(ref: str) -> str:
 Ref = Annotated[str, AfterValidator(read_ref)]
 
 
+_TOLD_APART = re.compile(r",|\s(?:of|with|in|on|at|by|near|who|whose|holding|wielding|carrying)\s")
+
+
+def same_kind(one: str, other: str) -> bool:
+    """Whether two canonical names are words for one kind of foe: the same once what they hold or
+    where they stand is left off ("bruiser with a club"), or one with more said before it ("nearer
+    bruiser"). "Guard captain" is not a guard."""
+    a, b = (_TOLD_APART.split(n, maxsplit=1)[0].split() for n in (one, other))
+    short, long = sorted((a, b), key=len)
+    return bool(short) and long[-len(short) :] == short
+
+
 class PlanFoe(BaseModel):
     """One of those an attack is on (D-152): someone ON STAGE by id, or a few words for someone the
     story shows, with how many of them there are and how dangerous each looks."""
@@ -175,7 +187,8 @@ def build_planner_messages(
         + (f", and `foe_threat` to how dangerous they look, one of: {scale}" if scale else "")
         + ". Someone the story shows is there to be fought: never plan as if they were absent. "
         # D-152: live, two bruisers stood there and one of them fought
-        "When MORE THAN ONE of them will fight, list every one in `foes`, the one attacked first: "
+        "When MORE THAN ONE of them will fight, leave `foe` empty and list every one in `foes`, "
+        "the one attacked first and counted once: "
         "`name` is the bracketed id of someone ON STAGE, else a few words in the singular "
         '("bruiser"), `count` how many of that kind'
         + (", `threat` as for `foe_threat`" if scale else "")

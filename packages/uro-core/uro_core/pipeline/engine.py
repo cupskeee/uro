@@ -94,6 +94,7 @@ from uro_core.pipeline.plan import (
     PlanMechanic,
     build_planner_messages,
     parse_plan,
+    same_kind,
     validate_plan,
 )
 from uro_core.pipeline.prompts import DEFAULT_ENV, PromptEnv
@@ -2221,7 +2222,16 @@ class Engine:
         which is never made into a person."""
         listed = list(trigger.foes)
         key = canonical_name(trigger.foe)
-        if not target and key and key not in {canonical_name(f.name) for f in listed}:
+        # several are listed whole, the one attacked among them, and may be told apart there only
+        # by what they hold ("bruiser with a club" and two of "bruiser" are two)
+        whole = sum(max(1, f.count) for f in listed) > 1
+        names = [canonical_name(f.name) for f in listed]
+        if (
+            not target
+            and key
+            and key not in names
+            and not (whole and any(same_kind(key, n) for n in names))
+        ):
             listed.insert(0, PlanFoe(name=trigger.foe, threat=trigger.foe_threat))
         hit = await self._store.get_actor(branch, target) if target else None
         # the one attacked may be listed again in words: that is them, not another of them
