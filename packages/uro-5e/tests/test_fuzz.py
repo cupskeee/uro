@@ -68,3 +68,6 @@ def test_any_legal_choice_can_be_played_and_replays(seed: int) -> None:
         once, _, _ = replay_fight(R, started, log)
         twice, _, _ = replay_fight(R, started, log)
         assert once == twice
+        if s.outcome is None:  # and it is the fight that was played, not only the same one twice
+            assert R.fight_view(once) == s.view
+            assert R.legal_actions(once, "a:pc") == s.legal_actions

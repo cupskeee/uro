@@ -46,6 +46,8 @@ class Item(BaseModel):
     # switched on or set off: {cost: bonus|action|free, rounds, mods, hit} or {cost, act}, on `foe`s
     active: dict[str, Any] = Field(default_factory=dict)
     use: list[dict[str, Any]] = Field(default_factory=list)
+    save: dict[str, Any] = Field(default_factory=dict)  # a save its use asks for: {ability, dc}
+    fail: list[dict[str, Any]] = Field(default_factory=list)
     text: str = ""
 
     @property
@@ -136,6 +138,8 @@ def by_hand(it: Item, kind: str) -> dict[str, Any]:
     on a 20, only when thrown. Dice and numbers are the text's own (`tests/test_items.py`)."""
     chosen = kind if kind in (*_BPS, "acid", "cold", "fire", "force", "lightning", "necrotic",
                               "poison", "psychic", "radiant", "thunder") else "fire"  # fmt: skip
+    if it.id == "ring-of-elemental-command":
+        return _plane(kind if kind in _PLANES else "air")
     undead = {"kinds": ["fiend", "undead"]}
     once = {"charges": 1, "regain": "all"}
     fixed: dict[str, dict[str, Any]] = {
@@ -145,6 +149,26 @@ def by_hand(it: Item, kind: str) -> dict[str, Any]:
         "dragon-scale-mail": {"mods": _resist(chosen)},
         "potion-of-resistance": {"use": [_boon(600, *_resist(chosen))]},
         "potion-of-invulnerability": {"use": [_boon(10, *_resist("all"))]},
+        "potion-of-poison": {
+            "use": [_extra("4d6", "poison")],
+            "save": {"ability": "con", "dc": 13},
+            "fail": [
+                {
+                    "op": "condition",
+                    "name": "poisoned",
+                    "until": {"kind": "rounds", "rounds": 600},
+                }
+            ],
+        },
+        "rod-of-alertness": {
+            "mods": [{"k": "adv", "on": "check:perception"}, {"k": "adv", "on": "initiative"}],
+            "active": {
+                "cost": "action",
+                "rounds": 100,
+                "mods": [{"k": "ac", "v": 1}, {"k": "save", "v": 1}],
+            },
+            **once,
+        },
         "potion-of-heroism": {"use": [{"op": "temp", "dice": "10"}]},
         "potion-of-vitality": {"use": [{"op": "cure", "names": ["poisoned"]}, {"op": "rested"}]},
         "elixir-of-health": {
@@ -245,6 +269,37 @@ def by_hand(it: Item, kind: str) -> dict[str, Any]:
     return fixed.get(it.id, {})
 
 
+# a Ring of Elemental Command is linked to one plane: its gift, and its spells with their charges
+_PLANES: dict[str, tuple[list[Mod], dict[str, int]]] = {
+    "air": (
+        [{"k": "resist", "type": "lightning"}, {"k": "fly", "v": 30}],
+        {"chain-lightning": 3, "feather-fall": 0, "gust-of-wind": 2, "wind-wall": 1},
+    ),
+    "earth": (
+        [{"k": "resist", "type": "acid"}],
+        {"earthquake": 5, "stone-shape": 2, "stoneskin": 3, "wall-of-stone": 3},
+    ),
+    "fire": (
+        [{"k": "immune", "type": "fire"}],
+        {"burning-hands": 1, "fireball": 2, "fire-storm": 4, "wall-of-fire": 3},
+    ),
+    "water": (
+        [],
+        {"create-or-destroy-water": 1, "ice-storm": 2, "tsunami": 5, "wall-of-ice": 3,
+         "water-walk": 2},
+    ),
+}  # fmt: skip
+
+
+def _plane(name: str) -> dict[str, Any]:
+    gifts, spells = _PLANES[name]
+    bane = [{"k": "dis_vs", "kinds": ["elemental"]}, {"k": "adv_vs_kind", "kind": "elemental"}]
+    return {
+        "name": f"Ring of Elemental Command ({name})", "mods": [*bane, *gifts], "spells": spells,
+        "charges": 5, "regain": "1d4+1", "dc": 18, "levels": {},
+    }  # fmt: skip
+
+
 def _scroll(spell_id: str) -> dict[str, Any]:
     """A Spell Scroll of one spell: its save DC and attack bonus go by the spell's level."""
     row = table("spells").get(spell_id)
@@ -323,13 +378,21 @@ def _steady(it: Item, s: str) -> None:
     add = it.mods.append
     if m := re.search(r"\+(\d) bonus to attack (?:rolls )?and damage rolls", s):
         it.plus = max(it.plus, int(m[1]))
-    elif m := re.search(r"\+(\d) bonus to (?:AC|Armor Class)(?: and saving throws)?", s):
+    elif m := re.search(
+        r"\+(\d) bonus to (?:AC|Armor Class)"
+        r"(?:(?:, and|,| and) (?:saving throws|spell attack rolls))*",
+        s,
+    ):
         if it.category == "Armor" and "Shield" not in it.name:
             it.plus = max(it.plus, int(m[1]))
         else:
-            add({"k": "ac", "v": int(m[1])})
+            only = {"ranged": True} if "against ranged attack" in s else {}
+            only |= {"unarmored": True} if "wearing no armor" in s else {}
+            add({"k": "ac", "v": int(m[1]), **only})
         if "saving throws" in m[0]:
             add({"k": "save", "v": int(m[1])})
+        if "spell attack rolls" in m[0]:
+            add({"k": "attack", "v": int(m[1]), "when": "spell"})
     elif m := re.search(r"\+(\d) bonus to saving throws", s):
         add({"k": "save", "v": int(m[1])})
     if m := re.search(r"\+(\d) bonus to (?:spell attack rolls|the spell attack)", s):

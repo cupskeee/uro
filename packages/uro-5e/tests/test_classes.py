@@ -225,7 +225,7 @@ def test_brutal_strike_gives_up_its_advantage() -> None:
     play, me, (giant,) = scene(hero("barbarian", 9), "hill-giant", d20s=[15, 2, 2])
     step(play, me, "attack", "foe0", {"reckless": True, "brutal": "hamstring", "once": True})
     assert giant.max_hp - giant.hp == 3 + 5 + 3 or giant.hp < giant.max_hp
-    assert len(play.rolls["me"]) == 1 and play.rng.d20s == [2, 2]  # type: ignore[attr-defined]
+    assert len(play.rolls["me"]) == 1 and play.rng.rng.d20s == [2, 2]  # type: ignore[attr-defined]
 
 
 def test_a_surges_action_isnt_for_magic() -> None:

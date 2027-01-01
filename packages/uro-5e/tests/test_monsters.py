@@ -51,9 +51,10 @@ def test_every_effect_read_has_something_that_does_it() -> None:
 
 
 def test_every_condition_has_an_end() -> None:
-    """Two don't: an otyugh's disease and a ghost's possession, whose text has none in a fight."""
+    """Three don't: an otyugh's disease, a death dog's poison (a save a day) and a ghost's
+    possession, whose text has none in a fight."""
     left = {(m, a.name) for m, a in every_act() for o in a.ops() if endless(o)}
-    assert left == {("otyugh", "Bite"), ("ghost", "Possession")}
+    assert left == {("otyugh", "Bite"), ("death-dog", "Bite"), ("ghost", "Possession")}
 
 
 def test_no_save_is_below_its_ability() -> None:

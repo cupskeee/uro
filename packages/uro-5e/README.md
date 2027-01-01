@@ -36,7 +36,11 @@ Each legal action can be sent alone, or a whole turn at once, so the story is to
 ```
 
 One step the rules don't allow refuses the turn whole, and says which and why. So does an option
-nobody reads. The map is on the fight's `view`: squares, walls, areas, who stands where, and how far
+nobody reads. Once dice have fallen in a turn it stands: a later step they made impossible (the foe
+is down already) is skipped, and the trace says so. A `turn` with no `steps` is played for you.
+Actions sent one at a time keep the turn open while there is an action or movement left: send `end`.
+
+The map is on the fight's `view`: squares, walls, areas, who stands where, and how far
 you can move.
 
 What a step's `data` may hold:
@@ -44,7 +48,7 @@ What a step's `data` may hold:
 | For | Options |
 |---|---|
 | any step | `to` (walk there first; after it for Dash and Disengage) |
-| `attack` | `weapon`, `once`, `friend`, `nonlethal`, `smite`, `smite_level`, `reckless`, `brutal`, `cunning`, `mastery`, `stun`, `breath`, `shape` |
+| `attack` | `weapon`, `once`, `friend`, `nonlethal`, `smite`, `smite_level`, `reckless`, `brutal` (`forceful`, `hamstring`, `staggering`, `sundering`; two of them from level 17), `cunning`, `mastery`, `stun`, `breath`, `shape` |
 | `cast:<spell>` | `level`, `targets`, `at` (a square), `along` (which way a wall runs), `choice` (a damage type, an ability, a curse), `form`, `metamagic`, `overchannel` |
 | `use:<feature>` | `amount`, `cure`, `level`, `spell`, `form`, `at`, `technique`, `focus` |
 | `item:<thing>` | `spell`, `level`, `at` |
@@ -54,8 +58,19 @@ Beside the legal actions, a turn may hold `stand` and `drop-prone`.
 Reactions are set beforehand (the standing choice `reactions`): opportunity attacks, Shield,
 Counterspell, Uncanny Dodge and the rest happen when they would help.
 
+A feature with a choice takes it in `options`, in a spec or a level's answer: `divine-order`,
+`primal-order`, `blessed-strikes`, `elemental-fury`, `hunters-prey`, `defensive-tactics`,
+`elemental-affinity`, `fiendish-resilience`, `land`, `spell-mastery`, `magical-discoveries`
+(`"counterspell, revivify"`) and `magic-initiate` (`"druid, guidance, shillelagh, goodberry"`).
+
+Spells are prepared when the rules say: after a long rest (all of them for a cleric, druid or wizard,
+one for a paladin or ranger) and one with a level for a bard, sorcerer or warlock.
+
+A player may add any item the rules know to what they have (`equipment`, `add`), unless the world
+sets `add_items = false`.
+
 Things come in kinds: `spell-scroll@fireball`, `ring-of-resistance@cold`, `weapon-1@longsword`,
-`potion-of-giant-strength@fire`, `ioun-stone@protection`.
+`potion-of-giant-strength@fire`, `ioun-stone@protection`, `ring-of-elemental-command@air`.
 
 ## What is played by numbers
 
@@ -64,7 +79,7 @@ Things come in kinds: `spell-scroll@fireball`, `ring-of-resistance@cold`, `weapo
 - **Fights:** a grid with walls, cover, difficult ground, reach and range, opportunity attacks,
   grapples, conditions, concentration, death saves, areas that stay, legendary actions, recharge,
   summons.
-- **Content:** every spell can be cast and every stat block fought. 620 of 763 stat block actions do
+- **Content:** every spell can be cast and every stat block fought. 623 of 763 stat block actions do
   all they say in numbers; 228 of 339 spells and 148 of 258 magic items do their part in a fight.
 
 ## What is left to the narrator
@@ -81,7 +96,9 @@ Not here:
 - **Things:** ammunition and thrown weapons aren't counted, and curses on items are told.
 - **Creatures:** trolls die at 0 hit points, and nothing splits in two or changes its shape by itself.
 - **Features:** some high-level ones, such as Quivering Palm, Countercharm, Holy Nimbus and Thief's
-  Reflexes.
+  Reflexes; a wizard's spellbook and its rituals (a wizard prepares from the whole list); Remarkable
+  Athlete's move after a critical hit; Horde Breaker and Multiattack Defense; the boons of
+  Dimensional Travel, Fate and the Night Spirit beyond the point they give.
 
 ## Licence
 

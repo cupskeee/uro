@@ -398,9 +398,10 @@ def training(sheet: dict[str, Any]) -> set[str]:
         if i:  # a later class teaches less
             got = {"shield"} if name == "barbarian" else got - {"heavy"}
         out |= got
-    if sheet["options"].get("divine-order") == "protector":
+    own = ch.levels(sheet)
+    if "cleric" in own and sheet["options"].get("divine-order") == "protector":
         out.add("heavy")
-    if sheet["options"].get("primal-order") == "warden":
+    if "druid" in own and sheet["options"].get("primal-order") == "warden":
         out.add("medium")
     return out
 
@@ -447,9 +448,10 @@ def proficient(sheet: dict[str, Any], weapon: dict[str, Any]) -> bool:
             only = re.search(r"that have the (.+?) propert", text)
             if not only or any(p in props for p in re.findall(r"Finesse|Light", only[1])):
                 return True
-    options = sheet["options"]
+    options, own = sheet["options"], ch.levels(sheet)
     return bool(
-        options.get("divine-order") == "protector" or options.get("primal-order") == "warden"
+        ("cleric" in own and options.get("divine-order") == "protector")
+        or ("druid" in own and options.get("primal-order") == "warden")
     )
 
 
@@ -494,6 +496,10 @@ def from_character(sheet: dict[str, Any], body_id: str, team: str, name: str = "
             bonus += pb * (2 if s in sheet["expertise"] else 1)
         elif own.get("bard", 0) >= 2:
             bonus += pb // 2
+        for way in (("cleric", "divine-order", "thaumaturge", ("arcana", "religion")),
+                    ("druid", "primal-order", "magician", ("arcana", "nature"))):  # fmt: skip
+            if way[0] in own and sheet["options"].get(way[1]) == way[2] and s in way[3]:
+                bonus += max(1, ch.mod(a["wis"]))
         skills[s] = bonus
     walk = {"goliath": 35}.get(sheet["species"], 35 if sheet.get("lineage") == "wood-elf" else 30)
     armor = table("armor").get(sheet.get("armor") or "")
@@ -528,7 +534,7 @@ def from_character(sheet: dict[str, Any], body_id: str, team: str, name: str = "
         level=ch.total_level(sheet),
         size="small" if sheet["species"] in ("gnome", "halfling") else "medium",
         hp=hp,
-        max_hp=max(1, ch.effective_max(sheet) - int(sheet.get("max_lost", 0))),
+        max_hp=ch.effective_max(sheet),
         temp=int(sheet.get("temp", 0)),
         ac=armor_class(sheet, a),
         speeds=speeds,
@@ -565,7 +571,14 @@ def spell_numbers(body: Body, spell_id: str = "") -> tuple[int, int, int]:
         (ch.CASTING[c] for c in ch.levels(body.sheet) if c in ch.CASTING), "cha"
     )
     m = body.mod(ability)
-    return 8 + body.pb + m, body.pb + m, m
+    return 8 + body.pb + m + sorcerous(body, spell_id), body.pb + m, m
+
+
+def sorcerous(body: Body, spell_id: str) -> bool:
+    """Whether Innate Sorcery strengthens this casting: a sorcerer's own spell, while it lasts."""
+    if body.flags.get("item") or not any(e.name == "Innate Sorcery" for e in body.effects):
+        return False
+    return spell_id in ch.spells_as(body.sheet, "sorcerer")
 
 
 def dice(n: str, plus: int = 0) -> str:

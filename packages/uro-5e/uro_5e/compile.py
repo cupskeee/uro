@@ -134,6 +134,7 @@ _PUSH = re.compile(
 )
 _GUARD = re.compile(
     r"^if (?:the )?(?:target|creature) is (?:an? )?(?P<size>\w+) or smaller(?: creature)?"
+    r"(?P<adv> and the [\w’' -]+? had Advantage on the attack roll)?"
     r"(?: and the [\w’' -]+? moved (?P<charge>\d+)\+ feet straight toward it immediately before "
     r"the hit)?, ",
     re.I,
@@ -151,7 +152,7 @@ _NO_REACT = re.compile(r"can[’']t (?:take|make) (?:Reactions|Opportunity Attac
 _AC_LESS = re.compile(r"takes? a -(?P<n>\d) penalty to AC" + _UNTIL, re.I)
 _MAXHP = re.compile(
     r"(?:its|the target[’']s) Hit Point maximum (?:decreases by|is reduced by) an amount equal to "
-    r"the [\w ]*?damage (?:taken|it took)",
+    r"the (?P<of>[\w ]*?) ?damage (?:taken|it took)",
     re.I,
 )
 _EXHAUST = re.compile(r"gains? (?P<n>\d|one) Exhaustion levels?", re.I)
@@ -184,7 +185,7 @@ _BREAKS = re.compile(
 # what a sentence says holds only while something before it does
 _WHILE = re.compile(
     r"^(?:until the (?P<grapple>grapple) ends|until the curse ends|until this poison ends|"
-    r"while (?:the target is )?(?:poisoned|grappled|cursed|wounded)|"
+    r"while (?:the target is )?(?:poisoned|grappled|cursed|wounded|deafened)|"
     r"while it has the poisoned condition|while (?:the \w+ is )?attached(?: to a target)?),? ",
     re.I,
 )
@@ -274,6 +275,15 @@ _FEW_HP = re.compile(
 _ELSE = re.compile(r"^(?:otherwise, the target takes|it otherwise takes) (?P<rest>.+)$", re.I)
 
 
+def _left_behind(s: str) -> Op:
+    """What a teleport does to those around the space it left."""
+    m = re.search(
+        rf"each creature within (\d+) feet of the space it left takes \d+ \((\d+d\d+)\) ({DAMAGE})",
+        s,
+    )
+    return {"left": {"feet": int(m[1]), "dice": m[2], "type": m[3].lower()}} if m else {}
+
+
 _ME = r"(?:the |it\b|an? )?[\w’' -]*?"
 _DO: tuple[tuple[re.Pattern[str], Any], ...] = (
     # moving and striking again
@@ -286,8 +296,9 @@ _DO: tuple[tuple[re.Pattern[str], Any], ...] = (
         lambda m: {
             "op": "do",
             "move": 0.5 if m["half"] else 1.0,
-            "attack": m["atk"] or "",
             "free": "without provoking" in m[0],
+            # an attack only when the sentence has one: "" would mean any it has
+            **({"attack": m["atk"]} if m["atk"] else {}),
         },
     ),
     (
@@ -307,6 +318,7 @@ _DO: tuple[tuple[re.Pattern[str], Any], ...] = (
             "op": "cast",
             "spells": [x.strip() for x in re.split(r", (?:or )?| or ", m["names"])],
             "level": int(m["lvl"] or 0),
+            **({"then_fly": 0.5 if "half" in m[0] else 1.0} if "it can fly" in m[0] else {}),
         },
     ),
     (
@@ -329,6 +341,7 @@ _DO: tuple[tuple[re.Pattern[str], Any], ...] = (
             "op": "teleport",
             "feet": int((re.search(r"up to (\d+) feet", m[0]) or [0, m["ft"]])[1]),
             "attack": m["atk"] or "",
+            **_left_behind(m[0]),
         },
     ),
     (
@@ -397,7 +410,17 @@ def _sentence(raw: str, before: list[Op]) -> list[Op]:
     s = raw
     for pattern, make in _DO:
         if m := pattern.match(s):
-            return [make(m)]
+            did: Op = make(m)
+            fly = did.pop("then_fly", None)
+            return [did, {"op": "do", "move": fly, "free": False}] if fly else [did]
+    if m := re.match(r"^the target dies, and the [\w’' -]+ regains \d+ \((\d+d\d+)\) hit points", s,
+                     re.I):  # fmt: skip
+        return [{"op": "heal", "dice": m[1], "me": True}, {"op": "slay"}]
+    if re.match(r"^this effect ends for the target if it takes damage", s, re.I):
+        for o in before:
+            if o["op"] == "condition":
+                o["breaks_on_damage"] = True
+        return [{"op": "note", "text": raw, "partial": True}]  # somebody may also wake it
     if m := re.match(r"^half damage,? and (.+)$", s, re.I):
         return [{"op": "half"}, *_sentence(m[1][:1].upper() + m[1][1:], before)]
     if re.match(
@@ -417,14 +440,15 @@ def _sentence(raw: str, before: list[Op]) -> list[Op]:
     if m := re.match(r"^while wounded, the target loses \d+ \((\d+d\d+)\) hit points at the start",
                      s, re.I):  # fmt: skip
         return [{"op": "bleed", "dice": m[1]}]
-    if re.match(r"^the target[’']s hit point maximum decreases by an amount equal to the \w+ damage taken, "
-                r"and [^.]* regains hit points equal to that amount", s, re.I):  # fmt: skip
-        return [{"op": "max_hp_loss"}, {"op": "drain"}]
+    if m := re.match(r"^the target[’']s hit point maximum decreases by an amount equal to the (\w+) "
+                     r"damage taken, and [^.]* regains hit points equal to that amount", s, re.I):  # fmt: skip
+        of = {"type": m[1].lower()}
+        return [{"op": "max_hp_loss", **of}, {"op": "drain", **of}]
     if re.match(r"^the wound closes after|^the target receives an infernal wound", s, re.I):
         return [{"op": "flavor", "text": raw}]
     if m := re.match(r"^otherwise, the target takes \d+ \((\d+d\d+)\) (\w+) damage", s, re.I):
         return [{"op": "damage", "dice": m[1], "type": m[2].lower(), "otherwise": True}]
-    if re.match(r"^a creature dies and turns to dust|^the target dies if|^if the target is reduced to 0"
+    if re.match(r"^a creature dies and turns to dust|^the target dies if (?!this reduces)|^if the target is reduced to 0"
                 r" hit points by this[^.]*dies", s, re.I):  # fmt: skip
         return [{"op": "dies_at_zero"}]
     s = re.sub(r",? at which point (?:it|the target) repeats the save", " , and it repeats the save"
@@ -460,6 +484,8 @@ def _sentence(raw: str, before: list[Op]) -> list[Op]:
         guard["size_max"] = m["size"].lower()
         if m["charge"]:
             guard["charge"] = int(m["charge"])
+        if m["adv"]:
+            guard["with_advantage"] = True
         s = s[m.end() :]
     elif m := _TYPE_GUARD.match(s):
         if m["kind"].lower() != "creature":
@@ -487,10 +513,12 @@ def _sentence(raw: str, before: list[Op]) -> list[Op]:
         tail = s[m.end() :]
         other = re.match(
             r" if the (?:(?P<adv>[\w ]+ had Advantage on the attack roll)|(?P<me>swarm is Bloodied)|"
-            r"(?P<them>target is Bloodied)|[\w ]+? moved (?P<feet>\d+)\+ feet straight toward[^.,]*)",
+            r"(?P<them>target is Bloodied)|(?P<held>target is Grappled by the [\w’' -]+?(?=[—,.]))|[\w ]+? moved (?P<feet>\d+)\+ feet straight toward[^.,]*)",
             tail,
         )
-        if other and ops and re.search(r",? or $", s[: m.start()]):  # in the first one's place
+        if (
+            other and ops and re.search(r"(?:,? |—)or $", s[: m.start()])
+        ):  # in the first one's place
             when: Op = (
                 {"if_advantage": True}
                 if other["adv"]
@@ -498,6 +526,8 @@ def _sentence(raw: str, before: list[Op]) -> list[Op]:
                 if other["me"]
                 else {"if_target_bloodied": True}
                 if other["them"]
+                else {"if_grappled": True}
+                if other["held"]
                 else {"charge": int(other["feet"])}
             )
             ops[-1][1]["instead"] = {"dice": op["dice"], **when}
@@ -549,7 +579,7 @@ def _sentence(raw: str, before: list[Op]) -> list[Op]:
         way = "dis" if m["way"].lower().startswith("dis") else "adv"
         on = m["on"].lower()
         mods: list[Op] = []
-        lead = s[: m.start()].rstrip().lower()
+        lead = re.sub(r" also$", "", s[: m.start()].rstrip().lower())
         owner = re.search(r"(?:^|, | and )the (\w+(?: \w+)?)$", lead)
         mine = bool(owner) and owner[1].split()[-1] not in ("target", "creature")  # type: ignore[index]
         if "concentration" in on:
@@ -564,7 +594,9 @@ def _sentence(raw: str, before: list[Op]) -> list[Op]:
         op = {"op": "mod", "mods": mods, "until": until_of(m)}
         take(m, {**op, "me": True} if mine else op)
     for m in _MAXHP.finditer(rest):
-        take(m, {"op": "max_hp_loss"})
+        named = m["of"].lower().split()
+        kind = named[-1] if named and named[-1].title() in DAMAGE.split("|") else ""
+        take(m, {"op": "max_hp_loss", **({"type": kind} if kind else {})})
     for m in _EXHAUST.finditer(rest):
         take(m, {"op": "exhaustion", "n": number(m["n"])})
     for m in _TEMP.finditer(rest):
@@ -600,7 +632,11 @@ def _sentence(raw: str, before: list[Op]) -> list[Op]:
         for o in lasting:
             if not o.get("until"):
                 o["until"] = dict(held)
-    if m := _SAVE_ENDS.search(rest):
+    if rare := re.search(r"repeats the save (whenever it takes damage|every 24 hours)", s):
+        # not at the end of each turn: when it is hurt, or not before the fight is over
+        for o in [] if "24" in rare[1] else [o for o in before if o["op"] == "condition"]:
+            o["save_on_damage"] = True
+    elif m := _SAVE_ENDS.search(rest):
         own = [] if held else [o for _, o in ops if o["op"] in ("condition", "mod")]
         ends = own or [o for o in before if o["op"] in ("condition", "mod")]
         for o in ends:
@@ -651,7 +687,12 @@ def target_of(text: str) -> dict[str, Any]:
         out.setdefault("count", number(m[1].replace("up to ", "")))
     if re.search(r"\b(?:each|every) enemy|creatures? of (?:its|your|the \w+[’']s) choice", text):
         out["who"] = "enemy"
-    for word in ("Grappled", "Charmed", "Restrained", "Prone", "Unconscious", "Frightened"):
+    if "has 0 Hit Points" in text:
+        out["fallen"] = True
+    if "living creature" in text:
+        out["spares"] = ["construct", "undead"]
+    for word in ("Grappled", "Charmed", "Incapacitated", "Restrained", "Prone", "Unconscious",
+                 "Frightened"):  # fmt: skip
         if re.search(rf"\b{word}\b", text):
             out.setdefault("having", []).append(word.lower())
     return out
@@ -745,6 +786,10 @@ def compile_action(feature: dict[str, str], cost: str = "action") -> Act:
                 o["then"] = second
                 o.setdefault("save_ends", "next")
                 break
+    if m := re.search(r"isn[’']t an? ([A-Z]\w+)(?: or (\w+))?", text):  # whom it passes by
+        act.target["spares"] = [x.lower() for x in m.groups() if x]
+    if m := re.search(r"\((\w+?)s? succeeds? automatically\)", text):
+        act.target["auto_ok"] = [m[1].lower()]
     if act.name == "Swallow":
         _swallow(act)
     _tether(act)
@@ -812,7 +857,7 @@ def endless(o: Op) -> bool:
     """A condition nothing ever ends: fine for being Prone, a fault for most others."""
     return (
         o["op"] == "condition"
-        and not any(o.get(k) for k in ("until", "save_ends", "escape", "escape_check", "destroy",
+        and not any(o.get(k) for k in ("until", "save_ends", "escape", "escape_check", "destroy", "save_on_damage",
                                        "breaks_on_act", "breaks_on_damage"))
         and o["name"] not in ("prone", "petrified", "cursed", "exhaustion")
     )  # fmt: skip

@@ -41,7 +41,7 @@ from uro_5e.bodies import (
     weapon_act,
 )
 from uro_5e.compile import spell
-from uro_5e.content import class_spells, find, slug, table, thing
+from uro_5e.content import find, slug, table, thing
 from uro_5e.items import item
 
 Sheet = dict[str, Any]
@@ -160,6 +160,9 @@ class Config(BaseModel):
     auto_level: bool = Field(
         False, description="take levels at once with the usual choices, asking nothing"
     )
+    add_items: bool = Field(
+        True, description="whether a player may add any item the rules know to what they have"
+    )
 
 
 class Fifth:
@@ -222,9 +225,7 @@ class Fifth:
     def new_character(self, spec: CharSpec, rng: Rng) -> Sheet:
         got = ch.Spec.model_validate(spec.data)
         if got.class_:
-            if got.level + sum(got.multiclass.values()) > self.config.max_level:
-                raise ch.bad("level", f"at most {self.config.max_level} here")
-            return ch.build(got, rng)
+            return self._built(got, rng)
         monster_id = (
             slug(got.monster)
             if got.monster
@@ -233,6 +234,11 @@ class Fifth:
         if monster_id not in table("monsters"):
             raise ch.bad("monster", f"{got.monster!r}: no stat block by that name")
         return monster_sheet(monster_id, got.count)
+
+    def _built(self, got: ch.Spec, rng: Rng) -> Sheet:
+        if got.level + sum(got.multiclass.values()) > self.config.max_level:
+            raise ch.bad("level", f"at most {self.config.max_level} here")
+        return ch.build(got, rng)
 
     def creation_guidance(self, spec: CharSpec) -> dict[str, Any] | None:
         """What a build comes to, and what is still left to the usual choice."""
@@ -263,9 +269,9 @@ class Fifth:
         }
         if name in ch.CASTING:
             cantrips, prepared, top = ch.known_spells(name, got.level)
-            spells = class_spells(name)
+            spells = ch.spell_list(name, got.level)
             out["options"]["cantrips"] = {
-                "choose": cantrips,
+                "choose": cantrips + ch.extra_cantrips(sheet, name),
                 "from": [s for s, n in spells.items() if n == 0],
             }
             out["options"]["spells"] = {
@@ -340,7 +346,7 @@ class Fifth:
                     {"rest": "short", "hit_dice": sum(sheet["hit_dice"].values())},
                     {"rest": "long"},
                     *([{"rest": "rite"}] if sheet["uses"].get("magical-cunning") else []),
-                    *([{"land": x} for x in ch.LANDS] if "druid" in sheet["classes"] else []),
+                    *[{"rest": "long", "land": x} for x in ch.LANDS if self._landed(sheet)],
                 ],
             )
         )
@@ -351,7 +357,7 @@ class Fifth:
                 standing=True,
                 prompt="What you wear and wield",
                 options=[{"wield": w} for w in weapons]
-                + [{"armor": a} for a in [sheet.get("armor"), ""] if a is not None]
+                + [{"armor": a} for a in [*_armors(sheet), ""]]
                 + [{"shield": s} for s in (True, False)]
                 + [{"attune": i} for i in sheet["items"] if self._attunes(i)],
             )
@@ -388,6 +394,9 @@ class Fifth:
         casters = [c for c in ch.levels(sheet) if c in ch.CASTING]
         for c in casters:
             _, n, top = ch.known_spells(c, ch.levels(sheet)[c])
+            free = sheet.get("study", {}).get(c, 0)
+            if not free and len(sheet["known"][c]["prepared"]) >= n:
+                continue  # nothing to change before the next long rest, or the next level
             out.append(
                 Choice(
                     id=f"prepare-{c}",
@@ -395,7 +404,7 @@ class Fifth:
                     prompt=f"The {n} spells you have prepared as a {c}",
                     options=[
                         {"spell": s, "level": lv, "now": s in sheet["known"][c]["prepared"]}
-                        for s, lv in class_spells(c).items()
+                        for s, lv in ch.spell_list(c, ch.levels(sheet)[c]).items()
                         if 0 < lv <= top
                     ],
                 )
@@ -410,6 +419,9 @@ class Fifth:
                 )
             )
         return out
+
+    def _landed(self, sheet: Sheet) -> bool:
+        return bool(sheet.get("subclasses", {}).get("druid") == "circle-of-the-land")
 
     def _attunes(self, item_id: str) -> bool:
         it = item(item_id)
@@ -434,11 +446,13 @@ class Fifth:
             got = ch.Spec.model_validate(answer)
             if not got.class_:
                 raise ch.bad("class", f"one of {', '.join(ch.CLASSES)}")
-            return ch.build(got, Rng(0))
+            return self._built(got, Rng(0))
         if choice_id == "level":
             new["levels_ready"] -= 1
             return ch.level_up(new, str(answer.get("class", "")), answer)
         if choice_id == "rest":
+            if answer.get("land") and not (answer.get("rest") == "long" and self._landed(new)):
+                raise ch.bad("land", "a druid of the land chooses one with a long rest")
             if answer.get("rest") == "long":
                 if answer.get("land"):  # a druid of the land chooses anew each morning
                     if answer["land"] not in ch.LANDS:
@@ -467,7 +481,7 @@ class Fifth:
             if name not in ch.CASTING or name not in ch.levels(new):
                 raise ch.bad("choice_id", f"no spells to prepare as a {name}")
             _, n, top = ch.known_spells(name, ch.levels(new)[name])
-            listed = class_spells(name)
+            listed = ch.spell_list(name, ch.levels(new)[name])
             asked = list(dict.fromkeys(slug(str(s)) for s in answer.get("spells", [])))
             wrong = [s for s in asked if not 0 < listed.get(s, 0) <= top]
             if wrong or len(asked) > n:
@@ -477,6 +491,14 @@ class Fifth:
                     if wrong
                     else f"at most {n}",
                 )
+            lost = len([s for s in new["known"][name]["prepared"] if s not in asked])
+            free = new.get("study", {}).get(name, 0)
+            if lost > free:
+                when = "a level" if name in ("bard", "sorcerer", "warlock") else "a long rest"
+                much = f"replace {free} now, and more" if free else "replace none now, only"
+                raise ch.bad("spells", f"you can {much} after {when}")
+            if 0 < free < ch.ANY:
+                new["study"][name] = free - lost
             new["known"][name]["prepared"] = asked
             ch.together(new)
             return new
@@ -490,16 +512,20 @@ class Fifth:
                 raise ch.bad("wield", "a weapon you carry")
             new["wielded"] = answer["wield"]
         if "armor" in answer:
-            if answer["armor"] and answer["armor"] not in table("armor"):
-                raise ch.bad("armor", "not armour")
+            if answer["armor"] and answer["armor"] not in _armors(new):
+                raise ch.bad("armor", "armour you have")
+            new["armors"] = _armors(new)
             new["armor"] = answer["armor"] or None
         if "shield" in answer:
             new["shield"] = bool(answer["shield"])
         if "add" in answer:
+            if not self.config.add_items:
+                raise ch.bad("add", "what you have comes from the story here")
             new_id = thing(str(answer["add"]))
             if new_id in table("weapons"):
                 new["weapons"].append(new_id)
             elif new_id in table("armor") and new_id != "shield":
+                new["armors"] = list(dict.fromkeys([*_armors(new), new_id]))
                 new["armor"] = new_id
             elif (it := item(new_id)) is not None and it.one_use:
                 new["pack"][new_id] = new["pack"].get(new_id, 0) + 1
@@ -511,6 +537,9 @@ class Fifth:
             for box in ("weapons", "items", "attuned"):
                 new[box] = [x for x in new[box] if x != answer["drop"]]
             new["pack"].pop(answer["drop"], None)
+            new["armors"] = [a for a in _armors(new) if a != answer["drop"]]
+            if new["armor"] == answer["drop"]:
+                new["armor"] = None
             if new["wielded"] not in new["weapons"]:
                 new["wielded"] = new["weapons"][0] if new["weapons"] else "unarmed"
         if "attune" in answer:
@@ -526,9 +555,11 @@ class Fifth:
         return new
 
     def _alone(self, sheet: Sheet, rng: Rng) -> tuple[fg.Play, Body]:
-        """A character by itself, for the rules that are the same in and out of a fight."""
+        """A character by itself, for the rules that are the same in and out of a fight. Of a
+        group, one who is still standing."""
         st = fg.Fight(encounter_id="alone")
-        body = fg.bodies_for(Combatant(actor_id="you", team="you", sheet=sheet, is_pc=True))[0]
+        some = fg.bodies_for(Combatant(actor_id="you", team="you", sheet=sheet, is_pc=True))
+        body = next((x for x in some if x.hp > 0), some[0])
         body.pos, body.action, body.bonus = (5, 5), 1, 1
         st.bodies[body.id] = body
         st.order = [body.id]
@@ -553,6 +584,7 @@ class Fifth:
             opts = {"choice": str(answer.get("choice", ""))}
             play.cast(b, sid, [b.id], level=level, free=True, opts=opts)
         out = self._sheet_of(play, [b])
+        out["study"] = {k: n for k, n in out.get("study", {}).items() if n < ch.ANY}
         words = s.text if len(s.text) < 260 else s.text[:257].rsplit(" ", 1)[0] + "…"
         out["last_spell"] = {"name": s.name, "level": level, "text": words}
         return out
@@ -622,9 +654,7 @@ class Fifth:
         good = [s.replace("-", " ") for s in sheet["skills"]]
         out.append("Skilled at: " + ", ".join(good))
         if known := ch.castable(sheet):
-            out.append(
-                "Can cast only: " + ", ".join(table("spells")[s]["name"] for s in known)[:280]
-            )
+            out += _spell_lines([table("spells")[s]["name"] for s in known])
             left = ", ".join(f"{n} of level {k}" for k, n in sheet["slots"].items() if n)
             pact_n, pact_level = sheet.get("pact", 0), ch.pact(sheet)[1]
             left = ", ".join(
@@ -702,6 +732,11 @@ class Fifth:
         before = copy.deepcopy(sheet)
         play, b = self._alone(sheet, rng)
         stat = slug(req.stat) or "athletics"
+        if b.hp <= 0 or b.dead:
+            words = "dead" if b.dead else "unconscious, at 0 hit points"
+            return CheckResult(
+                outcome="failure", trace=f"can't try: {words}", detail={"stat": stat}
+            )
         dc = _DC.get(req.difficulty.lower().replace("_", " "), 15)
         if m := re.fullmatch(r"(?:dc )?(\d+)", req.difficulty.lower()):
             dc = int(m[1])
@@ -791,11 +826,14 @@ class Fifth:
         elif action.data.get("auto"):
             planner.turn(play, b)
         elif action.kind == "turn":
+            if more := [str(k)[:40] for k in action.data if k not in ("steps", "auto")]:
+                raise fg.Refused(f"a turn has `steps`, not {more[0]!r}")
             asked = action.data.get("steps")
             if asked is None:
                 planner.turn(play, b)
             else:
                 self._steps(play, b, asked)
+                b = play.b(b.id)
         else:
             ended = steps.step(play, b, action.kind, action.target_id, dict(action.data)) or bool(
                 action.data.get("end")
@@ -811,22 +849,41 @@ class Fifth:
     def _steps(self, play: fg.Play, b: Body, asked: Any) -> None:
         if not isinstance(asked, list) or len(asked) > 20:
             raise fg.Refused("`steps` is a list of at most 20")
+        for i, s in enumerate(asked, 1):  # faults of form come out before any dice fall
+            try:
+                steps.well_formed(play, b, s)
+            except fg.Refused as exc:
+                kind = f" ({s['kind']})" if isinstance(s, dict) and "kind" in s else ""
+                raise fg.Refused(f"step {i}{kind}: {exc}") from None
         for i, s in enumerate(asked, 1):
-            if not isinstance(s, dict) or not isinstance(s.get("kind"), str):
-                raise fg.Refused(f"step {i} needs a `kind`")
-            if s["kind"] == "turn":
-                raise fg.Refused("a turn can't hold a turn")
+            b = play.b(b.id)
             if not play.can_act(b) or play.over():
                 return  # struck down on the way: the rest of the turn is lost
+            # a turn whose dice have fallen stands: refused, it would tell how they fell
+            rolled = getattr(play.rng, "thrown", 0) > 0
+            before = play.st.model_copy(deep=True) if rolled else None
+            said = len(play.log), {k: len(v) for k, v in play.rolls.items()}
             try:
                 if steps.step(play, b, s["kind"], s.get("target_id"), s.get("data") or {}):
                     return
             except fg.Refused as exc:
-                raise fg.Refused(f"step {i} ({s['kind']}): {exc}") from None
+                if before is None and not getattr(play.rng, "thrown", 0):
+                    raise fg.Refused(f"step {i} ({s['kind']}): {exc}") from None
+                if before is None:  # its own dice gave it away: what it did up to here stands
+                    play.say(f"{b.id} gets no further with {s['kind']}: {exc}")
+                    continue
+                play.st = before
+                del play.log[said[0] :]
+                play.rolls = {k: v[: said[1][k]] for k, v in play.rolls.items() if k in said[1]}
+                play.shared = play.burst = None
+                play.gentle = ""
+                play.say(f"{b.id} can't {s['kind']} any more: {exc}")
 
     def _spent(self, play: fg.Play, b: Body) -> bool:
         """Nothing left worth asking about: the turn passes on by itself."""
         if b.action > 0 or b.flags.get("attacks_left") or b.flags.get("haste"):
+            return False
+        if play.left(b) >= 5:  # a move may come before or after anything else
             return False
         kinds = [a.kind for a in steps.legal(play, b)]
         return not any(
@@ -835,17 +892,9 @@ class Fifth:
         )
 
     def _effects(self, play: fg.Play, action: Action, b: Body) -> list[Effect]:
+        # what others rolled is in the trace: a `viewer` here would pass for the roll of whatever
+        # that player last chose to do (`fight_checks`)
         out: list[Effect] = []
-        for owner, rolls in play.rolls.items():
-            if owner != action.actor_id:
-                out.append(
-                    Effect(
-                        kind="roll",
-                        actor_id=owner,
-                        viewer=owner,
-                        player_view={**rolls[0], "rolls": rolls},
-                    )
-                )
         mine = play.rolls.get(action.actor_id)
         strikes = [r["band"] for r in mine or [] if r["band"] in ("hit", "critical hit", "miss")]
         kind = (
@@ -911,6 +960,9 @@ class Fifth:
             body.pos = (-99, -99)
             play.st.bodies[body.id] = body
             body.pos = play.free_near(near, body)
+            if body.dead:
+                continue
+            play.st.stood.append(body.id)
             roll = body.init = play.rng.d20() + body.init_bonus - 2 * body.exhaustion
             at = next(
                 (
@@ -948,8 +1000,9 @@ class Fifth:
             for e in b.effects
             if e.rounds > 100 and not e.conc and e.name != "Rage"
         ]
-        extra = sum(m.get("v", 0) for e in lasting for m in e["mods"] if m["k"] == "max_hp")
-        lost = int(b.flags.get("max_lost", 0))
+        new.pop("max_lost", None)
+        if lost := int(b.flags.get("max_lost", 0)):
+            new["max_lost"] = lost
         new |= {
             "hp": min(max(0, b.hp), ch.effective_max({**new, "lasting": lasting})),
             "temp": b.temp,
@@ -965,9 +1018,6 @@ class Fifth:
                 }
             ),
         }
-        if lost:
-            new["max_lost"] = lost
-        del extra
         return new
 
     def sheets(self, state: EncounterState) -> dict[str, Sheet]:
@@ -979,7 +1029,10 @@ class Fifth:
         return {owner: self._sheet_of(play, bs) for owner, bs in groups.items()}
 
     def leave_encounter(self, state: EncounterState, actor_id: str) -> Sheet:
-        return self.sheets(state)[actor_id]
+        sheet = self.sheets(state)[actor_id]
+        if sheet.get("classes") and not sheet["dead"] and sheet["hp"] <= 0:
+            sheet["hp"] = 1  # out of it, someone dying is steadied: leaving kills nobody
+        return sheet
 
     def conclude_encounter(
         self, state: EncounterState, outcome: EncounterOutcome, pcs: frozenset[str]
@@ -989,15 +1042,22 @@ class Fifth:
         teams = {b.owner: b.team for b in st.bodies.values() if not b.summoner}
         xp: dict[str, int] = {}
         for b in st.bodies.values():
+            if b.id not in st.stood:
+                continue  # beaten before this began: no one's to win again
             if (b.dead or b.out) and b.sheet.get("monster") and not b.summoner:
                 xp[b.team] = xp.get(b.team, 0) + int(table("monsters")[b.sheet["monster"]]["xp"])
         for actor_id in sorted(pcs & set(final)):
-            self._after(final[actor_id], any(
-                b.up and b.team == teams[actor_id] for b in st.bodies.values()
-            ))  # fmt: skip
+            helped = any(b.up and b.team == teams[actor_id] for b in st.bodies.values())
+            self._after(final[actor_id], helped or st.bodies[actor_id].stable,
+                        st.bodies[actor_id].deaths)  # fmt: skip
+            final[actor_id].pop("study", None)  # the time for choosing spells is over
             if final[actor_id]["dead"] or not final[actor_id].get("classes"):
                 continue
-            won = teams[actor_id] == outcome.winner_team
+            beaten = any(
+                i in st.stood and b.team != teams[actor_id] and not b.up and not b.summoner
+                for i, b in st.bodies.items()
+            )
+            won = beaten and teams[actor_id] == outcome.winner_team
             sharing = max(1, len([p for p in pcs if teams.get(p) == teams[actor_id]]))
             gained = sum(n for team, n in xp.items() if team != teams[actor_id]) // sharing
             final[actor_id] = self.progression(
@@ -1005,12 +1065,13 @@ class Fifth:
             )
         return final
 
-    def _after(self, sheet: Sheet, friends: bool) -> None:
-        """What becomes of someone left dying: a friend steadies them, or the dice decide."""
+    def _after(self, sheet: Sheet, steadied: bool, deaths: list[int]) -> None:
+        """What becomes of someone left dying: Stable already or steadied by a friend, they come
+        round; else the dice go on from where their death saves stood."""
         if not sheet.get("classes") or sheet["dead"] or sheet["hp"] > 0:
             return
-        rng, good, ill = ch.dice_for(sheet), 0, 0
-        while not friends and good < 3 and ill < 3:
+        rng, (good, ill) = ch.dice_for(sheet), deaths
+        while not steadied and good < 3 and ill < 3:
             roll = rng.d20()
             good += 3 if roll == 20 else roll >= 10
             ill += 2 if roll == 1 else roll < 10
@@ -1107,7 +1168,7 @@ _ANSWERS: dict[str, tuple[Any, str]] = {
     ),
     **dict.fromkeys(
         ("spells", "cantrips", "raises", "masteries", "metamagic", "invocations", "expertise",
-         "arcana"),
+         "arcana", "skills"),
         (list, "a list of ids"),
     ),
     "options": (dict, "a word for each feature"),
@@ -1150,6 +1211,26 @@ def _long(st: fg.Fight) -> bool:
     """A fight no one can win ends undecided, while the survivors can still be named: an automatic
     one is given 200 turns in all by the engine, and a crowd takes them fast."""
     return st.round > 100 or (not st.steered and st.taken >= 190)
+
+
+def _armors(sheet: Sheet) -> list[str]:
+    """The armour a character has, worn or not."""
+    return list(sheet.get("armors", [sheet["armor"]] if sheet.get("armor") else []))
+
+
+def _spell_lines(names: list[str]) -> list[str]:
+    """Every spell by name, over a few lines a prompt will keep whole (300 letters each)."""
+    rows, left = [""], list(names)
+    while left:
+        room = 270 - len(rows[-1])
+        if len(left[0]) + 2 > room:
+            if len(rows) == 4:
+                break
+            rows.append("")
+            continue
+        rows[-1] += (", " if rows[-1] else "") + left.pop(0)
+    first = "Can cast, among others: " if left else "Can cast only: "
+    return [(first if i == 0 else "Can cast too: ") + row for i, row in enumerate(rows)]
 
 
 def _plain(slugged: str) -> str:

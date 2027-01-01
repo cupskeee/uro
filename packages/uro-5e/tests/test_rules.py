@@ -87,7 +87,7 @@ def test_advantage_and_disadvantage_cancel() -> None:
     play.fell(foe, me)  # Prone: Advantage from within 5 feet
     play.lend(foe, me, "x", [{"k": "dis", "on": "attack"}], {})
     step(play, me, "attack", "foe0", {})
-    assert play.rng.d20s == [19]  # type: ignore[attr-defined]  # one die only
+    assert play.rng.rng.d20s == [19]  # type: ignore[attr-defined]  # one die only
 
 
 def test_resistance_halves_vulnerability_doubles_immunity_stops() -> None:

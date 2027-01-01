@@ -131,9 +131,10 @@ def _spot(play: Play, a: Body, act: Act, foes: list[Body]) -> tuple[grid.Cell | 
     )
     best: tuple[grid.Cell | None, float] = (None, 0.0)
     friends = [f for f in play.allies(a) if f.id != a.id and f.up]
-    spares = act.target.get("who") == "enemy" and (
-        not act.school or "of your choice" in act.text or act.zone is not None
-    )
+    lasting = bool(act.zone and act.zone.get("on"))  # an area that stays knows its friends
+    spares = act.target.get("who") == "enemy" and (not act.school or lasting or play.chooses(act))
+    foes = [f for f in foes if not play.exempt(f, act)]
+    friends = [f for f in friends if not (play.exempt(f, act) or play.exempt(f, act, "auto_ok"))]
     for f in foes:
         if mine:
             cells = play.covered(a, area, f.pos, True)[0]
@@ -169,6 +170,8 @@ def ready(b: Body, act: Act) -> bool:
 
 def usable(play: Play, b: Body, act: Act, f: Body) -> bool:
     """Whether an act may be used on someone: some need them Grappled, or Charmed, already."""
+    if bool(act.target.get("fallen")) != (f.hp <= 0) or (not act.attack and play.exempt(f, act)):
+        return False
     having = act.target.get("having", [])
     if having and not any(
         f in play.held_by(b) if h == "grappled" else play.is_(f, h) for h in having
@@ -226,7 +229,18 @@ def turn(play: Play, b: Body) -> None:
     if not targets:
         play.say(f"{b.id} holds back")
         return
+    if any(m["k"] == "one_thing" for m in play.mods(b)):  # dazed: it strikes, or it goes
+        strike = play._melee(b) or next((x for x in play.acts_of(b) if x.attack), None)
+        if strike and not any(play.reaches(b, f, strike) for f in targets):
+            play.approach(b, _focus(play, b, targets)[0], strike)
+            return
+        b.flags["acted"] = True
     if b.sheet.get("classes") and not b.form:
+        targets = [f for f in targets if play.sees(b, f) or not f.flags.get("hidden")]
+        if not targets:
+            b.action -= 1
+            play.basic(b, "search")
+            return
         _character(play, b, targets)
     else:
         _creature(play, b, targets)
@@ -242,7 +256,7 @@ def _creature(play: Play, b: Body, foes: list[Body]) -> None:
     order = _focus(play, b, foes)
     first = order[0]
     bonus = stat_of(b.monster).bonus if b.monster and not b.own_acts else []
-    one_act = any(m["k"] == "one_act" for m in play.mods(b))
+    one_act = any(m["k"] in ("one_act", "one_thing") for m in play.mods(b))
     options: list[tuple[float, str, Any]] = []
     acts = play.acts_of(b)
     for act in acts:
@@ -326,6 +340,9 @@ def _creature(play: Play, b: Body, foes: list[Body]) -> None:
         if not live:
             return
         does = {x["op"] for x in act.ops()}
+        if act.target.get("fallen"):  # for whoever lies dying within reach
+            down = [f for f in play.st.bodies.values() if f.here and play.team(f) != play.team(b)]
+            live = [f for f in down if f.hp <= 0] or live
         if act.save or act.attack:
             live = [f for f in live if usable(play, b, act, f)]
             if not live or (not play.reaches(b, live[0], act) and not act.target.get("area")):
@@ -342,6 +359,14 @@ def _creature(play: Play, b: Body, foes: list[Body]) -> None:
             continue
         elif not does & {"do", "teleport", "heal", "temp", "cast"}:
             continue
+        if "cast" in does:
+            if play.hushed(b):
+                continue
+            named = next(o for o in act.ops() if o["op"] == "cast")
+            value, sid, f = _spell_for(play, b, named, live)
+            if value <= 0:
+                continue
+            b.flags["cast_pick"], live = sid, [f]
         b.bonus -= 1
         use(b, act)
         play.perform(b, act, [live[0].id], live[0].pos)
@@ -496,6 +521,8 @@ def _spell_for(
                     value = score(play, b, f, s, max(s.level, o.get("level", 0)))
                     if value > best[0]:
                         best = (value, s.id, f)
+        elif any(o["op"] == "heal" for o in s.always) and b.hp >= b.max_hp:
+            continue
         elif s.target.get("who") == "ally" and s.always and not play.eff(b, s.name):
             if best[0] < 4:
                 best = (4.0, s.id, order[0])

@@ -108,6 +108,10 @@ def spells(srd: Srd) -> list[dict[str, Any]]:
                 fields[key].append(line.text)
         paras = srd.paragraphs(lines[body_at:])
         higher = [p for p in paras if re.match(r"Using a Higher-Level|Cantrip Upgrade", p)]
+        if higher and not re.search(r"[.)]$", higher[0]):  # it goes on in the next column
+            at = paras.index(higher[0])
+            paras[at : at + 2] = [" ".join(paras[at : at + 2])]
+            higher = [paras[at]]
         out.append(
             {
                 "id": slug(raw_name),
@@ -479,6 +483,11 @@ def magic_items(srd: Srd) -> list[dict[str, Any]]:
                 "text": [*([rarity[3]] if rarity and rarity[3] else []), *e["text"][1:]],
             }
         )  # fmt: skip
+    # the second column of the Apparatus's levers stands on the page after the armour
+    by = {r["id"]: r["text"] for r in out}
+    for line in [t for t in by["armor-of-resistance"] if t.startswith("Down Speed to 0")]:
+        by["armor-of-resistance"].remove(line)
+        by["apparatus-of-the-crab"].append(line)
     return out
 
 
