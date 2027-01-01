@@ -36,6 +36,7 @@ from uro_core.pipeline.encounter import still_held
 from uro_core.ports.projections import EngineStore
 from uro_core.providers.base import Message
 from uro_core.rulesets.base import (
+    Award,
     CharSpec,
     CharSpecError,
     Choice,
@@ -45,6 +46,7 @@ from uro_core.rulesets.base import (
     SpecProblem,
     answered,
     build_character,
+    catalogue,
     check_holdings,
     creation_guidance,
     pending_choices,
@@ -631,6 +633,44 @@ async def answer_character_choice(
     return await own_character(store, campaign, participant_id)
 
 
+async def award_character(
+    store: EngineStore, campaign: Campaign, participant_id: str, data: dict[str, Any]
+) -> CharacterView:
+    """Growth a game gives a participant's character (D-157): `data` is the ruleset's own award
+    (`uro-5e`: `{"levels": 1}`, `{"xp": 300}`), handed to its `progression`. For whoever runs the
+    game, not a player. `ChoiceError` in a fight or when the sheet changed; `CharSpecError` for an
+    award the ruleset can't read; no PC, KeyError."""
+    actor_id = await _pc(store, campaign, participant_id)
+    sheet = await store.get_sheet(campaign.branch_id, actor_id)
+    if sheet is None:
+        raise KeyError("this character has no sheet")
+    ruleset = await resolve_for_campaign(store, campaign)
+    for started, log in await store.open_encounters(campaign.branch_id):
+        if actor_id in still_held(ruleset, started, log):
+            raise ChoiceError("the character is in a fight; award this when it is over")
+    try:
+        new = ruleset.progression(sheet, Award(data=data))
+    except (ValueError, TypeError, KeyError) as exc:
+        raise CharSpecError([SpecProblem(loc=["award"], message=str(exc))]) from exc
+    if new != sheet:
+        try:
+            await store.append_beat(
+                campaign.branch_id,
+                [
+                    sheet_updated(
+                        actor_id=actor_id,
+                        sheet=new,
+                        ruleset_id=ruleset.id,
+                        caused_by=CausedBy(kind="system"),
+                    )
+                ],
+                sheets_read={actor_id: sheet},
+            )
+        except StaleStateError as exc:
+            raise ChoiceError("the character changed meanwhile; read it again") from exc
+    return await own_character(store, campaign, participant_id)
+
+
 def ruleset_info(ruleset: Ruleset) -> dict[str, Any]:
     """What a client needs to build a character for a ruleset: its sheet, spec and settings
     schemas (the spec schema `{}` when the ruleset declares none)."""
@@ -642,6 +682,9 @@ def ruleset_info(ruleset: Ruleset) -> dict[str, Any]:
         "config_schema": ruleset.config_schema(),
         # D-114: the checks it offers the planner, as they stand under its settings
         "affordances": [a.model_dump() for a in ruleset.affordances()],
+        # D-158: the line a client must show with these rules' words, "" when they ask for none
+        "credits": str(getattr(ruleset, "credits", "") or ""),
+        "catalogue": [dict(k) for k in (catalogue(ruleset) or {}).get("kinds", [])],
     }
 
 

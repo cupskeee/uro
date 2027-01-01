@@ -120,6 +120,7 @@ from uro_core.rulesets.base import (
     Ruleset,
     ThreatScale,
     after_cues,
+    award_for,
     build_character,
     cues_of,
     fight_view,
@@ -1353,6 +1354,8 @@ class Engine:
             # exception-isolated (react() never raises) — the beat is already durable.
             await self.react(campaign, commit.commit_id, events)
             await self._pass_time(campaign, participant_id, ctx, beat_id, encounter_events)
+        threads_changed = await self._threads_changed(campaign.branch_id, threads_before, events)
+        await self._award_plots(campaign, threads_changed)
         return BeatResult(
             beat_id=beat_id,
             narration=narration,
@@ -1365,12 +1368,56 @@ class Engine:
             world_day=await self._day_after(campaign.branch_id, ctx.world_day),
             created=_created(events),
             outcomes=_outcomes(ctx),
-            threads_changed=await self._threads_changed(campaign.branch_id, threads_before, events),
+            threads_changed=threads_changed,
             encounter=ctx.waiting,
             choices=await self._choices(campaign.branch_id, ctx.pc_actor_id),
             cues=_cues(events),
             degraded=ctx.degraded,
         )
+
+    async def _award_plots(self, campaign: Campaign, changed: list[ThreadChange]) -> None:
+        """What the plots this beat finished are worth to this campaign's characters (D-157), by the
+        ruleset's own growth, as a commit of its own. A character in a fight is passed over: the
+        fight holds its sheet. Never raises: the beat is already durable."""
+        done = [t for t in changed if t.to_state == "resolved"]
+        if self._ruleset is None or not done:
+            return
+        try:
+            awards = [
+                a
+                for t in done
+                if (a := award_for(self._ruleset, {"thread_id": t.thread_id, "stakes": t.stakes}))
+            ]
+            if not awards:
+                return
+            branch = campaign.branch_id
+            held = {
+                a
+                for s, log in await self._store.open_encounters(branch)
+                for a in self._bound_to(s, log)
+            }
+            for pc in await self._store.campaign_pcs(campaign.campaign_id):
+                sheet = None if pc in held else await self._store.get_sheet(branch, pc)
+                if sheet is None:
+                    continue
+                new = sheet
+                for award in awards:
+                    new = self._ruleset.progression(new, award)
+                if new != sheet:
+                    await self._store.append_beat(
+                        branch,
+                        [
+                            sheet_updated(
+                                actor_id=pc,
+                                sheet=new,
+                                ruleset_id=self.ruleset_id,
+                                caused_by=CausedBy(kind="ruleset"),
+                            )
+                        ],
+                        sheets_read={pc: sheet},
+                    )
+        except Exception as exc:
+            logger.warning("a finished plot's award wasn't given; the beat stands: %s", exc)
 
     async def _choices(self, branch_id: str, actor_id: str) -> list[Choice]:
         """The acting character's pending choices after a beat (D-113); none without a ruleset."""

@@ -94,6 +94,13 @@ client may act on the report, or the ruleset may, with `on_cues(sheet, cues)` (D
 acting character's sheet after what was told, committed with the turn. It is called once for each told
 turn outside a fight, with no cues too. The cues are a model's reading: let the player undo them.
 
+**Growth from the story, and words to look up (D-157, D-158, optional).** `award_for(plot)` returns
+what a plot the story just finished (`{thread_id, stakes}`) is worth, as an `Award` for your own
+`progression`. `catalogue(kind, entry)` gives a client your rules' text: the kinds with no argument
+(`{"kinds": [{"kind", "name", "secret"?}]}`; a secret kind is read by operators only), a kind's
+entries (`{"entries": [{"id", "name", …}]}`), or one entry. `credits` is a string a client must show
+with them.
+
 **A standing choice (D-120).** `Choice.standing = true` marks a choice that is always there to be
 made and is never settled by an answer (what a character has in hand); a client lists it with the
 character instead of announcing it.

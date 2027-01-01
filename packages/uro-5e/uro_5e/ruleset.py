@@ -137,6 +137,17 @@ _KNOWN = [
     "treant",
     "unicorn",
 ]
+# what can be looked up: its name, the tables it is in, and what a list says beside the name
+_SHELVES: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
+    "spells": ("Spells", ("spells",), ("level", "school", "classes")),
+    "classes": ("Classes", ("classes",), ()),
+    "feats": ("Feats", ("feats",), ("category",)),
+    "items": ("Magic items", ("magic_items",), ("category", "rarity")),
+    "equipment": ("Equipment", ("weapons", "armor", "gear"), ("cost", "weight")),
+    "conditions": ("Conditions", ("glossary",), ()),
+    "glossary": ("Rules glossary", ("glossary",), ()),
+    "creatures": ("Creatures", ("monsters",), ("type", "cr")),
+}
 HURTS = {"damage", "drop", "kill", "prismatic", "divine_word", "max_hp_loss"}
 
 
@@ -324,8 +335,15 @@ class Fifth:
         if not sheet.get("classes"):
             return sheet
         new = copy.deepcopy(sheet)
-        new["xp"] = int(new.get("xp", 0)) + int(award.data.get("xp", 0))
-        new["wins"] = int(new.get("wins", 0)) + int(award.data.get("wins", 0))
+        gained, wins = int(award.data.get("xp", 0)), int(award.data.get("wins", 0))
+        if plot := str(award.data.get("plot", "")):  # a plot pays once, however often it ends
+            if plot in new.get("plots", []):
+                return sheet
+            new["plots"] = [*new.get("plots", []), plot][-200:]
+            gained += ch.LOW_XP[min(20, ch.total_level(new)) - 1]
+            wins += 1
+        new["xp"] = int(new.get("xp", 0)) + gained
+        new["wins"] = int(new.get("wins", 0)) + wins
         level = ch.total_level(new)
         due = int(award.data.get("levels", 0))
         if self.config.advancement == "xp":
@@ -338,6 +356,42 @@ class Fifth:
             new["levels_ready"] -= 1
             new = ch.level_up(new, "", {})
         return new
+
+    def award_for(self, plot: dict[str, Any]) -> Award | None:
+        """A plot seen to its end is worth one won fight (the owner's call, 2027-01-01)."""
+        if self.config.advancement == "none":
+            return None
+        return Award(data={"plot": str(plot["thread_id"])})
+
+    def catalogue(self, kind: str = "", entry: str = "") -> dict[str, Any] | None:
+        """The SRD's own words, to look up. Show `credits` with them."""
+        if not kind:
+            return {
+                "kinds": [
+                    {"kind": k, "name": name, "secret": k == "creatures"}
+                    for k, (name, _, _) in _SHELVES.items()
+                ]
+            }
+        if kind not in _SHELVES:
+            return None
+        _, tables, short = _SHELVES[kind]
+        shelf = {i: r for t in tables for i, r in table(t).items()}
+        if kind == "conditions":
+            mark = " [Condition]"
+            shelf = {
+                slug(r["name"].removesuffix(mark)): {**r, "name": r["name"].removesuffix(mark)}
+                for r in shelf.values()
+                if r["name"].endswith(mark)
+            }
+        if entry:
+            row = shelf.get(slug(entry))
+            return {**row, "id": slug(entry)} if row else None
+        return {
+            "entries": [
+                {"id": i, "name": r["name"], **{k: r[k] for k in short if k in r}}
+                for i, r in shelf.items()
+            ]
+        }
 
     def downtime(self, sheet: Sheet, days: int) -> Sheet | None:
         if days < 1 or sheet.get("dead"):

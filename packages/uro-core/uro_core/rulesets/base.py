@@ -146,6 +146,27 @@ def after_cues(ruleset: Any, sheet: Sheet | None, cues: list[Any]) -> Sheet | No
     return dict(new) if new is not None and new != sheet else None
 
 
+def award_for(ruleset: Any, plot: dict[str, Any]) -> Award | None:
+    """What finishing a plot is worth to a character who was there (D-157), through the ruleset's
+    optional `award_for(plot)` (`{thread_id, stakes}`), handed to its own `progression`. None for a
+    ruleset without the hook, or one whose growth comes only from elsewhere."""
+    fn = getattr(ruleset, "award_for", None)
+    if not callable(fn):
+        return None
+    got = fn(plot)
+    return None if got is None else Award.model_validate(got)
+
+
+def catalogue(ruleset: Any, kind: str = "", entry: str = "") -> dict[str, Any] | None:
+    """The rules' own words, to look up (D-158), through the ruleset's optional
+    `catalogue(kind, entry)`: with neither, `{"kinds": [{"kind", "name", "secret"?}]}`; with a kind,
+    `{"entries": [{"id", "name", ...}]}`; with both, the entry. A `secret` kind is an operator's.
+    None for a ruleset without the hook, or for a kind or an entry it doesn't have."""
+    fn = getattr(ruleset, "catalogue", None)
+    got = fn(kind, entry) if callable(fn) else None
+    return dict(got) if got is not None else None
+
+
 def threat_scale(ruleset: Any) -> ThreatScale | None:
     """The ruleset's threat scale, or None: an optional port hook (`threat_scale()`). A ruleset
     without one (or with no ruleset bound) has no such word: the extractor isn't asked for one,

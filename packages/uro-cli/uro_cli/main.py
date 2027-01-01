@@ -2772,6 +2772,36 @@ def character_propose(
     _run_async(_run)
 
 
+@character_app.command("award")
+def character_award(
+    campaign_id: str,
+    award: str = typer.Argument(..., help="the ruleset's award as JSON, e.g. '{\"levels\": 1}'"),
+    participant: str = typer.Option(PARTICIPANT, "--participant", help="whose character"),
+) -> None:
+    """Give a character growth the story earned (D-157), by its ruleset's own rules."""
+
+    async def _run() -> None:
+        from uro_core.characters import ChoiceError, award_character
+
+        store = build_store()
+        await connect_store(store)
+        try:
+            c = await _campaign_or_exit(store, campaign_id)
+            try:
+                view = await award_character(
+                    store, c, participant, _json_option(award, "award") or {}
+                )
+            except (CharSpecError, ChoiceError, KeyError) as exc:
+                _echo_refused(exc)
+                raise typer.Exit(1) from exc
+        finally:
+            await store.close()
+        left = ", ".join(ch.id for ch in view.choices) or "none"
+        typer.echo(f"awarded; choices left: {left}")
+
+    _run_async(_run)
+
+
 @character_app.command("choose")
 def character_choose(
     campaign_id: str,

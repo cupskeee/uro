@@ -79,6 +79,22 @@ caster or a friend; send `at` for an exact square. A roll with Advantage or Disa
 Things come in kinds: `spell-scroll@fireball`, `ring-of-resistance@cold`, `weapon-1@longsword`,
 `potion-of-giant-strength@fire`, `ioun-stone@protection`, `ring-of-elemental-command@air`.
 
+## Between fights
+
+- **Named powers.** "I cast Detect Magic", "I give Tobin my potion", "I lay hands on her": the spell,
+  thing or feature is found by name, paid for and done, or refused with its reason and free. One that
+  would hurt someone is an attack, and starts a fight; one they may resist (Charm Person) is saved
+  against and told.
+- **A friend** who is there can be healed or warded, in words or from the sheet (`cast` and `use` take a
+  `target`). One who falls beside a player's character is left wounded with 1 hit point.
+- **Danger** costs hit points by the character's level, as the SRD's example traps do, in two sizes. It
+  never kills: at 0 they come round later that day with 1.
+- **Rest.** A long rest is a night, and the companions have it too. A short one is an hour.
+- **Coin and belongings** follow the story (`story_loot = false` turns it off). The standing choice
+  `found` takes back the last of it, while nothing has moved since. A magic item rarer than the level
+  usually has is kept as a plain thing.
+- **Levels** come from won fights and from plots seen to their end, each worth the same.
+
 ## What is played by numbers
 
 - **Characters:** 12 classes with their open subclass to level 20, any multiclass, 9 species, 4

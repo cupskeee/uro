@@ -20,6 +20,10 @@ No migration.
   `resolve_action`, and the player is told why with nothing committed.
 
 - **A ruleset knows a player's own build from an author's (D-151):** `CharSpec.player`.
+- **Levels from the story (D-157).** With `uro-5e`, a plot seen to its end counts as a won fight.
+  Whoever runs the game can give growth too: `POST /campaigns/{c}/character/award`, `uro character award`.
+- **Rules to look up (D-158).** `GET /rulesets/{id}/catalogue` lists a ruleset's spells, items,
+  conditions and so on, each with its full text, and `GET /rulesets` carries the credit to show with them.
 - **What the story gives and takes (D-156).** With `uro-5e`, coin, weapons, potions and odd things found,
   bought, sold or lost go on and off the sheet with the turn, and the last of it can be taken back. Any
   ruleset can do the same with the cues it declares (`on_cues`).

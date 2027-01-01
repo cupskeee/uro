@@ -7,8 +7,14 @@ from typing import Any
 import pytest
 from uro_5e import character as ch
 from uro_core.adapters.postgres.store import PostgresEventStore
-from uro_core.characters import answer_character_choice, start_campaign
-from uro_core.domain.events import SceneTold, actor_created, beat_resolved, sheet_updated
+from uro_core.characters import answer_character_choice, award_character, start_campaign
+from uro_core.domain.events import (
+    SceneTold,
+    actor_created,
+    beat_resolved,
+    sheet_updated,
+    thread_created,
+)
 from uro_core.domain.ids import new_id
 from uro_core.pipeline.encounter import ChoiceRefused, TurnChoice
 from uro_core.pipeline.engine import Engine
@@ -259,3 +265,32 @@ async def test_a_night_and_a_gift_in_one_turn_both_stay(store: PostgresEventStor
     await engine.run_beat(campaign, "p1", "I sleep, and pay for the room", plan=plan)
     after = await store.get_sheet(campaign.branch_id, pc)
     assert after["hp"] == after["max_hp"] and after["gold"] == sheet["gold"] - 2
+
+
+async def test_a_plot_the_story_finishes_is_worth_a_fight(store: PostgresEventStore) -> None:
+    told, campaign, pc = await _with_tobin(store, {"class": "wizard", "level": 3})
+    plot = f"t:{new_id()}"
+    await store.append_beat(
+        campaign.branch_id,
+        [
+            thread_created(
+                thread_id=plot,
+                stakes="Who robbed the mill?",
+                state="active",
+                provenance="emergent",
+            )
+        ],
+    )
+
+    class _Solved(_Narrator):
+        async def complete(self, req: CompletionRequest) -> str:
+            return f'{{"actors": [], "claims": [], "resolves": ["{plot}"]}}'
+
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Solved()), ruleset=told._ruleset)
+    beat = await engine.run_beat(campaign, "p1", "I name who robbed the mill", plan=BeatPlan())
+    assert [(t.thread_id, t.to_state) for t in beat.threads_changed] == [(plot, "resolved")]
+    after = await store.get_sheet(campaign.branch_id, pc)
+    assert after["wins"] == 1 and after["plots"] == [plot]
+    view = await award_character(store, campaign, "p1", {"levels": 1})
+    assert view.sheet and view.sheet["levels_ready"] == 1
+    assert "level" in {c.id for c in view.choices}

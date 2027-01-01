@@ -2846,8 +2846,8 @@ def test_openapi_describes_every_response() -> None:
                 untyped.append(f"{method.upper()} {path}")
     assert not untyped, untyped
     assert (
-        len([op for ops in spec["paths"].values() for op in ops]) == 76
-    )  # D-114: +2 (abandon, describe)
+        len([op for ops in spec["paths"].values() for op in ops]) == 80
+    )  # D-157: +1 (award); D-158: +3 (a ruleset's catalogue)
 
     # ...and every top-level response object is strict, so a hand-built one can't carry an
     # undeclared key (review: a reused core model dropped it silently).
@@ -3173,6 +3173,57 @@ def test_a_choose_frame_answers_a_choice_without_taking_a_turn() -> None:
     assert msgs[-1]["choices"] == [] and msgs[-1]["intent_id"] == "c2"
     assert not any(m["type"] == "beat_started" for m in msgs)
     assert answered[-1] == ("player-1", "raise", {"ability": "CON"})
+
+
+def test_a_rulesets_words_can_be_looked_up_and_its_creatures_only_by_an_operator() -> None:
+    # D-158
+    deps = _fake_deps()
+    deps.is_admin = lambda t: t == "tok-b"
+    client = TestClient(create_app(deps))
+
+    def get(path: str, token: str = "tok-a") -> Any:
+        url = f"/rulesets/uro-5e/catalogue{path}"
+        return client.get(url, headers={"Authorization": f"Bearer {token}"})
+
+    top = get("").json()
+    assert "Creative Commons" in top["credits"]
+    assert "spells" in {k["kind"] for k in top["kinds"]}
+    assert len(get("/spells").json()["entries"]) == 339
+    assert get("/spells/fireball").json()["entry"]["level"] == 3
+    assert get("/spells/nope").status_code == 404 and get("/nope").status_code == 404
+    assert get("/creatures").status_code == 403 and get("/creatures/ogre").status_code == 403
+    assert get("/creatures/ogre", "tok-b").json()["entry"]["name"] == "Ogre"
+    assert client.get("/rulesets/uro-5e/catalogue").status_code == 401
+    bare = client.get(
+        "/rulesets/uro-basic/catalogue", headers={"Authorization": "Bearer tok-a"}
+    ).json()
+    assert bare["kinds"] == [] and bare["credits"] == ""
+
+
+def test_an_award_is_an_operators_to_give() -> None:
+    # D-157
+    deps = _fake_deps()
+    given: list[Any] = []
+
+    async def award(campaign_id: str, participant: str, data: dict[str, Any]) -> dict[str, Any]:
+        given.append((participant, data))
+        raise KeyError("no character")
+
+    deps.award = award
+    deps.is_admin = lambda t: t == "tok-b"
+    client = TestClient(create_app(deps))
+
+    def post(token: str, body: dict[str, Any]) -> int:
+        return client.post(
+            "/campaigns/camp-1/character/award",
+            headers={"Authorization": f"Bearer {token}"},
+            json=body,
+        ).status_code
+
+    assert post("tok-a", {"award": {"levels": 1}}) == 403 and given == []
+    assert post("tok-b", {"award": 3}) == 400 and post("tok-b", {}) == 400
+    assert post("tok-b", {"award": {"levels": 1}, "participant": "player-1"}) == 404
+    assert given == [("player-1", {"levels": 1})]
 
 
 def _handler_inputs() -> dict[tuple[str, str], tuple[set[str], set[str], bool]]:
