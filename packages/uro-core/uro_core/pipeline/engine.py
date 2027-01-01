@@ -419,6 +419,15 @@ class _Told(BaseModel):
     scene: SceneTold | None = None
 
 
+# Said on every turn of a fight (D-161): live, the player's words put a friend beside them who
+# wasn't in the scene, so not in the fight, and the narrator told her felling a man.
+_ONLY_THEY = (
+    "Nobody else fights. If the player's words put someone else in it, they take no part and "
+    "strike nobody: tell it without their help, and say briefly that they aren't here, or hang "
+    "back, whichever the story so far bears out."
+)
+
+
 def _opening_words(ctx: _Context) -> str:
     """What the narrator is told of a fight this beat began or joined. One the player now has a
     move in has not had that move (D-152): live, the narrator read the player's own words and told
@@ -428,6 +437,8 @@ def _opening_words(ctx: _Context) -> str:
         if ctx.fight is not None
         else (f"A fight breaks out: {ctx.sides}." if ctx.sides else "A fight breaks out.")
     )
+    if ctx.sides:
+        begun = f"{begun} {_ONLY_THEY}"
     if ctx.fight_ends:
         return f"{begun} Narrate it, honoring these outcomes."
     # a spell on themself, a potion, a rest before the blow: paid for, and so told (D-160)
@@ -895,12 +906,14 @@ class Engine:
                 state, _, _ = replay_fight(self._ruleset, started, turns)
                 now = self._ruleset.sheets(state).get(ctx.pc_actor_id)
                 ctx.recall.character.lines = sheet_lines(self._ruleset, now)
+            sides = await self._sides(campaign.branch_id, combatants, {})
             messages = build_narrator_messages(
                 ctx.recall,
                 intent_text,
                 pc_actor_id=ctx.pc_actor_id,
                 mechanics_traces=traces,
-                directives=(
+                directives=f"In this fight: {sides}. {_ONLY_THEY} "
+                + (
                     "The fight ends — narrate this last exchange and how it ends, honoring these "
                     "outcomes."
                     if ctx.fight_ends

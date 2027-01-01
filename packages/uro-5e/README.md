@@ -93,7 +93,8 @@ Things come in kinds: `spell-scroll@fireball`, `ring-of-resistance@cold`, `weapo
 - **Coin and belongings** follow the story (`story_loot = false` turns it off). The standing choice
   `found` takes back the last of it, while nothing has moved since. A magic item rarer than the level
   usually has is kept as a plain thing until they reach it.
-- **Levels** come from won fights and from plots seen to their end, each worth the same.
+- **Levels** come from won fights and from plots seen to their end, each worth the same. A plot
+  the story began ends when it is settled; one the world's author wrote ends by the pack's own rules.
 
 ## What is played by numbers
 

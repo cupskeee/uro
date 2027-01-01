@@ -143,6 +143,19 @@ async def test_the_first_move_is_still_the_players(store: PostgresEventStore) ->
     assert "has NOT struck, cast or hit anything yet" in narrator.asked
 
 
+async def test_the_narrator_hears_who_is_in_it_every_turn(store: PostgresEventStore) -> None:
+    """D-161: live, a friend the player's words put in the fight, and who wasn't, felled a man."""
+    engine, c, narrator = await _begin(store)
+    await engine.run_beat(
+        c, "p1", "With Tobin at my side I cleave Brute", plan=_attack(engine, target="a:brute")
+    )
+    assert "Ada against Brute. Nobody else fights." in narrator.asked
+    narrator.asked = ""
+    choice = TurnChoice(kind="attack", target_id="a:brute")
+    await engine.run_beat(c, "p1", "Back to back with Tobin", action=choice)
+    assert "In this fight: Ada against Brute. Nobody else fights." in narrator.asked
+
+
 async def test_who_is_not_brought_in(store: PostgresEventStore) -> None:
     engine, c, _ = await _begin(store)
     pc = await store.campaign_pc(c.campaign_id)

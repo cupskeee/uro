@@ -20,7 +20,8 @@ No migration.
   `resolve_action`, and the player is told why with nothing committed.
 
 - **A ruleset knows a player's own build from an author's (D-151):** `CharSpec.player`.
-- **Levels from the story (D-157).** With `uro-5e`, a plot seen to its end counts as a won fight.
+- **Levels from the story (D-157).** With `uro-5e`, a plot seen to its end counts as a won fight
+  (one the story began; a plot the world's author wrote ends by the pack's own rules, D-52).
   Whoever runs the game can give growth too: `POST /campaigns/{c}/character/award`, `uro character award`.
 - **Rules to look up (D-158).** `GET /rulesets/{id}/catalogue` lists a ruleset's spells, items,
   conditions and so on, each with its full text, and `GET /rulesets` carries the credit to show with them.
@@ -41,6 +42,8 @@ No migration.
   opening move has not been made yet, so it no longer tells your first blow before the dice.
 
 ### Fixed
+- **Only those in a fight are told as fighting (D-161).** A friend the player's words put in a fight, who
+  wasn't in the scene, was told as felling a foe.
 - **Help goes to whom it was meant for, or nowhere (D-160).** A check says whom it is for even when they
   can't be reached, so a potion for an absent friend is refused and not drunk. Foes in an attack are no
   longer doubled, dropped, or joined by the beaten and the dead, and a night's rest before a fight passes
