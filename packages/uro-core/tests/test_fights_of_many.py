@@ -17,6 +17,7 @@ from uro_core.pipeline.plan import (
     PlanMechanic,
     parse_plan,
     read_ref,
+    same_kind,
     validate_plan,
 )
 from uro_core.providers.adapters.stub import hashing_embedding
@@ -267,6 +268,45 @@ async def test_nobody_is_there_twice_or_missing(store: PostgresEventStore, rules
     assert await foes("", rat, rat) == (["rat"] if grouped else ["rat", "rat 2"])
     # the dead are not fought
     assert await foes("", PlanFoe(name="a:ghost"), rat) == ["rat"]
+
+
+@pytest.mark.parametrize("ruleset", ["uro-basic", "uro-5e"])
+async def test_the_one_attacked_is_counted_once(store: PostgresEventStore, ruleset: str) -> None:
+    """Live, two bruisers came and three fought: the nearer was named in `foe`, by his club, and
+    both were listed in `foes`."""
+
+    async def foes(foe: str, *listed: PlanFoe) -> int:
+        engine, c, _ = await _begin(store, ruleset)
+        plan = _attack(engine, foe=foe, foes=list(listed))
+        await engine.run_beat(c, "p1", "I attack the nearer one", plan=plan)
+        ((started, log),) = await store.open_encounters(c.branch_id)
+        return sum(
+            max(1, int(f.sheet.get("count", 1)))
+            for f in fighters_of(started, log)
+            if f.team == "defender"
+        )
+
+    two = PlanFoe(name="wreck-crew bruiser", count=2)
+    assert await foes("wreck-crew bruiser with a club", two) == 2
+    assert await foes("the nearer wreck-crew bruiser", two) == 2
+    # someone else is one more, and so is a single other of the kind
+    assert await foes("crew captain", two) == 3
+    assert await foes("bruiser with a club", PlanFoe(name="bruiser")) == 2
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "same"),
+    [
+        ("bruiser with a club", "bruiser", True),
+        ("bruiser", "wreck-crew bruiser", True),
+        ("bruiser in a red cap", "bruiser with a club", True),
+        ("guard captain", "guard", False),
+        ("captain of the guard", "guard", False),
+        ("with a club", "bruiser", False),
+    ],
+)
+def test_words_for_one_kind(one: str, other: str, same: bool) -> None:
+    assert same_kind(one, other) is same_kind(other, one) is same
 
 
 async def test_the_foe_of_an_earlier_fight_is_not_doubled(store: PostgresEventStore) -> None:

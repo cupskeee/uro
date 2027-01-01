@@ -44,6 +44,8 @@ Migration 033: run `uro db migrate`.
   opening move has not been made yet, so it no longer tells your first blow before the dice.
 
 ### Fixed
+- **The one you attack is counted once (D-152).** Two bruisers could become three when the planner named the
+  nearer one apart from the two it listed.
 - **Only those in a fight are told as fighting (D-161).** A friend the player's words put in a fight, who
   wasn't in the scene, was told as felling a foe.
 - **Help goes to whom it was meant for, or nowhere (D-160).** A check says whom it is for even when they
