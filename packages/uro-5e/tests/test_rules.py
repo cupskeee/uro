@@ -239,7 +239,8 @@ def test_sneak_attack_once_a_turn_with_advantage() -> None:
     play, me, (ogre,) = scene(hero("rogue", 5), "ogre", d20s=[15, 15])
     step(play, me, "use:steady-aim", None, {})
     step(play, me, "attack", "foe0", {})
-    assert ogre.max_hp - ogre.hp == (3 + 4) + 3 * 3  # 1d6+4, and 3d6
+    # 1d6+4 and 3d6, then the Nick dagger's extra attack: 1d4 with no modifier
+    assert ogre.max_hp - ogre.hp == (3 + 4) + 3 * 3 + 3
 
 
 def test_divine_smite_spends_a_slot_and_the_bonus_action() -> None:

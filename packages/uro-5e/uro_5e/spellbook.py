@@ -746,7 +746,7 @@ S(
     who="any",
     fail=[D("7d8", "piercing")],
     success=[HALF],
-    zone={"opaque": True, "on": ["cast", "enter", "end"], "difficult": True},
+    zone={"opaque": True, "on": ["cast", "enter", "end"], "thick": 4},
     up={"dice": "1d8"},
 )
 S(

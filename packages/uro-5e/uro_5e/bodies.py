@@ -90,6 +90,8 @@ class Body(BaseModel):
     stable: bool = False
     deaths: list[int] = Field(default_factory=lambda: [0, 0])
     fled: bool = False
+    out: bool = False  # knocked out, not killed: the fight is over for them
+    init: int = 0
     gone: bool = False  # a summoned creature that has left
     conc: dict[str, Any] = Field(default_factory=dict)  # {spell, level, targets, rounds}
     summoner: str = ""
@@ -107,7 +109,12 @@ class Body(BaseModel):
 
     @property
     def up(self) -> bool:
-        return self.hp > 0 and not (self.dead or self.fled or self.gone)
+        return self.hp > 0 and not (self.dead or self.fled or self.gone or self.out)
+
+    @property
+    def here(self) -> bool:
+        """Still on the ground, standing or dying."""
+        return not (self.dead or self.fled or self.gone)
 
     def mod(self, ability: str) -> int:
         return (self.abilities.get(ability, 10) - 10) // 2
@@ -567,7 +574,7 @@ def weapon_act(body: Body, weapon_id: str, *, offhand: bool = False, thrown: boo
     )
     if pact_blade and body.mod("cha") > body.mod(ability):
         ability = "cha"
-    die = w["damage"]
+    die = one_hand = w["damage"]
     both = "Two-Handed" in props or (
         "Versatile" in props and not sheet.get("shield") and not offhand and not thrown
     )
@@ -592,8 +599,13 @@ def weapon_act(body: Body, weapon_id: str, *, offhand: bool = False, thrown: boo
     ):
         die = martial_die
     bonus = m + (body.pb if proficient(sheet, w) else 0)
-    flat = m if not offhand or m < 0 or "two-weapon-fighting" in sheet["style"] else 0
-    ranged = not melee or thrown
+    flat = (
+        0
+        if "d" not in die
+        else m
+        if not offhand or m < 0 or "two-weapon-fighting" in sheet["style"]
+        else 0
+    )
     if "archery" in sheet["style"] and not melee:
         bonus += 2
     extra: list[dict[str, Any]] = []
@@ -612,7 +624,7 @@ def weapon_act(body: Body, weapon_id: str, *, offhand: bool = False, thrown: boo
         id=weapon_id,
         name=w["name"],
         attack={
-            "kind": "both" if can_throw and not offhand else "ranged" if ranged else "melee",
+            "kind": "ranged" if not melee else "both" if can_throw else "melee",
             "bonus": bonus,
             "reach": reach,
             "range": int(rng[1]) if rng else 0,
@@ -621,6 +633,8 @@ def weapon_act(body: Body, weapon_id: str, *, offhand: bool = False, thrown: boo
             "weapon": weapon_id,
             "props": props,
             "both": both,
+            # thrown, it is held in one hand
+            "thrown": dice(one_hand, flat) if both and can_throw else "",
             "mastery": w["mastery"].lower() if weapon_id in sheet["masteries"] else "",
         },
         hit=[

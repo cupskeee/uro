@@ -7,7 +7,7 @@ kept: something in the air is on the square below it, and `flying` decides who c
 from __future__ import annotations
 
 import heapq
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from typing import Any
 
 from uro_core.rulesets.rng import Rng
@@ -74,6 +74,7 @@ def paths(
     budget: float,
     blocked: Callable[[Cell], bool],
     cost: Callable[[Cell], float],
+    walls: Collection[Cell] = (),
 ) -> dict[Cell, tuple[float, Cell | None]]:
     """Every square reachable for `budget` feet, with its cost and the square before it."""
     seen: dict[Cell, tuple[float, Cell | None]] = {start: (0, None)}
@@ -90,6 +91,10 @@ def paths(
                 body = cells_of(to, size)
                 if any(not inside(c) or blocked(c) for c in body):
                     continue
+                if walls and dx and dy:  # no cutting the corner of a wall
+                    sides = (*cells_of((to[0], at[1]), size), *cells_of((at[0], to[1]), size))
+                    if any(c in walls for c in sides):
+                        continue
                 total = spent + 5 * max(cost(c) for c in body)
                 if total <= budget and (to not in seen or total < seen[to][0]):
                     seen[to] = (total, at)
@@ -111,6 +116,10 @@ def area_cells(area: dict[str, Any], origin: Cell, toward: Cell, origin_size: in
     the rest are centred on it."""
     shape, n = area["shape"], max(1, int(area["size"]) // 5)
     out: set[Cell] = set()
+    body = cells_of(origin, origin_size)
+    if shape in ("cone", "line") or (shape == "cube" and toward != origin):
+        # it leaves from the edge of a big creature, not from its corner
+        origin = nearest(body, toward) or origin
     if shape in ("sphere", "cylinder"):
         for x in range(origin[0] - n, origin[0] + n + 1):
             for y in range(origin[1] - n, origin[1] + n + 1):
@@ -143,7 +152,24 @@ def area_cells(area: dict[str, Any], origin: Cell, toward: Cell, origin_size: in
                     or (shape == "cube" and side <= n / 2)
                 ):
                     out.add((x, y))
-        out -= set(cells_of(origin, origin_size))
+        out -= set(body)
+    return {c for c in out if inside(c)}
+
+
+def across(area: dict[str, Any], caster: Cell, at: Cell, along: Cell | None) -> set[Cell]:
+    """A wall's squares: centred on `at`, toward `along` or else across the caster's way."""
+    n, wide = max(1, int(area["size"]) // 5), max(1, int(area.get("width", 5)) // 5)
+    dx, dy = at[0] - caster[0], at[1] - caster[1]
+    ux, uy = (0.0, 1.0) if abs(dx) >= abs(dy) else (1.0, 0.0)
+    if along is not None and along != at:
+        long = max(abs(along[0] - at[0]), abs(along[1] - at[1]))
+        ux, uy = (along[0] - at[0]) / long, (along[1] - at[1]) / long
+    sx, sy = (1, 0) if abs(uy) >= abs(ux) else (0, 1)
+    out = {
+        (int(at[0] + ux * i + 0.5) + sx * j, int(at[1] + uy * i + 0.5) + sy * j)
+        for i in range(-(n // 2), n - n // 2)
+        for j in range(-(wide // 2), wide - wide // 2)
+    }
     return {c for c in out if inside(c)}
 
 

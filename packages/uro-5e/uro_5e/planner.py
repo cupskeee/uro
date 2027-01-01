@@ -131,11 +131,11 @@ def _spot(play: Play, a: Body, act: Act, foes: list[Body]) -> tuple[grid.Cell | 
     )
     for f in foes:
         if mine:
-            cells = grid.area_cells(area, a.pos, f.pos, grid.SIZE[a.size])
+            cells = play.covered(a, area, f.pos, True)[0]
         else:
             if play.gap(a, f) > max(5, act.target.get("range", 60)):
                 continue
-            cells = grid.area_cells(area, f.pos, f.pos)
+            cells = play.covered(a, area, f.pos, False)[0]
         total = 0.0
         for x in foes:
             if any(c in cells for c in grid.cells_of(x.pos, grid.SIZE[x.size])):

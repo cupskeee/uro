@@ -753,7 +753,14 @@ class Fifth:
         play = fg.Play(_fight(state), rng)
         b = play.b(play.st.order[play.st.turn])
         ended = True
-        if action.data.get("auto") or b.hp <= 0:
+        if b.hp <= 0:
+            play.death_save(b)
+            if b.up:  # a 20: up at the start of the turn, with the whole of it to take
+                play.begin(b)
+                ended = not b.is_pc
+                if ended:
+                    planner.turn(play, b)
+        elif action.data.get("auto"):
             planner.turn(play, b)
         elif action.kind == "turn":
             asked = action.data.get("steps")
@@ -842,11 +849,7 @@ class Fifth:
         for b in play.st.bodies.values():
             if not b.summoner:
                 groups.setdefault(b.owner, []).append(b)
-        up = sorted(
-            o
-            for o, bs in groups.items()
-            if any(b.hp > 0 and not (b.dead or b.fled or b.gone) for b in bs)
-        )
+        up = sorted(o for o, bs in groups.items() if any(b.up for b in bs))
         fled = sorted(o for o, bs in groups.items() if o not in up and any(b.fled for b in bs))
         return EncounterOutcome(
             winner_team=next(iter(teams)) if len(teams) == 1 else None,
@@ -866,7 +869,7 @@ class Fifth:
             {
                 b.owner
                 for b in st.bodies.values()
-                if not b.summoner and not (b.dead or b.fled or b.gone) and (b.hp > 0 or b.is_pc)
+                if not b.summoner and b.here and not b.out and (b.hp > 0 or b.is_pc)
             }
         )
 
@@ -880,12 +883,12 @@ class Fifth:
             body.pos = (-99, -99)
             play.st.bodies[body.id] = body
             body.pos = play.free_near(near, body)
-            roll = play.rng.d20() + body.init_bonus
+            roll = body.init = play.rng.d20() + body.init_bonus - 2 * body.exhaustion
             at = next(
                 (
                     i
                     for i, o in enumerate(play.st.order)
-                    if play.b(o).init_bonus + 10 < roll and i > play.st.turn
+                    if play.b(o).init < roll and i > play.st.turn
                 ),
                 len(play.st.order),
             )
@@ -958,7 +961,7 @@ class Fifth:
         teams = {b.owner: b.team for b in st.bodies.values() if not b.summoner}
         xp: dict[str, int] = {}
         for b in st.bodies.values():
-            if b.dead and b.sheet.get("monster") and not b.summoner:
+            if (b.dead or b.out) and b.sheet.get("monster") and not b.summoner:
                 xp[b.team] = xp.get(b.team, 0) + int(table("monsters")[b.sheet["monster"]]["xp"])
         for actor_id in sorted(pcs & set(final)):
             if final[actor_id]["dead"] or not final[actor_id].get("classes"):
