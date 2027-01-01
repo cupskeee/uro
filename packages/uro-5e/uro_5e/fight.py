@@ -121,9 +121,14 @@ PER_TURN = ("sneak", "colossus", "stun", "savage", "cleave", "lifedrinker", "div
 _DICE = re.compile(r"([+-]?)(\d+)(?:d(\d+))?")
 
 
+def leaning(adv: bool, dis: bool) -> str:
+    return "" if adv == dis else "Advantage" if adv else "Disadvantage"
+
+
 class Play:
-    def __init__(self, st: Fight, rng: Rng) -> None:
-        self.st = st.model_copy(deep=True)
+    def __init__(self, st: Fight, rng: Rng, *, copy: bool = True) -> None:
+        """`copy=False` only to look: what is asked of it must leave the fight as it was."""
+        self.st = st.model_copy(deep=True) if copy else st
         self.rng: Rng = Dice(rng)
         self.log: list[str] = []
         self.rolls: dict[str, list[dict[str, Any]]] = {}
@@ -206,11 +211,13 @@ class Play:
             if z.spec.get("mods_all") and self.in_zone(b, z):
                 out += z.spec["mods_all"]
         for ally in self.st.bodies.values():
-            if ally.team == b.team and ally.up and not self.any(ally, OUT):
-                for m in ally.passive:
-                    if m["k"] == "ally_aura" and (
-                        ally.id == b.id or self.gap(ally, b) <= m["feet"]
-                    ):
+            if ally.team != b.team:
+                continue
+            # few have an aura, and this is asked for every roll: look for one before anything else
+            auras = [m for m in ally.passive if m["k"] == "ally_aura"]
+            if auras and ally.up and not self.any(ally, OUT):
+                for m in auras:
+                    if ally.id == b.id or self.gap(ally, b) <= m["feet"]:
                         key, worth = m.get("only", ally.id), m["mods"][0].get("v", 0)
                         if key not in best or best[key][0].get("v", 0) < worth:
                             best[key] = m["mods"]
@@ -305,10 +312,16 @@ class Play:
         against: int,
         band: str,
         total: int | None = None,
+        *,
+        kept: int | None = None,
+        way: str = "",
     ) -> None:
         """A roll as its player sees it. What else went into the total (a die added, a floor under
         it) is named, so the numbers always give the result."""
-        plain = (dice[0] if dice else 0) + bonus
+        kept = (dice[0] if dice else 0) if kept is None else kept
+        if kept not in dice:  # rolled again, or a feature's 20: the first dice no longer say it
+            dice = [kept]
+        plain = kept + bonus
         total = plain if total is None else total
         parts = []
         if self.helped or total != plain:
@@ -321,6 +334,7 @@ class Play:
                 "total": total,
                 "against": against,
                 "band": band,
+                **({"kept": kept, "with": way} if way and len(dice) > 1 else {}),
                 **({"parts": parts} if parts else {}),
             }
         )
@@ -389,7 +403,7 @@ class Play:
         bonus = (
             b.saves.get(ability, b.mod(ability)) - 2 * b.exhaustion + self.plus(b, "save", ability)
         )
-        roll, _dice = self.d20(b, adv, dis)
+        roll, dice = self.d20(b, adv, dis)
         total = roll + bonus
         ok = total >= dc
         if not ok and ability == "str" and any(m["k"] == "might" for m in self.mods(b)):
@@ -403,7 +417,9 @@ class Play:
             ok, self.helped = True, "Legendary Resistance"
         self.short = 0 if ok else dc - total
         self.say(f"{b.id} {ability.upper()} save {total} vs {dc}: {'success' if ok else 'failure'}")
-        self.show(b, f"{ability} save", [roll], bonus, dc, "success" if ok else "failure", total)
+        band = "success" if ok else "failure"
+        way = leaning(adv, dis)
+        self.show(b, f"{ability} save", dice, bonus, dc, band, total, kept=roll, way=way)
         return ok
 
     def _second_chance(
@@ -470,7 +486,8 @@ class Play:
             a = True
         self.helped = ""
         bonus = base - 2 * b.exhaustion + self.plus(b, "check", ability, skill)
-        roll, _dice = self.d20(b, a, d)
+        roll, dice = self.d20(b, a, d)
+        way = leaning(a, d)
         floor = max([0, *(m["v"] for m in self.mods(b)
                           if m["k"] == "check_floor" and m["on"] == ability)])  # fmt: skip
         if "reliable-talent" in b.traits and skill in b.sheet.get("skills", []) and floor < 10:
@@ -499,7 +516,8 @@ class Play:
                 roll, self.total, self.helped = 20, 20 + bonus, "Stroke of Luck"
                 ok = self.total >= dc
         self.say(f"{b.id} {skill} {self.total} vs {dc}: {'success' if ok else 'failure'}")
-        self.show(b, skill, [roll], bonus, dc, "success" if ok else "failure", self.total)
+        band = "success" if ok else "failure"
+        self.show(b, skill, dice, bonus, dc, band, self.total, kept=roll, way=way)
         return ok
 
     # --- being hit -------------------------------------------------------------------------
@@ -720,7 +738,8 @@ class Play:
                     bonus += m["v"]
                     e.mods = [x for x in e.mods if x is not m]
         self.helped, self.ranged = "", ranged
-        roll, _dice = self.d20(a, adv, dis)
+        roll, dice = self.d20(a, adv, dis)
+        way = leaning(adv, dis)
         ac = self.ac(t, ranged) + cover
         need = 20
         for m in self.mods(a):
@@ -743,7 +762,7 @@ class Play:
         ) and any(self.rng.die(6) >= 3 for _ in range(images["v"])):
             images["v"] -= 1
             self.say(f"{a.id} strikes an image of {t.id}")
-            self.show(a, act.name, [roll], bonus, ac, "miss", total)
+            self.show(a, act.name, dice, bonus, ac, "miss", total, kept=roll, way=way)
             self._reveal(a)
             if act.target.get("burst"):
                 self._burst(a, t, act)
@@ -753,16 +772,10 @@ class Play:
         crit = hit and (crit or close)
         if crit and any(m["k"] == "no_crit" for m in self.mods(t)):
             crit = False
-        lean = (
-            " with Advantage"
-            if adv and not dis
-            else " with Disadvantage"
-            if dis and not adv
-            else ""
-        )
+        lean = f" with {way}" if way else ""
         band = "critical hit" if crit else "hit" if hit else "miss"
         self.say(f"{a.id} {act.name} at {t.id}: {total}{lean} vs AC {ac}: {band}")
-        self.show(a, act.name, [roll], bonus, ac, band, total)
+        self.show(a, act.name, dice, bonus, ac, band, total, kept=roll, way=way)
         self._reveal(a)
         if hit:
             t.flags["hit_by"] = a.id
@@ -3060,6 +3073,54 @@ class Play:
             }
         return cells, src
 
+    def centre(self, a: Body, act: Act, t: Body, level: int = 0) -> Cell:
+        """Where to put an area meant for someone: on them, or off to a side when that would catch
+        the caster or a friend and the side still reaches them."""
+        area = dict(act.target.get("area") or {})
+        placed = area.get("shape") in ("sphere", "cylinder", "cube")
+        if not placed or act.target.get("origin") == "self" or act.target.get("who") == "ally":
+            return t.pos
+        if t.id == a.id or self.chooses(act):
+            return t.pos
+        area["size"] += act.scale.get("size", 0) * max(0, level - act.level)
+        there = [b for b in self.st.bodies.values() if b.here and not self.away(b)]
+        ours = [b for b in there if self.team(b) == self.team(a) and not self.exempt(b, act)]
+        theirs = [b for b in there if self.team(b) != self.team(a) and b.up]
+        reach = max(5, act.target.get("range", 60)) + self.farther(a, act)
+        walls = self.walls()
+
+        def within(b: Body, cells: set[Cell]) -> bool:
+            return any(c in cells for c in grid.cells_of(b.pos, grid.SIZE[b.size]))
+
+        def cost(c: Cell) -> tuple[int, int, int, Cell]:
+            cells = self.covered(a, area, c, False)[0]
+            if not within(t, cells):
+                return (999, 0, 0, c)
+            bad = sum(3 if b.id == a.id else 1 for b in ours if within(b, cells))
+            off = max(abs(c[0] - t.pos[0]), abs(c[1] - t.pos[1]))
+            return (bad, -sum(within(b, cells) for b in theirs), off, c)
+
+        here = cost(t.pos)
+        if here[0] in (0, 999):
+            return t.pos
+        n = max(1, int(area["size"]) // (10 if area["shape"] == "cube" else 5))
+        spots = {
+            (t.pos[0] + dx * far, t.pos[1] + dy * far)
+            for dx in (-1, 0, 1)
+            for dy in (-1, 0, 1)
+            for far in {n, max(1, round(n * 0.7)), max(1, n // 2)}
+        }
+        mine = grid.cells_of(a.pos, grid.SIZE[a.size])
+        fair = [
+            c
+            for c in spots
+            if grid.inside(c)
+            and c not in walls
+            and grid.gap(a.pos, grid.SIZE[a.size], c, 1) <= reach
+            and any(not any(x in walls for x in grid.line(o, c)) for o in mine)
+        ]
+        return min([here, *(cost(c) for c in fair)])[3]
+
     def caught(
         self, a: Body, area: dict[str, Any], spot: Cell, mine: bool, along: Cell | None = None
     ) -> list[Body]:
@@ -3286,7 +3347,7 @@ class Play:
             return
         fuse = act.target.get("fuse")
         area = act.target.get("area")
-        spot = at or (self.b(targets[0]).pos if targets else a.pos)
+        spot = at or (self.centre(a, act, self.b(targets[0]), level) if targets else a.pos)
         if fuse:
             self.hold(
                 a, act, level, [], fuse={"at": spot, "dice": 0, "level": level, "spell": act.id}
@@ -4110,13 +4171,12 @@ class Play:
         if b.stable or b.dead:
             return
         adv, dis = self.lean(b, "death")
-        roll, _ = self.d20(b, adv, dis)
+        roll, dice = self.d20(b, adv, dis)
         good = next((m["v"] for m in b.passive if m["k"] == "death_good"), 20)
         roll = max([roll, *(m["v"] for m in b.passive if m["k"] == "death_floor")])
         bonus = self.plus(b, "save", "death") - 2 * b.exhaustion
-        self.show(
-            b, "death save", [roll], bonus, 10, "success" if roll + bonus >= 10 else "failure"
-        )
+        band, way = "success" if roll + bonus >= 10 else "failure", leaning(adv, dis)
+        self.show(b, "death save", dice, bonus, 10, band, kept=roll, way=way)
         if roll >= good:
             self.mend(b, 1)
         elif roll == 1:

@@ -148,6 +148,9 @@ INVOCATIONS = {"agonizing-blast": 2, "armor-of-shadows": 1, "devils-sight": 2, "
                "thirsting-blade": 5, "lifedrinker": 9, "devouring-blade": 12}  # fmt: skip
 
 
+MOST_THINGS = 60  # in any list of a spec, and weapons and things carried
+
+
 class Spec(BaseModel):
     """What a character is made from. Everything left out gets the class's usual choice."""
 
@@ -167,28 +170,37 @@ class Spec(BaseModel):
     increases: dict[Ability, int] = Field(
         default_factory=dict, description="the background's increases: +2 and +1, or three +1"
     )
-    skills: list[str] = Field(default_factory=list)
-    expertise: list[str] = Field(default_factory=list)
-    feats: list[str] = Field(default_factory=list, description="feats taken for levels, by id")
-    raises: list[Ability] = Field(default_factory=list, description="ability points from levels")
+    skills: list[str] = Field(default_factory=list, max_length=MOST_THINGS)
+    expertise: list[str] = Field(default_factory=list, max_length=MOST_THINGS)
+    feats: list[str] = Field(
+        default_factory=list, max_length=MOST_THINGS, description="feats taken for levels, by id"
+    )
+    raises: list[Ability] = Field(
+        default_factory=list, max_length=MOST_THINGS, description="ability points from levels"
+    )
     style: str = Field("", description=f"a fighting style: {', '.join(STYLES)}")
-    masteries: list[str] = Field(default_factory=list)
+    masteries: list[str] = Field(default_factory=list, max_length=MOST_THINGS)
     options: dict[str, str] = Field(
         default_factory=dict, description="a feature's option, by feature"
     )
-    metamagic: list[str] = Field(default_factory=list)
-    invocations: list[str] = Field(default_factory=list)
-    cantrips: list[str] = Field(default_factory=list)
-    spells: list[str] = Field(default_factory=list, description="prepared spells, by id")
+    metamagic: list[str] = Field(default_factory=list, max_length=MOST_THINGS)
+    invocations: list[str] = Field(default_factory=list, max_length=MOST_THINGS)
+    cantrips: list[str] = Field(default_factory=list, max_length=MOST_THINGS)
+    spells: list[str] = Field(
+        default_factory=list, max_length=MOST_THINGS, description="prepared spells, by id"
+    )
     arcana: list[str] = Field(
         default_factory=list,
+        max_length=MOST_THINGS,
         description="a warlock's Mystic Arcanum: one spell of each level 6 to 9",
     )
     origin_feat: str = Field("", description=f"a human's: {', '.join(ORIGIN_FEATS)}")
     armor: str | None = None
     shield: bool | None = None
-    weapons: list[str] = Field(default_factory=list)
-    items: list[str] = Field(default_factory=list, description="magic items and gear, by id")
+    weapons: list[str] = Field(default_factory=list, max_length=MOST_THINGS)
+    items: list[str] = Field(
+        default_factory=list, max_length=MOST_THINGS, description="magic items and gear, by id"
+    )
     # someone out of a stat block instead
     monster: str = Field("", description="a stat block's id, instead of a class")
     count: int = Field(1, ge=1, le=12, description="how many of them act as this one person")
@@ -737,10 +749,11 @@ def build(spec: Spec, rng: Rng) -> dict[str, Any]:
     for w in weapons:
         if w not in table("weapons"):
             raise bad("weapons", f"{w!r}: not a weapon")
-    for item in spec.items:
-        base = thing(item).partition("@")[0]
-        if not (find("magic_items", base) or find("gear", base)):
-            raise bad("items", f"{item!r}: not a thing the rules know")
+    from uro_5e.items import item as magic
+
+    for i in spec.items:
+        if magic(thing(i)) is None and not find("gear", thing(i)):
+            raise bad("items", f"{i!r}: not a thing the rules know")
     sheet: dict[str, Any] = {
         "kind": "character", "classes": classes, "first": name, "species": species, "lineage": lineage,
         "background": background, "abilities": scores, "skills": skills, "expertise": [],
@@ -755,12 +768,11 @@ def build(spec: Spec, rng: Rng) -> dict[str, Any]:
         "deaths": [0, 0], "dead": False, "rolls": 0,
     }  # fmt: skip
     sheet["options"] = checked_options(sheet, spec.options)
-    from uro_5e.items import item as magic
-
     for i in list(sheet["items"]):  # what is used up once goes in the pack
         if (it := magic(i)) is not None and it.one_use:
             sheet["items"].remove(i)
             sheet["pack"][i] = sheet["pack"].get(i, 0) + 1
+        carry(sheet, i)
     feat = bg["feat"]
     sheet["feats"].append(slug(feat.split("(")[0]))
     if "(" in feat:
@@ -780,6 +792,29 @@ def build(spec: Spec, rng: Rng) -> dict[str, Any]:
     sheet["uses"] = {k: r["max"] for k, r in resources(sheet).items()}
     sheet["study"] = dict.fromkeys((c for c in classes if c in CASTING), ANY)
     return sheet
+
+
+# XP for a low-difficulty fight, by level, for each character (SRD "XP Budget per Character")
+LOW_XP = (50, 100, 150, 250, 500, 600, 750, 1000, 1300, 1600, 1900, 2200, 2600, 2900, 3300, 3800,
+          4500, 5000, 5500, 6400)  # fmt: skip
+
+
+def carry(sheet: dict[str, Any], item_id: str) -> None:
+    """A magic weapon of a named kind (`weapon-1@longsword`) is that weapon, to wield."""
+    base, _, kind = item_id.partition("@")
+    if base.startswith("weapon-") and kind and kind not in sheet["weapons"]:
+        sheet["weapons"].append(kind)
+
+
+def plain_start(spec: Spec) -> None:
+    """Refuses a start with more than a class could bring: magic, or armour dearer than any kit's."""
+    from uro_5e.items import item as magic
+
+    if extra := [i for i in spec.items if magic(thing(i)) is not None]:
+        raise bad("items", f"{', '.join(extra)}: what you have comes from the story here")
+    row = table("armor").get(slug(spec.armor or ""))
+    if row and int(row["cost"].split()[0].replace(",", "")) > 75:
+        raise bad("armor", f"{row['name']}: nobody begins with that here")
 
 
 ANY = 99  # as many prepared spells as it likes

@@ -15,9 +15,11 @@ No migration.
   plays the open 2024 rules, SRD 5.2.1: the twelve classes to level 20 and any two together, every
   spell, every stat block, magic items, and fights on a grid. What it does by numbers and what it
   leaves to the narrator is in its README. Played through the engine and the server with a scripted
-  narrator; not yet run with a real model.
+  narrator, and through the engine with a real model (a short story with one fight).
 - **A ruleset can refuse an action in its own words (D-149):** raise `ActionRefused` from
   `resolve_action`, and the player is told why with nothing committed.
+
+- **A ruleset knows a player's own build from an author's (D-151):** `CharSpec.player`.
 
 ### Fixed
 - **The roll arrives when it is rolled (D-148).** `beat_checks` was held until the narrator's first

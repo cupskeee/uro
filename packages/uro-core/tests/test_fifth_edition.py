@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from uro_5e import character as ch
 from uro_core.adapters.postgres.store import PostgresEventStore
 from uro_core.characters import start_campaign
 from uro_core.domain.events import actor_created, sheet_updated
@@ -98,7 +99,7 @@ async def test_a_story_by_fifth_edition_rules(store: PostgresEventStore) -> None
     assert beat.encounter is None and await engine.fight_status(campaign) is None
     after = await store.get_sheet(campaign.branch_id, pc)
     assert after["slots"]["3"] < slots["3"]  # what the fight spent is on the sheet
-    assert after["dead"] or after["hp"] >= 1
+    assert not after["dead"] and after["xp"] > ch.XP[6]  # two ogres beaten, and paid for
 
 
 async def test_a_fork_mid_fight_rolls_the_same(store: PostgresEventStore) -> None:

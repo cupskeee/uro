@@ -1481,6 +1481,8 @@ def _item(play: Play, b: Body, name: str, target: str | None, data: dict[str, An
             _scroll(play, b, name, it, target, data)
             return
         who = _target(play, b, target) if target else b
+        if play.team(who) != play.team(b):
+            raise Refused(f"{who.id} won't take it from you")
         if who.id != b.id and not play.approach(b, who, weapon_act(b, "unarmed")):
             raise Refused("they are out of reach")
         _bonus(b)

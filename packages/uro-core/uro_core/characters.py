@@ -152,12 +152,22 @@ async def campaign_game(
     return Game(ruleset=rs, pin=RulesetPin(id=rs.id, version=rs.version, config=config), own=config)
 
 
-def character_sheet(ruleset: Ruleset, spec: dict[str, Any] | None = None) -> Sheet:
+def character_sheet(
+    ruleset: Ruleset, spec: dict[str, Any] | None = None, *, player: bool = True
+) -> Sheet:
     """A PC's sheet from an opaque spec (None or {} = the ruleset's default character). A spec the
-    ruleset can't build raises `CharSpecError` with its problems."""
+    ruleset can't build raises `CharSpecError` with its problems. `player` is false for a build the
+    world's author wrote (D-151)."""
     if spec is not None and not isinstance(spec, dict):
         raise CharSpecError([SpecProblem(message="a spec is a JSON object")])
-    return build_character(ruleset, CharSpec(data=spec or {}), Rng(0))
+    return build_character(ruleset, CharSpec(data=spec or {}, player=player), Rng(0))
+
+
+async def _players_own(store: EngineStore, branch_id: str, spec: dict[str, Any] | None) -> bool:
+    """Whether a spec is the player's own rather than, word for word, one the world suggests."""
+    if not spec:
+        return True
+    return all(c.get("spec") != spec for c in await store.world_characters(branch_id))
 
 
 async def _adopted_sheeted(store: EngineStore, branch_id: str, adopt_actor_id: str | None) -> bool:
@@ -251,7 +261,8 @@ async def _pc_sheet(
     spec and danger word the actor carries (a pack's authored build, D-112 review), falling back
     to the ruleset's default if that doesn't build under this game."""
     if spec is not None or adopt_actor_id is None:
-        return character_sheet(ruleset, spec)
+        player = await _players_own(store, branch_id, spec)
+        return character_sheet(ruleset, spec, player=player)
     data, threat = await store.actor_spec(branch_id, adopt_actor_id)
     try:
         return build_character(ruleset, CharSpec(data=data, threat=threat), Rng(0))
@@ -294,7 +305,8 @@ async def start_campaign(
     sheeted = await _adopted_sheeted(store, branch_id, adopt_actor_id)
     if spec is not None and sheeted:
         raise _no_spec_for_a_sheeted_actor()
-    pc_sheet = None if sheeted else character_sheet(game.ruleset, spec)
+    own = await _players_own(store, branch_id, spec)
+    pc_sheet = None if sheeted else character_sheet(game.ruleset, spec, player=own)
     if holdings is not None and new_pc_name is None:
         raise _no_holdings_for_an_adopted_actor()
     chosen = chosen_holdings(game.ruleset, holdings)
@@ -346,7 +358,8 @@ async def join_campaign(
     chosen = chosen_holdings(ruleset, holdings)
     pc_sheet = None
     if not sheeted:
-        pc_sheet = character_sheet(ruleset, spec)
+        own = await _players_own(store, campaign.branch_id, spec)
+        pc_sheet = character_sheet(ruleset, spec, player=own)
 
         pc_sheet = await _pc_sheet(
             store,
@@ -392,13 +405,14 @@ async def preview_character(
             store, branch_id, ruleset_id=ruleset_id, ruleset_config=ruleset_config
         )
         ruleset = game.ruleset
+    own = await _players_own(store, branch_id, spec) if isinstance(spec, dict) else True
     guidance = (
-        creation_guidance(ruleset, CharSpec(data=spec or {}))
+        creation_guidance(ruleset, CharSpec(data=spec or {}, player=own))
         if spec is None or isinstance(spec, dict)
         else None
     )
     try:
-        sheet = character_sheet(ruleset, spec)
+        sheet = character_sheet(ruleset, spec, player=own)
     except CharSpecError as exc:
         return Preview(ok=False, ruleset=ruleset.id, problems=exc.problems, guidance=guidance)
     return Preview(ok=True, ruleset=ruleset.id, sheet=sheet, guidance=guidance)
@@ -435,7 +449,8 @@ async def rebuild_character(
     cause = CausedBy(kind="player_action", participant_id=participant_id)
     events = []
     if spec is not None:
-        sheet = character_sheet(ruleset, spec)
+        own = await _players_own(store, campaign.branch_id, spec)
+        sheet = character_sheet(ruleset, spec, player=own)
         events.append(
             sheet_updated(actor_id=actor_id, sheet=sheet, ruleset_id=ruleset.id, caused_by=cause)
         )

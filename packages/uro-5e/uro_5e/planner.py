@@ -136,12 +136,14 @@ def _spot(play: Play, a: Body, act: Act, foes: list[Body]) -> tuple[grid.Cell | 
     foes = [f for f in foes if not play.exempt(f, act)]
     friends = [f for f in friends if not (play.exempt(f, act) or play.exempt(f, act, "auto_ok"))]
     for f in foes:
+        spot = f.pos
         if mine:
             cells = play.covered(a, area, f.pos, True)[0]
         else:
             if play.gap(a, f) > max(5, act.target.get("range", 60)):
                 continue
-            cells = play.covered(a, area, f.pos, False)[0]
+            spot = f.pos if spares else play.centre(a, act, f)
+            cells = play.covered(a, area, spot, False)[0]
         total = 0.0
         for x in foes:
             if any(c in cells for c in grid.cells_of(x.pos, grid.SIZE[x.size])):
@@ -153,7 +155,7 @@ def _spot(play: Play, a: Body, act: Act, foes: list[Body]) -> tuple[grid.Cell | 
             if not mine and any(c in cells for c in grid.cells_of(a.pos, 1)):
                 total -= 2 * score(play, a, a, act)
         if total > best[1]:
-            best = (f.pos, total)
+            best = (spot, total)
     return best
 
 

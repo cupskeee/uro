@@ -155,10 +155,13 @@ class CharSpec(BaseModel):
     """Ruleset-opaque character-creation input. The ruleset interprets `data` (uro_basic reads
     `abilities`/`level`/`weapon_tier`; uro_pbta reads its stat spread + playbook). `threat` is one
     word of the ruleset's own `ThreatScale` (D-116), or ""; a value in `data` should win over what
-    the word implies."""
+    the word implies. `player` is true when a player wrote the spec for their own character, and
+    false for what a world's author or the engine makes (D-151), so a ruleset can hold players to
+    limits an author is free of."""
 
     data: dict[str, Any] = Field(default_factory=dict)
     threat: str = ""
+    player: bool = False
 
 
 class SpecProblem(BaseModel):

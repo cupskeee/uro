@@ -37,7 +37,8 @@ Each legal action can be sent alone, or a whole turn at once, so the story is to
 
 One step the rules don't allow refuses the turn whole, and says which and why. So does an option
 nobody reads. Once dice have fallen in a turn it stands: a later step they made impossible (the foe
-is down already) is skipped, and the trace says so. A `turn` with no `steps` is played for you.
+is down already) is skipped, and the trace says so, as it does for what a turn never got to because
+the fight ended first. A `turn` with no `steps` is played for you.
 Actions sent one at a time keep the turn open while there is an action or movement left: send `end`.
 
 The map is on the fight's `view`: squares, walls, areas, who stands where, and how far
@@ -66,8 +67,14 @@ A feature with a choice takes it in `options`, in a spec or a level's answer: `d
 Spells are prepared when the rules say: after a long rest (all of them for a cleric, druid or wizard,
 one for a paladin or ranger) and one with a level for a bard, sorcerer or warlock.
 
-A player may add any item the rules know to what they have (`equipment`, `add`), unless the world
-sets `add_items = false`.
+A player may have any item the rules know, in their spec or later (`equipment`, `add`), unless the
+world sets `add_items = false`: then they begin with no magic and no armour dearer than a class's own
+kit. A player's character is a stat block only where the world sets `play_monsters = true`. A
+milestone counts only a fight worth the name for the character's level.
+
+An area cast at someone (`target_id`) is put on them, or off to a side when that would catch its
+caster or a friend; send `at` for an exact square. A roll with Advantage or Disadvantage shows both
+`dice`, which was `kept`, and `with` what.
 
 Things come in kinds: `spell-scroll@fireball`, `ring-of-resistance@cold`, `weapon-1@longsword`,
 `potion-of-giant-strength@fire`, `ioun-stone@protection`, `ring-of-elemental-command@air`.

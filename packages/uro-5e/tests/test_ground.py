@@ -40,7 +40,7 @@ def test_fireball_burns_friends_too() -> None:
     play, me, _ = scene(hero("wizard", 5), "ogre", d20s=[1, 1], apart=9)
     play.st.bodies["pal"] = pal = from_monster("ogre", "pal", "pal", "ours")
     pal.pos = (14, 10)
-    step(play, me, "cast:fireball", "foe0", {})
+    step(play, me, "cast:fireball", None, {"at": [14, 8]})
     assert pal.hp < pal.max_hp
 
 

@@ -161,7 +161,12 @@ class Config(BaseModel):
         False, description="take levels at once with the usual choices, asking nothing"
     )
     add_items: bool = Field(
-        True, description="whether a player may add any item the rules know to what they have"
+        True,
+        description="whether a player may have any item the rules know, at the start or later; "
+        "without it they begin with what their class could, and the rest comes from the story",
+    )
+    play_monsters: bool = Field(
+        False, description="whether a player's character may be a stat block instead of a class"
     )
 
 
@@ -225,7 +230,11 @@ class Fifth:
     def new_character(self, spec: CharSpec, rng: Rng) -> Sheet:
         got = ch.Spec.model_validate(spec.data)
         if got.class_:
+            if spec.player and not self.config.add_items:
+                ch.plain_start(got)
             return self._built(got, rng)
+        if got.monster and spec.player and not self.config.play_monsters:
+            raise ch.bad("monster", "a player's character has a class here")
         monster_id = (
             slug(got.monster)
             if got.monster
@@ -358,7 +367,7 @@ class Fifth:
                 prompt="What you wear and wield",
                 options=[{"wield": w} for w in weapons]
                 + [{"armor": a} for a in [*_armors(sheet), ""]]
-                + [{"shield": s} for s in (True, False)]
+                + [{"shield": s} for s in (True, False) if _has_shield(sheet)]
                 + [{"attune": i} for i in sheet["items"] if self._attunes(i)],
             )
         )
@@ -386,6 +395,8 @@ class Fifth:
                             "name": table("spells")[s]["name"],
                             "level": table("spells")[s]["level"],
                             "time": table("spells")[s]["casting_time"],
+                            # a fight begins without what was being concentrated on before it
+                            "concentration": spell(s).concentration,
                         }
                         for s in known
                     ],
@@ -517,20 +528,31 @@ class Fifth:
             new["armors"] = _armors(new)
             new["armor"] = answer["armor"] or None
         if "shield" in answer:
-            new["shield"] = bool(answer["shield"])
+            if answer["shield"] and not _has_shield(new):
+                raise ch.bad("shield", "you have none")
+            new["has_shield"], new["shield"] = _has_shield(new), bool(answer["shield"])
         if "add" in answer:
             if not self.config.add_items:
                 raise ch.bad("add", "what you have comes from the story here")
             new_id = thing(str(answer["add"]))
+            if len(new["weapons"]) + len(new["items"]) >= ch.MOST_THINGS:
+                raise ch.bad("add", "you carry all you can: drop something first")
             if new_id in table("weapons"):
+                if new["weapons"].count(new_id) >= 2:
+                    raise ch.bad("add", "you have two of those already")
                 new["weapons"].append(new_id)
-            elif new_id in table("armor") and new_id != "shield":
+            elif new_id == "shield":
+                new["has_shield"] = new["shield"] = True
+            elif new_id in table("armor"):
                 new["armors"] = list(dict.fromkeys([*_armors(new), new_id]))
                 new["armor"] = new_id
             elif (it := item(new_id)) is not None and it.one_use:
                 new["pack"][new_id] = new["pack"].get(new_id, 0) + 1
             elif it is not None or find("gear", new_id):
+                if new_id in new["items"]:
+                    raise ch.bad("add", "you have that already")
                 new["items"].append(new_id)
+                ch.carry(new, new_id)
             else:
                 raise ch.bad("add", f"{answer['add']!r}: not a thing the rules know")
         if "drop" in answer:
@@ -538,6 +560,8 @@ class Fifth:
                 new[box] = [x for x in new[box] if x != answer["drop"]]
             new["pack"].pop(answer["drop"], None)
             new["armors"] = [a for a in _armors(new) if a != answer["drop"]]
+            if answer["drop"] == "shield":
+                new["has_shield"] = new["shield"] = False
             if new["armor"] == answer["drop"]:
                 new["armor"] = None
             if new["wielded"] not in new["weapons"]:
@@ -579,6 +603,8 @@ class Fifth:
             raise ch.bad("level", "no spell slot left for that")
         if not ritual:
             play.pay(b, sid, level)
+        if any(e.get("spell") == sid and e.get("level", 0) >= level for e in new["lasting"]):
+            raise ch.bad("spell", f"{s.name} is on you already")
         told = not s.always or any(o["op"] == "story" for o in s.always)
         if not told and s.target.get("who") in ("ally", "any") and not s.save:
             opts = {"choice": str(answer.get("choice", ""))}
@@ -783,7 +809,7 @@ class Fifth:
         return st.bodies[st.order[st.turn]].owner
 
     def legal_actions(self, state: EncounterState, actor_id: str) -> list[ActionSpec]:
-        play = fg.Play(_fight(state), Rng(0))
+        play = fg.Play(_fight(state), Rng(0), copy=False)
         b = play.b(play.st.order[play.st.turn])
         if b.owner != actor_id or b.hp <= 0:
             return []
@@ -798,7 +824,7 @@ class Fifth:
         return {"left": max(1, left), "of": max(2, left)}
 
     def npc_action(self, state: EncounterState, actor_id: str, rng: Rng) -> Action:
-        play = fg.Play(_fight(state), Rng(0))
+        play = fg.Play(_fight(state), Rng(0), copy=False)
         b = play.b(play.st.order[play.st.turn])
         foes = sorted(play.foes(b), key=lambda f: (play.gap(b, f), f.id))
         kind = "dying" if b.hp <= 0 else "turn"
@@ -858,7 +884,12 @@ class Fifth:
         for i, s in enumerate(asked, 1):
             b = play.b(b.id)
             if not play.can_act(b) or play.over():
-                return  # struck down on the way: the rest of the turn is lost
+                # said, or the narrator would tell it from the player's own words
+                why = "the fight is over" if play.over() else "can act no more"
+                for lost in asked[i - 1 :]:
+                    if lost["kind"] != "end":
+                        play.say(f"{b.id} never got to {lost['kind']}: {why}")
+                return
             # a turn whose dice have fallen stands: refused, it would tell how they fell
             rolled = getattr(play.rng, "thrown", 0) > 0
             before = play.st.model_copy(deep=True) if rolled else None
@@ -918,7 +949,7 @@ class Fifth:
         return out
 
     def is_over(self, state: EncounterState) -> EncounterOutcome | None:
-        play = fg.Play(_fight(state), Rng(0))
+        play = fg.Play(_fight(state), Rng(0), copy=False)
         teams = play.teams_up()
         if len(teams) > 1 and not _long(play.st):
             return None
@@ -1058,6 +1089,14 @@ class Fifth:
                 for i, b in st.bodies.items()
             )
             won = beaten and teams[actor_id] == outcome.winner_team
+            # a milestone is a fight that could have gone badly: a twentieth of what the SRD calls
+            # a low-difficulty one for this level. Foes with a class have no XP to go by, and count
+            level = ch.total_level(final[actor_id])
+            faced = sum(n for team, n in xp.items() if team != teams[actor_id])
+            classed = any(
+                b.team != teams[actor_id] and b.sheet.get("classes") for b in st.bodies.values()
+            )
+            won = won and (classed or faced >= max(25, ch.LOW_XP[level - 1] / 20))
             sharing = max(1, len([p for p in pcs if teams.get(p) == teams[actor_id]]))
             gained = sum(n for team, n in xp.items() if team != teams[actor_id]) // sharing
             final[actor_id] = self.progression(
@@ -1081,7 +1120,7 @@ class Fifth:
     def fight_view(self, state: EncounterState) -> dict[str, Any]:
         """The ground and who stands where: only what everyone at the table can see."""
         st = _fight(state)
-        play = fg.Play(st, Rng(0))
+        play = fg.Play(st, Rng(0), copy=False)
         now = st.bodies[st.order[st.turn]]
         people = []
         for b in st.bodies.values():
@@ -1216,6 +1255,11 @@ def _long(st: fg.Fight) -> bool:
 def _armors(sheet: Sheet) -> list[str]:
     """The armour a character has, worn or not."""
     return list(sheet.get("armors", [sheet["armor"]] if sheet.get("armor") else []))
+
+
+def _has_shield(sheet: Sheet) -> bool:
+    """Whether a character has a shield, on the arm or not."""
+    return bool(sheet.get("has_shield", sheet.get("shield")))
 
 
 def _spell_lines(names: list[str]) -> list[str]:

@@ -225,7 +225,8 @@ def test_the_numbers_shown_give_the_result(seed: int) -> None:
     step(play, me, "attack", "foe0", {})
     for r in play.rolls["me"]:
         extra = sum(p["step"] for p in r.get("parts", []))
-        assert r["total"] == r["dice"][0] + r["modifier"] + extra
+        assert r["total"] == r.get("kept", r["dice"][0]) + r["modifier"] + extra
+        assert len(r["dice"]) == 1 or (r["kept"] in r["dice"] and r["with"])
         if r["band"] in ("success", "failure"):
             assert (r["total"] >= r["against"]) == (r["band"] == "success")
 
@@ -768,7 +769,13 @@ def test_dragons_mind_their_own() -> None:
     knight.pos = (6, 8)
     play.st.bodies["k"] = knight
     alone = planner._spot(play, dragon, fg.spell("shatter"), [me])[1]
-    knight.pos = (20, 2)
+    assert alone > 0  # it goes off to the side, where it catches the fighter alone
+    for i, at in enumerate([(4, 7), (4, 9), (6, 7), (6, 9), (4, 8), (5, 7), (5, 9)]):
+        play.st.bodies[f"k{i}"] = crowd = from_monster("knight", f"k{i}", f"k{i}", "theirs")
+        crowd.pos = at
+    alone = planner._spot(play, dragon, fg.spell("shatter"), [me])[1]
+    for i in range(7):
+        play.st.bodies[f"k{i}"].pos = (20, 2)
     assert alone < planner._spot(play, dragon, fg.spell("shatter"), [me])[1]
 
 

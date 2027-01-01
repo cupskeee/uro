@@ -48,6 +48,9 @@ refuse a spec it can't build: raise `CharSpecError` with located `SpecProblem`s,
 `ValidationError` from its own spec model escape. Callers go through `build_character`, which turns
 either into problems; an empty spec must always build. The built-ins validate strictly (an
 unknown key or a value past a cap is refused, not clamped; a cap is the world's setting).
+`CharSpec.player` is true when a player wrote the spec for their own character, and false for what
+a world's author or the engine makes, a suggested character included (D-151): hold a player to
+limits an author is free of (a stat block, gear nobody starts with) by it.
 `CharSpec.threat` is one word of the ruleset's own threat scale (D-116): the optional hook
 `threat_scale()` returns a `ThreatScale` (`words`, lowest first; `measures`, how the extractor is
 told to pick one; `examples`). The engine carries the word as an opaque string, set by a pack's
@@ -61,7 +64,7 @@ carry what the actor holds (`Holding`: item id, name, opaque data from a pack's 
 starting gear); a ruleset may ignore them. `Effect.player_view` does the same for an action in a fight (D-118):
 set on the effect of the action being resolved, it reaches the acting character's own player
 among the beat's checks; a ruleset that resolves a round at once names whose roll each is in
-`Effect.viewer` (D-119). `turn_acts(state, actor_id)` (optional, D-135) says how many acts a fighter has in its turn and how many are left (`{left, of}`); it reaches a client on the waiting fight as `acts`. `fight_view(state)` (optional, D-136) returns what the fight looks like now as a JSON object (at most 32 KiB): keep places in your fight state, offer moving as a legal action whose targets are squares or zones, and return who stands where; it reaches every seat on the waiting fight as `view`, so put in it only what every player may see. `sheet_lines(sheet)` (optional, D-144) says in a few short lines how the character stands, in your game's words, for the narrator. `sheet_reads(sheet[, holdings])` (optional, D-119) says how a sheet reads to its
+`Effect.viewer` (D-119). `resolve_action` may refuse a legal kind asked for in a way the rules don't allow by raising `ActionRefused` with its reason (D-149: a square out of reach, a spell with no slot): nothing is committed and the player reads your words. Refuse before any dice fall, or a refusal tells how they fell. `turn_acts(state, actor_id)` (optional, D-135) says how many acts a fighter has in its turn and how many are left (`{left, of}`); it reaches a client on the waiting fight as `acts`. `fight_view(state)` (optional, D-136) returns what the fight looks like now as a JSON object (at most 32 KiB): keep places in your fight state, offer moving as a legal action whose targets are squares or zones, and return who stands where; it reaches every seat on the waiting fight as `view`, so put in it only what every player may see. `sheet_lines(sheet)` (optional, D-144) says in a few short lines how the character stands, in your game's words, for the narrator. `sheet_reads(sheet[, holdings])` (optional, D-119) says how a sheet reads to its
 player where the ruleset keeps a value one way and says it another (a step read as "+3"); it
 reaches the player's own character read as `reads`. A ruleset whose hook takes the holdings is
 given them (D-132): `uro-composable` then adds `with` to a rating a standing modifier changes

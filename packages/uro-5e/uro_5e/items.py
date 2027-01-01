@@ -448,8 +448,11 @@ def item(item_id: str) -> Item | None:
         return Item(id=base, name="Goodberry", category="Food", one_use=True,
                     use=[{"op": "heal", "dice": "1"}])  # fmt: skip
     m = re.match(
-        r"(weapon|armor|ammunition|shield|wand-of-the-war-mage|rod-of-the-pact-keeper)-(\d)$", base
+        r"(weapon|armor|ammunition|shield|wand-of-the-war-mage|rod-of-the-pact-keeper)-([1-3])$",
+        base,
     )
+    if m and m[1] == "weapon" and kind and kind not in table("weapons"):
+        return None
     if m:
         row = next((r for r in rows("magic_items") if r["id"].startswith(f"{m[1]}-1-2")), None)
         if row:
