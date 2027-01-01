@@ -128,7 +128,9 @@ from uro_core.rulesets.base import (
     cues_of,
     fight_view,
     leaving_sheet,
+    looks_of,
     pending_choices,
+    read_threat,
     ruleset_contract_problem,
     sheet_lines,
     standing,
@@ -2161,15 +2163,29 @@ class Engine:
         ]
         setup: list[DomainEvent] = []
         combatants: list[Combatant] = []
-        for actor_id, team in (
+        entering = [
             (aggressor, "aggressor"),
             *((a, "aggressor") for a in allies),
             (defender, "defender"),
             *((f, "defender") for f in more),
-        ):
+        ]
+        # D-163: whoever gets their first sheet here is told who they face, and beside how many
+        there: dict[str, list[dict[str, Any]]] = {"aggressor": [], "defender": []}
+        many = dict.fromkeys(there, 0)
+        for actor_id, team in entering:
+            many[team] += made[actor_id].many if actor_id in made else 1
+            if actor_id not in made and (
+                known := ctx.check_sheets.get(actor_id)
+                or await self._store.get_sheet(branch, actor_id)
+            ):
+                there[team].append(known)
+        for actor_id, team in entering:
+            facing = there["defender" if team == "aggressor" else "aggressor"]
             if (new := made.get(actor_id)) is not None:
                 # not in the store until this beat commits: created and sheeted in its setup
-                spec = CharSpec(threat=new.threat, count=new.many)
+                spec = CharSpec(
+                    threat=new.threat, count=new.many, facing=facing, side=max(1, many[team])
+                )
                 sheet = build_character(self._ruleset, spec, Rng(0))
                 setup += [
                     actor_created(
@@ -2183,7 +2199,9 @@ class Engine:
                 ctx.made_names[actor_id] = new.name
                 combatants.append(Combatant(actor_id=actor_id, team=team, sheet=sheet))
                 continue
-            combatant = await self._combatant(branch, ctx, actor_id, team, setup)
+            combatant = await self._combatant(
+                branch, ctx, actor_id, team, setup, facing=facing, side=many[team]
+            )
             if combatant is None:
                 return None  # a ref that is not a known actor → not a real fight
             combatants.append(combatant)
@@ -2329,6 +2347,9 @@ class Engine:
             name = new.name if new else actor.name if actor else c.actor_id
             if new and new.many > 1:
                 name = f"{name} ({new.many} of them)"
+            # D-163: what sets them apart, unless the story has already shown them otherwise
+            if self._ruleset is not None and (looks := looks_of(self._ruleset, c.sheet)):
+                name = f"{name} [as the game has them: {looks}]"
             sides.setdefault(c.team, []).append(name)
         return " against ".join(", ".join(names) for names in sides.values())
 
@@ -2372,13 +2393,20 @@ class Engine:
         if not (await self._store.get_extraction_policy()).extract_actors:
             return "", None
         scale = threat_scale(self._ruleset)
-        word = threat.strip().lower()
-        threat = word if scale is not None and word in scale.words else ""
+        threat = read_threat(threat, scale.words, scale.kinds) if scale is not None else ""
         actor_id = f"a:{new_id()}"
         return actor_id, _MadeFoe(actor_id, name, threat)
 
     async def _combatant(
-        self, branch: str, ctx: _Context, actor_id: str, team: str, setup: list[DomainEvent]
+        self,
+        branch: str,
+        ctx: _Context,
+        actor_id: str,
+        team: str,
+        setup: list[DomainEvent],
+        *,
+        facing: list[dict[str, Any]] | None = None,
+        side: int = 1,
     ) -> Combatant | None:
         """`actor_id` as it enters a fight on `team`, or None for an unknown actor. An unsheeted
         one gets a first sheet from its spec (D-112), whose SheetUpdated is added to `setup`."""
@@ -2392,7 +2420,9 @@ class Engine:
             ctx.sheets_read.setdefault(actor_id, sheet_dict)
         if sheet_dict is None:  # a known-but-unsheeted combatant: built from its spec (D-112)
             # (the one a check earlier in this beat rolled on, when there was one)
-            sheet_dict = ctx.first_sheets.get(actor_id) or await self._first_sheet(branch, actor_id)
+            sheet_dict = ctx.first_sheets.get(actor_id) or await self._first_sheet(
+                branch, actor_id, facing, side
+            )
             setup.append(
                 sheet_updated(actor_id=actor_id, sheet=sheet_dict, ruleset_id=self._ruleset.id)
             )
@@ -2539,6 +2569,7 @@ class Engine:
             intent_text,
             env=env,
             threat_words=scale.words if scale else (),
+            threat_kinds=scale.kinds if scale else (),
         )
         reason = "no plan produced"
         for _ in range(3):  # 1 attempt + 2 re-asks (docs/13)
@@ -2606,7 +2637,11 @@ class Engine:
             ):
                 # A known NPC's check rolls on a first sheet (D-114) built from the spec and
                 # danger word it carries. For the roll only: it is not committed (see _beat_events).
-                sheet = built[aid] = await self._first_sheet(campaign.branch_id, aid)
+                # Sized up against who they meet (D-163), as the fight that may follow would.
+                met = await self._store.get_sheet(campaign.branch_id, pc_actor_id)
+                sheet = built[aid] = await self._first_sheet(
+                    campaign.branch_id, aid, [met] if met else None
+                )
             if sheet is not None:
                 sheets[aid] = sheet
         if pc_actor_id and pc_actor_id not in sheets:
@@ -2699,18 +2734,25 @@ class Engine:
         """What an actor holds, as a check or a fight sees it (D-112)."""
         return [Holding(**h) for h in await self._store.holdings(branch_id, actor_id)]
 
-    async def _first_sheet(self, branch_id: str, actor_id: str) -> dict[str, Any]:
+    async def _first_sheet(
+        self,
+        branch_id: str,
+        actor_id: str,
+        facing: list[dict[str, Any]] | None = None,
+        side: int = 1,
+    ) -> dict[str, Any]:
         """The sheet an unsheeted actor gets the first time one is needed (D-112): built by the
         ruleset from the spec and threat word the actor carries, else its default. A spec the
         world's ruleset can't build (a pack written for another game) falls back to the default,
         logged, rather than failing the beat."""
         assert self._ruleset is not None
         data, threat = await self._store.actor_spec(branch_id, actor_id)
+        hint = CharSpec(threat=threat, facing=facing or [], side=max(1, side))
         try:
-            return build_character(self._ruleset, CharSpec(data=data, threat=threat), Rng(0))
+            return build_character(self._ruleset, hint.model_copy(update={"data": data}), Rng(0))
         except CharSpecError as exc:
             logger.warning("actor %r: its spec doesn't build (%s); its hint alone", actor_id, exc)
-            return build_character(self._ruleset, CharSpec(threat=threat), Rng(0))
+            return build_character(self._ruleset, hint, Rng(0))
 
     async def _beat_rng(self, campaign: Campaign, *, preview: bool = False) -> Rng:
         """A per-beat seeded Rng from the campaign SEED + the commit DEPTH it builds on (G-3).
@@ -2846,6 +2888,7 @@ class Engine:
                     policy=policy,
                     narration=narration,
                     threat_words=scale.words if scale else (),
+                    threat_kinds=scale.kinds if scale else (),
                 )
                 touched = touched_threads(extraction, recall.active_threads, events)
                 return _Told(

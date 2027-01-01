@@ -24,6 +24,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+from collections.abc import Sequence
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -95,13 +96,19 @@ class ThreatScale(BaseModel):
     the prose) and hands it back in `CharSpec.threat` the first time that actor needs a sheet.
 
     `measures` finishes the sentence "`threat` is …" in the extractor's prompt ("how dangerous
-    they would be in a fight"); `examples` follows the list of words, in brackets."""
+    they would be in a fight"); `examples` follows the list of words, in brackets.
+
+    `kinds` (D-163) are what someone may BE, beside how much of a match they are: a game's own
+    creatures or callings, in no order. The two are separate, so a threat is a word ("deadly"), a
+    kind ("ogre"), or a word and then a kind ("deadly ogre"). What a deadly ogre is, and how it
+    differs from any other, is the ruleset's or the world's to say."""
 
     words: tuple[str, ...]
     measures: str
     examples: str = ""
+    kinds: tuple[str, ...] = ()
 
-    @field_validator("words")
+    @field_validator("words", "kinds")
     @classmethod
     def _plain_words(cls, v: tuple[str, ...]) -> tuple[str, ...]:
         # the gauntlet compares a model's word lowercased and trimmed, so the scale's must be
@@ -109,6 +116,36 @@ class ThreatScale(BaseModel):
         if bad or len(set(v)) != len(v):
             raise ValueError(f"threat words are distinct, lowercase and trimmed: {bad or v}")
         return v
+
+
+def read_threat(text: str, words: Sequence[str], kinds: Sequence[str] = ()) -> str:
+    """What a model wrote for a threat, as a scale's own `word`, `kind` or `word kind` (D-163), or
+    "". A word beside a kind the scale doesn't have keeps the word."""
+    said = " ".join(text.lower().split())
+    plain = {k.replace("-", " ").replace("_", " "): k for k in kinds}  # an id, as a model says it
+    plain |= {k: k for k in kinds}
+    if said in words:
+        return said
+    if said in plain:
+        return plain[said]
+    for word in words:
+        if said.startswith(f"{word} "):
+            return f"{word} {plain.get(said[len(word) + 1 :], '')}".strip()
+    return ""
+
+
+def split_threat(scale: ThreatScale | None, threat: str) -> tuple[str, str]:
+    """A threat as its (word, kind), either of them "" (D-163)."""
+    if scale is None or not threat:
+        return "", ""
+    if threat in scale.words:
+        return threat, ""
+    if threat in scale.kinds:
+        return "", threat
+    for word in scale.words:
+        if threat.startswith(f"{word} ") and threat[len(word) + 1 :] in scale.kinds:
+            return word, threat[len(word) + 1 :]
+    return "", ""
 
 
 class Cue(BaseModel):
@@ -178,7 +215,21 @@ def threat_scale(ruleset: Any) -> ThreatScale | None:
     a pack's `threat` is refused at validate, and one an actor already carries is not passed on."""
     hook = getattr(ruleset, "threat_scale", None)
     scale = hook() if hook is not None else None
-    return scale if scale is not None and scale.words else None
+    return scale if scale is not None and (scale.words or scale.kinds) else None
+
+
+def looks_of(ruleset: Any, sheet: Sheet) -> str:
+    """How someone with this sheet looks out of the ordinary (D-163), through the ruleset's
+    optional `looks(sheet)`: a few words for the narrator ("red-skinned and huge"), or "". A
+    ruleset that fails at it says nothing, and never fails the turn."""
+    fn = getattr(ruleset, "looks", None)
+    if not callable(fn):
+        return ""
+    try:
+        return " ".join(str(fn(sheet) or "").split())[:300]
+    except Exception as exc:
+        logger.warning("ruleset looks failed; nothing said of it: %s", exc)
+        return ""
 
 
 def threat_problem(ruleset: Any, word: str) -> str | None:
@@ -188,24 +239,34 @@ def threat_problem(ruleset: Any, word: str) -> str | None:
     scale = threat_scale(ruleset)
     if scale is None:
         return f"threat {word!r}: {getattr(ruleset, 'id', 'this ruleset')} reads no threat word"
-    if word not in scale.words:
-        return f"threat {word!r}: one of {', '.join(scale.words)}"
+    if split_threat(scale, word) == ("", ""):
+        both = f", or with one of {', '.join(scale.kinds)}" if scale.kinds else ""
+        return f"threat {word!r}: one of {', '.join(scale.words)}{both}"
     return None
 
 
 class CharSpec(BaseModel):
     """Ruleset-opaque character-creation input. The ruleset interprets `data` (uro_basic reads
     `abilities`/`level`/`weapon_tier`; uro_pbta reads its stat spread + playbook). `threat` is one
-    word of the ruleset's own `ThreatScale` (D-116), or ""; a value in `data` should win over what
-    the word implies. `player` is true when a player wrote the spec for their own character, and
-    false for what a world's author or the engine makes (D-151), so a ruleset can hold players to
-    limits an author is free of. `count` is how many alike this one sheet stands for (D-152): more
-    than 1 only for a ruleset with `groups = True`, whose fights read such a sheet as a group."""
+    word of the ruleset's own `ThreatScale` (D-116), a kind of it, a word and a kind (D-163), or "";
+    a value in `data` should win over what it implies. `player` is true when a player wrote the spec
+    for their own character, and false for what a world's author or the engine makes (D-151), so a
+    ruleset can hold players to limits an author is free of. `count` is how many alike this one
+    sheet stands for (D-152): more
+    than 1 only for a ruleset with `groups = True`, whose fights read such a sheet as a group.
+
+    `facing` and `side` (D-163) are for a game that sizes people up against who they meet: the
+    sheets of those on the other side of the fight this one is made for, and how many stand on
+    its own side, itself included. Both are only told: a ruleset may make of them whatever its
+    game does (a tougher creature, higher numbers, nothing). `facing` is empty when it isn't
+    known, as for a sheet made by a world's author."""
 
     data: dict[str, Any] = Field(default_factory=dict)
     threat: str = ""
     player: bool = False
     count: int = Field(default=1, ge=1)
+    facing: list[Sheet] = Field(default_factory=list)
+    side: int = Field(default=1, ge=1)
 
 
 class SpecProblem(BaseModel):

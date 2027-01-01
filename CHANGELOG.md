@@ -9,10 +9,24 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
 ## [Unreleased]
 
 ### Added
+- **A foe is both what it is and how dangerous (D-163).** A ruleset's threat scale may list `kinds` beside
+  its words, so the story can have a weak ogre and a deadly one, and a pack may write `threat: deadly ogre`.
+  The ruleset is told who a new foe faces (`CharSpec.facing`, `side`), and may say how it looks (`looks`).
+  The engine knows nothing of levels or of ogres: what the words do is each game's.
+- **A world's own weak and deadly foes.** In `uro-5e`, `[ruleset.config.foes]` says what each word makes of a
+  kind: numbers, abilities, traits and actions, looks, another stat block. In `uro-composable`, a foe tier
+  may have a `kind`, `ratings`, `tags`, `looks`, and `against = "facing"` to keep up with the characters.
 - **Prices, travel and crafting to look up in `uro-5e`.** The catalogue (D-158) has two more kinds from
   the SRD: `prices` (tools, mounts, carts and ships, food and lodging, living costs, hirelings, paid
   spellcasting) and `rules` (travel, mounted and underwater combat, trade, crafting). Each magic item
   says its `value`. They are for reading: nothing is charged by itself.
+
+### Changed
+- **Strong and deadly foes in `uro-5e` suit the character's level.** They come from the SRD's fight budget for
+  those they face and how many they are. Before, a deadly stranger was always a gladiator, whom no level 1
+  character could beat. Everyday people and named creatures stay as they are. `foe_levels = "numbers"` moves a
+  stranger's numbers instead of picking a tougher sort of person, and `"fixed"` is as before. Someone with a
+  sheet already keeps it.
 
 ## [0.29.0] - 2027-01-01
 

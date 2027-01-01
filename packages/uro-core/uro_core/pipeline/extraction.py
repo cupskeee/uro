@@ -89,7 +89,7 @@ from uro_core.pipeline.prompts import DEFAULT_ENV, PromptEnv
 from uro_core.pipeline.recall import RecallBundle
 from uro_core.ports.projections import ProjectionQueries
 from uro_core.providers.base import Message
-from uro_core.rulesets.base import Cue, ThreatScale
+from uro_core.rulesets.base import Cue, ThreatScale, read_threat
 from uro_core.timeline.models import ClaimView, ThreadView
 
 logger = logging.getLogger(__name__)
@@ -652,6 +652,7 @@ def build_extractor_messages(
     system = (env or DEFAULT_ENV).render(
         "extractor.system.j2",
         threat_words=list(threat.words) if threat else [],
+        threat_kinds=list(threat.kinds) if threat else [],
         threat_measures=threat.measures if threat else "",
         threat_examples=threat.examples if threat else "",
         cues=[c.model_dump() for c in cues or []],
@@ -770,11 +771,13 @@ async def run_gauntlet(
     policy: ExtractionPolicy | None = None,
     narration: str | None = None,
     threat_words: tuple[str, ...] = (),
+    threat_kinds: tuple[str, ...] = (),
 ) -> list[DomainEvent]:
     """Validate proposals into committable events (docs/13). Downgrade-or-drop only.
 
     `threat_words` is the bound ruleset's threat scale (D-116): a proposed `threat` is kept only
-    when it is one of them, so with no scale no word is ever recorded.
+    when it is one of them, or one of its `threat_kinds`, or a word and a kind (D-163), so with no
+    scale no word is ever recorded.
 
     `narration` (the prose the claims were extracted from) lets the gauntlet check provenance: a
     claim labelled 'narrator' whose words come from a character's quoted speech is recorded as
@@ -897,8 +900,8 @@ async def run_gauntlet(
     def _note_threat(actor_id: str, threat: str) -> None:
         # A known person described after they were named (live pass: "Halvard Brenn" one beat, "the
         # hulking veteran in battered plate" the next): the first danger word shown is recorded.
-        word = threat.strip().lower()
-        if word in threat_words and actor_id in untagged and policy.extract_actors:
+        word = read_threat(threat, threat_words, threat_kinds)
+        if word and actor_id in untagged and policy.extract_actors:
             untagged.discard(actor_id)
             events.append(actor_threat_noted(actor_id=actor_id, threat=word))
 
@@ -980,7 +983,7 @@ async def run_gauntlet(
                 tier=1,
                 role=role.strip(),
                 provenance="emergent",
-                threat=threat.strip().lower() if threat.strip().lower() in threat_words else "",
+                threat=read_threat(threat, threat_words, threat_kinds),
             )
         )
         actors_by_key.setdefault(key, []).append(aid)

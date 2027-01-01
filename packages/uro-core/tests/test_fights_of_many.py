@@ -11,6 +11,7 @@ from uro_core.domain.events import actor_created, actor_died, sheet_updated
 from uro_core.domain.ids import new_id
 from uro_core.pipeline.encounter import TurnChoice, fighters_of
 from uro_core.pipeline.engine import BeatResult, Engine
+from uro_core.pipeline.extraction import Extraction, ProposedActor, run_gauntlet
 from uro_core.pipeline.plan import (
     BeatPlan,
     PlanFoe,
@@ -24,7 +25,7 @@ from uro_core.providers.adapters.stub import hashing_embedding
 from uro_core.providers.base import CompletionRequest
 from uro_core.providers.router import ProviderRouter
 from uro_core.rulesets import registry
-from uro_core.rulesets.base import CharSpec
+from uro_core.rulesets.base import CharSpec, ThreatScale, read_threat, split_threat
 from uro_core.rulesets.rng import Rng
 
 
@@ -352,3 +353,65 @@ async def test_what_was_done_before_the_blow_is_told(store: PostgresEventStore) 
     assert f"- {beat.check_traces[0]} (what was tried: creep up on him)" in narrator.asked
     assert "HAS happened" in narrator.asked and "NOT struck or hit anyone yet" in narrator.asked
     assert "NOT struck, cast or hit anything" not in narrator.asked
+
+
+async def test_a_foe_is_made_knowing_who_it_faces(store: PostgresEventStore) -> None:
+    """D-163: the ruleset is told the other side's sheets and how many stand on the foe's own, and
+    the narrator how the game has them look."""
+    engine, c, narrator = await _begin(store)
+    rules = engine._ruleset
+    assert rules is not None
+    seen: list[CharSpec] = []
+    plain = rules.new_character
+
+    def watched(spec: CharSpec, rng: Rng) -> dict[str, Any]:
+        seen.append(spec)
+        return plain(spec, rng)
+
+    rules.new_character = watched  # type: ignore[method-assign]
+    rules.looks = lambda sheet: "red  and huge"  # type: ignore[attr-defined]
+    plan = _attack(
+        engine,
+        target="a:brute",
+        foes=[PlanFoe(name="a:brute"), PlanFoe(name="ogre", threat="Deadly", count=2)],
+    )
+    await engine.run_beat(c, "p1", "I rush Brute and his ogres", plan=plan)
+    pc = await store.campaign_pc(c.campaign_id)
+    mine = await store.get_sheet(c.branch_id, pc)
+    assert len(seen) == 3  # Brute, known and never sheeted, and the two made here
+    assert all(s.facing == [mine] and s.side == 3 for s in seen)
+    assert [s.threat for s in seen] == ["", "deadly", "deadly"]
+    assert "ogre [as the game has them: red and huge]" in narrator.asked
+
+
+@pytest.mark.parametrize(
+    ("said", "read"),
+    [
+        ("Deadly", "deadly"),
+        ("ogre", "ogre"),
+        ("dire wolf", "dire-wolf"),
+        ("deadly  Ogre", "deadly ogre"),
+        ("weak dire wolf", "weak dire-wolf"),
+        ("deadly dragonling", "deadly"),
+        ("ogre chieftain", ""),
+        ("", ""),
+    ],
+)
+def test_a_threat_is_a_word_a_kind_or_both(said: str, read: str) -> None:
+    scale = ThreatScale(words=("weak", "deadly"), measures="x", kinds=("ogre", "dire-wolf"))
+    assert read_threat(said, scale.words, scale.kinds) == read
+    assert " ".join(x for x in split_threat(scale, read) if x) == read
+
+
+async def test_a_word_and_a_kind_are_kept_on_someone_met(store: PostgresEventStore) -> None:
+    _, c, _ = await _begin(store)
+    events = await run_gauntlet(
+        store,
+        c.branch_id,
+        Extraction(actors=[ProposedActor(name="Grub", threat="deadly ogre")]),
+        threat_words=("weak", "deadly"),
+        threat_kinds=("ogre",),
+    )
+    assert [e.payload["threat"] for e in events if e.event_type == "ActorCreated"] == [
+        "deadly ogre"
+    ]

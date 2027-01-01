@@ -795,8 +795,7 @@ def build(spec: Spec, rng: Rng) -> dict[str, Any]:
 
 
 # XP for a low-difficulty fight, by level, for each character (SRD "XP Budget per Character")
-LOW_XP = (50, 100, 150, 250, 500, 600, 750, 1000, 1300, 1600, 1900, 2200, 2600, 2900, 3300, 3800,
-          4500, 5000, 5500, 6400)  # fmt: skip
+LOW_XP = tuple(int(r["low"]) for r in rows("budget"))
 
 
 def carry(sheet: dict[str, Any], item_id: str) -> None:

@@ -146,6 +146,7 @@ def build_planner_messages(
     *,
     env: PromptEnv | None = None,
     threat_words: tuple[str, ...] | list[str] | None = None,
+    threat_kinds: tuple[str, ...] | list[str] | None = None,
 ) -> list[Message]:
     aff_lines = "\n".join(
         f"- {a.id} (stat {a.stat}, triggers {a.trigger_categories}"
@@ -171,6 +172,12 @@ def build_planner_messages(
     last = recall.recent_beats[-1].narration.strip() if recall.recent_beats else ""
     scene = f"THE STORY JUST NOW:\n{last[-_SCENE_CHARS:]}\n\n" if last else ""
     scale = ", ".join(threat_words or ())
+    if scale and threat_kinds:  # D-163: what they are, beside how dangerous
+        scale += (
+            f"; or what they ARE, when it is one of: {', '.join(threat_kinds)}; or both, when the "
+            f'story shows one out of the ordinary for its kind ("{threat_words[-1]} '  # type: ignore[index]
+            f'{threat_kinds[0]}")'
+        )
     user = (
         f"YOU (the player character) ARE actor {pc_actor_id or '(unknown)'}.\n\n"
         f"AFFORDANCES:\n{aff_lines}\n\nON STAGE:\n{present}\n\n"

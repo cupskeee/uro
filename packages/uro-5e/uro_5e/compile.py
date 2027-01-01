@@ -14,6 +14,7 @@ words, which goes to the narrator with the turn. `coverage()` counts them.
 
 from __future__ import annotations
 
+import json
 import re
 from functools import cache
 from typing import Any
@@ -1146,10 +1147,12 @@ class Stat(BaseModel):
 
 
 @cache
-def monster(monster_id: str) -> Stat:
-    from uro_5e.content import table
+def monster(monster_id: str, change: str = "") -> Stat:
+    """What a stat block can do. `change` is what sets this one apart from it (D-163), as
+    `foes.key_of` writes it."""
+    from uro_5e.foes import block
 
-    row = table("monsters")[monster_id]
+    row = block(monster_id, json.loads(change) if change else None)
     stat = Stat()
     groups = (
         ("actions", "action", stat.actions),

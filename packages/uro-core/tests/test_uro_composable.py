@@ -47,6 +47,7 @@ from uro_core.rulesets.base import (
     cues_of,
     fight_view,
     join_encounter,
+    looks_of,
     pending_choices,
     spec_schema_of,
     standing,
@@ -112,6 +113,7 @@ def test_with_no_settings_it_is_a_game_with_no_checks() -> None:
         "sizes": {},
         "pack": [],
         "lent": [],
+        "looks": "",
     }
     assert game.downtime(_sheet(game), 30) is None
     assert pending_choices(game, _sheet(game)) == []
@@ -2091,3 +2093,68 @@ async def test_a_game_that_keeps_places_shows_them_and_rules_by_them_through_the
     wait = beat.encounter
     assert wait is not None and wait.view == {"squares": 5, "at": {hero: 2, "a:brute": 3}}
     assert any(a.kind == "strike.str" and a.targets == ["a:brute"] for a in wait.legal_actions)
+
+
+# --- kinds of foe (D-163) ---
+
+_OGRES = [
+    {"key": "weak_one", "steps": 0, "threat": ["weak"]},
+    {"key": "ogre", "kind": "ogre", "steps": 2, "tracks": {"hp": 20}},
+    {"key": "thin_ogre", "kind": "ogre", "threat": ["weak"], "steps": 1, "looks": "skin and bone"},
+    {
+        "key": "purple_ogre", "kind": "ogre", "threat": ["deadly"], "steps": 1,
+        "against": "facing", "ratings": {"dex": 2}, "tags": ["raging"],
+        "looks": "purple, and quick",
+    },
+]  # fmt: skip
+
+
+def _ogres() -> Any:
+    tags = [*CLASSIC["definition"].get("tags", []), {"key": "raging", "label": "Raging"}]
+    return _game(_with(CLASSIC, foes=_OGRES, tags=tags))
+
+
+def test_a_kind_of_foe_has_weak_and_deadly_ones_of_its_own() -> None:
+    game = _ogres()
+    scale = game.threat_scale()
+    assert scale.kinds == ("ogre",) and "deadly" in scale.words
+    plain, weak = _sheet(game, threat="ogre"), _sheet(game, threat="weak ogre")
+    assert set(plain["ratings"].values()) == {2} and set(weak["ratings"].values()) == {1}
+    assert looks_of(game, weak) == "skin and bone" and looks_of(game, plain) == ""
+    # a word this kind has nothing for is the plain one, and no kind is the word's own tier
+    assert _sheet(game, threat="strong ogre") == plain
+    assert set(_sheet(game, threat="weak")["ratings"].values()) == {0}
+
+
+def test_a_tier_may_keep_up_with_those_it_faces() -> None:
+    game = _ogres()
+    top = game.d.scale.max
+
+    def deadly(*best: int) -> dict[str, Any]:
+        facing = [_sheet(game) for _ in best]
+        for sheet, step in zip(facing, best, strict=True):
+            sheet["ratings"] = dict.fromkeys(sheet["ratings"], step)
+        spec = CharSpec(threat="deadly ogre", facing=facing)
+        return build_character(game, spec, Rng(0))
+
+    low, high = deadly(1), deadly(3)
+    assert (low["ratings"]["str"], high["ratings"]["str"]) == (2, 4)
+    assert high["ratings"]["dex"] == min(top, 6) and "raging" in high["tags"]
+    assert deadly(1, 3)["ratings"]["str"] == 3
+    assert max(deadly(top)["ratings"].values()) == top
+
+
+@pytest.mark.parametrize(
+    ("foe", "says"),
+    [
+        ({"kind": "ogre", "ratings": {"nope": 1}}, "nope"),
+        ({"kind": "ogre", "tags": ["nope"]}, "nope"),
+        ({"kind": "weak"}, "both a threat word and a kind"),
+        ({"threat": ["weak"]}, "already picks a tier"),
+        ({"kind": "ogre"}, "already picks a tier"),
+    ],
+)
+def test_a_kind_that_does_not_fit_the_game_is_refused(foe: dict[str, Any], says: str) -> None:
+    tags = [*CLASSIC["definition"].get("tags", []), {"key": "raging", "label": "Raging"}]
+    with pytest.raises(Exception, match=says):
+        _game(_with(CLASSIC, foes=[*_OGRES, {"key": "x", "steps": 0, **foe}], tags=tags))

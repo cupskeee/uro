@@ -733,6 +733,26 @@ def rules(srd: Srd) -> list[dict[str, Any]]:
     return out
 
 
+def budget(srd: Srd) -> list[dict[str, Any]]:
+    """XP Budget per Character: what a low, moderate and high fight is worth at each level."""
+    face = [x for x in srd.pages[202] if "GillSans" in x.family and x.text.strip()]
+    title = next(x for x in face if x.text.strip().startswith("XP Budget per"))
+    lines: dict[int, list[Piece]] = {}
+    for x in face:
+        if x.top > title.top and abs(x.left - title.left) < 360:
+            at = next((t for t in lines if abs(t - x.top) <= 5), x.top)
+            lines.setdefault(at, []).append(x)
+    out = []
+    for at in sorted(lines):
+        words = " ".join(x.text for x in sorted(lines[at], key=lambda x: x.left)).split()
+        if len(words) == 4 and all(re.fullmatch(r"[\d,]+", w) for w in words):
+            level, low, moderate, high = (int(w.replace(",", "")) for w in words)
+            out.append({"id": str(level), "low": low, "moderate": moderate, "high": high})
+    if [r["id"] for r in out] != [str(n) for n in range(1, 21)]:
+        raise SystemExit(f"XP Budget per Character: levels {[r['id'] for r in out]}")
+    return out
+
+
 def main() -> None:
     pdf = Path(sys.argv[1])
     digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
@@ -755,6 +775,7 @@ def main() -> None:
         "toolbox": entries(srd, 192, 203),
         "prices": prices(srd),
         "rules": rules(srd),
+        "budget": budget(srd),
     }
     for name, rows in made.items():
         text = json.dumps(rows, ensure_ascii=False, indent=1)
