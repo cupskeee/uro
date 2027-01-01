@@ -175,6 +175,7 @@ class Fifth:
     version = "1"
     api_version = RULESET_API_VERSION
     credits = ATTRIBUTION
+    groups = True  # one sheet may stand for several alike (D-152)
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         self.config = Config.model_validate(config or {})
@@ -242,7 +243,7 @@ class Fifth:
         )
         if monster_id not in table("monsters"):
             raise ch.bad("monster", f"{got.monster!r}: no stat block by that name")
-        return monster_sheet(monster_id, got.count)
+        return monster_sheet(monster_id, max(got.count, min(spec.count, 20)))
 
     def _built(self, got: ch.Spec, rng: Rng) -> Sheet:
         if got.level + sum(got.multiclass.values()) > self.config.max_level:

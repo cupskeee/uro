@@ -84,7 +84,9 @@ Default sampling per role (deployment-overridable): narrator 0.9 · dialogue 0.8
   "triggers": ["change_disposition", ...],                 // trigger categories the intent hits;
                                                            //   EACH must be invoked by a mechanic
                                                            //   below — deterministic D-21 check
-  "mechanics": [{"affordance": "persuade", "actor": "...", "target": "...", "context": "..."}],
+  "mechanics": [{"affordance": "persuade", "actor": "...", "target": "...", "context": "...",
+                 "foes": [{"name": "...", "count": 1, "threat": "..."}],   // who an attack is on, when
+                 "allies": ["actor:..."]}],                                //   several; who helps (D-152)
   "mode_transition": null,                                  // or {"to": "encounter", "cause": "..."}
   "narration_directives": "one line of pacing/tone guidance for [4]",
   "suggestions": ["2-4 short next-action hints — the fallback for the beat result (D-23); since D-128 the extractor's, written after the narration, replace them when it offers any"]

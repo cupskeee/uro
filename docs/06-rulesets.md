@@ -51,6 +51,8 @@ unknown key or a value past a cap is refused, not clamped; a cap is the world's 
 `CharSpec.player` is true when a player wrote the spec for their own character, and false for what
 a world's author or the engine makes, a suggested character included (D-151): hold a player to
 limits an author is free of (a stat block, gear nobody starts with) by it.
+`CharSpec.count` is how many alike one sheet stands for (D-152): more than 1 only for a ruleset with
+`groups = True`, which then plays that one combatant as several. Without it each foe is its own actor.
 `CharSpec.threat` is one word of the ruleset's own threat scale (D-116): the optional hook
 `threat_scale()` returns a `ThreatScale` (`words`, lowest first; `measures`, how the extractor is
 told to pick one; `examples`). The engine carries the word as an opaque string, set by a pack's

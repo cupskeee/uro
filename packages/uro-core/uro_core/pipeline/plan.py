@@ -32,6 +32,19 @@ IntentClass = Literal["dialogue", "action", "movement", "examine", "meta"]
 Mode = Literal["freeroam", "encounter", "downtime"]
 
 
+MAX_FOES = 6  # named in one attack (D-152)
+MAX_FOE_COUNT = 12  # of one kind
+
+
+class PlanFoe(BaseModel):
+    """One of those an attack is on (D-152): someone ON STAGE by id, or a few words for someone the
+    story shows, with how many of them there are and how dangerous each looks."""
+
+    name: str
+    count: int = 1
+    threat: str = ""
+
+
 class PlanMechanic(BaseModel):
     affordance: str
     actor: str = ""  # actor id performing the check; "" → the player character
@@ -41,6 +54,10 @@ class PlanMechanic(BaseModel):
     # the narrator never named): a few words as the story has it, and how dangerous they look.
     foe: str = ""
     foe_threat: str = ""
+    # D-152: everyone the attack is on when they are several, and who ON STAGE fights beside the
+    # one attacking. `foe` is a list of one.
+    foes: list[PlanFoe] = Field(default_factory=list)
+    allies: list[str] = Field(default_factory=list)
 
 
 class ModeTransition(BaseModel):
@@ -137,10 +154,18 @@ def build_planner_messages(
         "NOT listed ON STAGE (someone unnamed: a guard, a hooded figure), leave `target` empty and "
         'set `foe` to a few words naming them as the story does ("the hooded cultist")'
         + (f", and `foe_threat` to how dangerous they look, one of: {scale}" if scale else "")
-        + ". Someone the story shows is there to be fought: never plan as if they were absent.\n\n"
+        + ". Someone the story shows is there to be fought: never plan as if they were absent. "
+        # D-152: live, two bruisers stood there and one of them fought
+        "When MORE THAN ONE of them will fight, list every one in `foes`, the one attacked first: "
+        "`name` is the bracketed id of someone ON STAGE, else a few words in the singular "
+        '("bruiser"), `count` how many of that kind'
+        + (", `threat` as for `foe_threat`" if scale else "")
+        + ". In `allies` put the ids of those ON STAGE and here who fight on the player's side "
+        "(a companion, a hired guard); never someone who only watches.\n\n"
         'Return JSON: {"intent_class": "dialogue|action|movement|examine|meta", '
         '"targets": [ids], "triggers": [categories], '
-        '"mechanics": [{"affordance","actor","target","context","foe","foe_threat"}]}'
+        '"mechanics": [{"affordance","actor","target","context","foe","foe_threat",'
+        '"foes": [{"name","count","threat"}],"allies": [ids]}]}'
         " (leave out what a mechanic has no use for)"
     )
     system = (env or DEFAULT_ENV).render("planner.system.j2", examples=_examples(affordances))
@@ -149,6 +174,30 @@ def build_planner_messages(
 
 _INTENT_CLASSES = frozenset(("dialogue", "action", "movement", "examine", "meta"))
 _MODES = frozenset(("freeroam", "encounter", "downtime"))
+
+
+def _listed(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else [value] if isinstance(value, str) else []
+
+
+def _coerce_foes(value: Any) -> list[dict[str, Any]]:
+    """The foes a model listed, each as a name, a count and a word; one without a name is left
+    out, and a count that isn't a number from 1 up is one (D-152)."""
+    out = []
+    for f in _listed(value):
+        f = {"name": f} if isinstance(f, str) else f
+        if not isinstance(f, dict) or not isinstance(f.get("name"), str) or not f["name"].strip():
+            continue
+        n = f.get("count")
+        n = int(n) if isinstance(n, str) and n.strip().isdecimal() else n
+        out.append(
+            {
+                "name": f["name"],
+                "count": min(MAX_FOE_COUNT, max(1, n)) if type(n) is int else 1,
+                "threat": f["threat"] if isinstance(f.get("threat"), str) else "",
+            }
+        )
+    return out[:MAX_FOES]
 
 
 def _coerce_plan(data: dict[str, Any]) -> dict[str, Any]:
@@ -168,7 +217,12 @@ def _coerce_plan(data: dict[str, Any]) -> dict[str, Any]:
     mech = d.get("mechanics")
     d["mechanics"] = [
         # a foe is a few plain words or nothing (a null or a list is nothing)
-        {**m, **{k: m[k] if isinstance(m.get(k), str) else "" for k in ("foe", "foe_threat")}}
+        {
+            **m,
+            **{k: m[k] if isinstance(m.get(k), str) else "" for k in ("foe", "foe_threat")},
+            "foes": _coerce_foes(m.get("foes")),
+            "allies": [a for a in _listed(m.get("allies")) if isinstance(a, str) and a],
+        }
         for m in (mech if isinstance(mech, list) else [])
         if isinstance(m, dict) and isinstance(m.get("affordance"), str) and m["affordance"]
     ]

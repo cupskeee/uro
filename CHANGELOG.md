@@ -20,6 +20,9 @@ No migration.
   `resolve_action`, and the player is told why with nothing committed.
 
 - **A ruleset knows a player's own build from an author's (D-151):** `CharSpec.player`.
+- **Fights with more than two (D-152).** An attack may be on several (`foes`) with friends beside the
+  player's character (`allies`), as the planner reads the scene. The narrator is told that a fight's
+  opening move has not been made yet, so it no longer tells your first blow before the dice.
 
 ### Fixed
 - **The roll arrives when it is rolled (D-148).** `beat_checks` was held until the narrator's first

@@ -157,11 +157,13 @@ class CharSpec(BaseModel):
     word of the ruleset's own `ThreatScale` (D-116), or ""; a value in `data` should win over what
     the word implies. `player` is true when a player wrote the spec for their own character, and
     false for what a world's author or the engine makes (D-151), so a ruleset can hold players to
-    limits an author is free of."""
+    limits an author is free of. `count` is how many alike this one sheet stands for (D-152): more
+    than 1 only for a ruleset with `groups = True`, whose fights read such a sheet as a group."""
 
     data: dict[str, Any] = Field(default_factory=dict)
     threat: str = ""
     player: bool = False
+    count: int = Field(default=1, ge=1)
 
 
 class SpecProblem(BaseModel):

@@ -1,0 +1,182 @@
+"""A fight with more than two in it (D-152): the plan names several foes and who fights beside the
+player's character, and the turn that opens a fight says its first move is still to be made."""
+
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+from uro_core.adapters.postgres.store import PostgresEventStore
+from uro_core.characters import start_campaign
+from uro_core.domain.events import actor_created, actor_died
+from uro_core.domain.ids import new_id
+from uro_core.pipeline.encounter import TurnChoice, fighters_of
+from uro_core.pipeline.engine import BeatResult, Engine
+from uro_core.pipeline.plan import BeatPlan, PlanFoe, PlanMechanic, parse_plan
+from uro_core.providers.adapters.stub import hashing_embedding
+from uro_core.providers.base import CompletionRequest
+from uro_core.providers.router import ProviderRouter
+from uro_core.rulesets import registry
+
+
+class _Narrator:
+    """Keeps what it was asked to tell."""
+
+    def __init__(self) -> None:
+        self.asked = ""
+
+    async def stream(self, req: CompletionRequest) -> AsyncIterator[str]:
+        self.asked = "\n".join(m.content for m in req.messages)
+        yield "Steel rings."
+
+    async def complete(self, req: CompletionRequest) -> str:
+        return '{"actors": [], "claims": []}'
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        return [hashing_embedding(t) for t in texts]
+
+
+async def _begin(
+    store: PostgresEventStore, ruleset: str = "uro-basic", encounters: str = "turns"
+) -> tuple[Engine, Any, _Narrator]:
+    world = await store.create_world(f"Many-{new_id()}", ruleset_id=ruleset)
+    c = await start_campaign(
+        store,
+        world.world_id,
+        world.main_branch_id,
+        participant_id="p1",
+        new_pc_name="Ada",
+        spec={"class": "fighter", "level": 3} if ruleset == "uro-5e" else {},
+        seed=11,
+        encounters=encounters,
+    )
+    await store.append_beat(
+        c.branch_id,
+        [
+            actor_created(actor_id="a:brute", name="Brute"),
+            actor_created(actor_id="a:tobin", name="Tobin"),
+            actor_created(actor_id="a:ghost", name="Old Wen"),
+            actor_died(actor_id="a:ghost"),
+        ],
+    )
+    narrator = _Narrator()
+    rules = await registry.resolve_for_campaign(store, c)
+    return Engine(store, ProviderRouter(bindings={}, default=narrator), ruleset=rules), c, narrator
+
+
+def _attack(ruleset_engine: Engine, **who: Any) -> BeatPlan:
+    rules = ruleset_engine._ruleset
+    assert rules is not None
+    first = next(a for a in rules.affordances() if a.starts_encounter)
+    return BeatPlan(mechanics=[PlanMechanic(affordance=first.id, **who)])
+
+
+async def _sides(store: PostgresEventStore, branch: str) -> dict[str, list[str]]:
+    ((started, log),) = await store.open_encounters(branch)
+    sides: dict[str, list[str]] = {}
+    for c in fighters_of(started, log):
+        actor = await store.get_actor(branch, c.actor_id)
+        assert actor is not None
+        sides.setdefault(c.team, []).append(actor.name)
+    return sides
+
+
+async def _to_the_end(engine: Engine, c: Any, beat: BeatResult) -> BeatResult:
+    for _ in range(80):
+        if beat.encounter is None:
+            return beat
+        spec = next(
+            (a for a in beat.encounter.legal_actions if a.targets), beat.encounter.legal_actions[0]
+        )
+        target = spec.targets[0] if spec.targets else None
+        beat = await engine.run_beat(
+            c, "p1", spec.kind, action=TurnChoice(kind=spec.kind, target_id=target)
+        )
+    raise AssertionError("the fight never ended")
+
+
+@pytest.mark.parametrize("ruleset", ["uro-basic", "uro-pbta", "uro-pool", "uro-5e"])
+async def test_several_foes_and_a_friend_all_fight(store: PostgresEventStore, ruleset: str) -> None:
+    engine, c, narrator = await _begin(store, ruleset)
+    plan = _attack(
+        engine,
+        target="a:brute",
+        foes=[PlanFoe(name="[a:brute]"), PlanFoe(name="a dock rat", count=2)],
+        allies=["Tobin"],
+    )
+    beat = await engine.run_beat(c, "p1", "Tobin and I rush Brute and his rats", plan=plan)
+    assert beat.encounter is not None
+    sides = await _sides(store, c.branch_id)
+    assert sides["aggressor"] == ["Ada", "Tobin"]
+    if ruleset == "uro-5e":  # one sheet stands for both, and both are there
+        assert sides["defender"] == ["Brute", "a dock rat"]
+        assert beat.encounter.view is not None and len(beat.encounter.view["people"]) == 5
+        assert "a dock rat (2 of them)" in narrator.asked
+    else:
+        assert sides["defender"] == ["Brute", "a dock rat", "a dock rat 2"]
+    assert "Ada, Tobin against Brute, a dock rat" in narrator.asked
+    await _to_the_end(engine, c, beat)
+    assert await store.open_encounters(c.branch_id) == []
+
+
+async def test_a_fight_in_one_turn_takes_them_all_too(store: PostgresEventStore) -> None:
+    engine, c, narrator = await _begin(store, encounters="auto")
+    plan = _attack(engine, foes=[PlanFoe(name="guard", count=3)])
+    beat = await engine.run_beat(c, "p1", "I fight the guards", plan=plan)
+    assert [k.name for k in beat.created] == ["guard", "guard 2", "guard 3"]
+    assert "NOT struck" not in narrator.asked
+
+
+async def test_the_first_move_is_still_the_players(store: PostgresEventStore) -> None:
+    engine, c, narrator = await _begin(store)
+    beat = await engine.run_beat(c, "p1", "I cleave Brute", plan=_attack(engine, target="a:brute"))
+    assert beat.encounter is not None
+    assert "A fight breaks out: Ada against Brute." in narrator.asked
+    assert "has NOT struck, cast or hit anything yet" in narrator.asked
+
+
+async def test_who_is_not_brought_in(store: PostgresEventStore) -> None:
+    engine, c, _ = await _begin(store)
+    pc = await store.campaign_pc(c.campaign_id)
+    plan = _attack(
+        engine,
+        foe="the guard",
+        # the same guard twice, an id nobody has, the player's own character and nobody
+        foes=[
+            PlanFoe(name="guard"),
+            PlanFoe(name="a:nobody"),
+            PlanFoe(name=pc),
+            PlanFoe(name="none"),
+        ],
+        # the dead, the one attacking, an unknown name, and the same friend twice
+        allies=["a:ghost", pc, "Nobody Here", "a:tobin", "Tobin"],
+    )
+    await engine.run_beat(c, "p1", "I attack", plan=plan)
+    assert await _sides(store, c.branch_id) == {
+        "aggressor": ["Ada", "Tobin"],
+        "defender": ["guard"],
+    }
+
+
+async def test_a_crowd_has_an_end(store: PostgresEventStore) -> None:
+    engine, c, _ = await _begin(store)
+    foes = [PlanFoe(name="rat", count=12), PlanFoe(name="wolf", count=12)]
+    await engine.run_beat(c, "p1", "All of them", plan=_attack(engine, foes=foes))
+    assert len((await _sides(store, c.branch_id))["defender"]) == 6
+
+
+def test_a_models_near_misses_are_read() -> None:
+    plan = parse_plan(
+        '{"mechanics": [{"affordance": "attack", "allies": "a:tobin", "foes": ['
+        '"a thug", {"name": "rat", "count": "3", "threat": null}, {"name": ""}, 7,'
+        '{"name": "wolf", "count": -2}, {"name": "bat", "count": 900}]},'
+        '{"affordance": "attack", "foes": null, "allies": null}]}'
+    )
+    assert plan is not None
+    first, second = plan.mechanics
+    assert [(f.name, f.count) for f in first.foes] == [
+        ("a thug", 1),
+        ("rat", 3),
+        ("wolf", 1),
+        ("bat", 12),
+    ]
+    assert first.allies == ["a:tobin"] and second.foes == [] and second.allies == []
