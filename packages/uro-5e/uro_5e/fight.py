@@ -66,6 +66,7 @@ class Zone(EncounterState):
     touched: list[str] = Field(default_factory=list)
     dealt: int = 0
     turns: int = 0
+    choice: str = ""
 
 
 class Fight(EncounterState):
@@ -82,6 +83,8 @@ class Fight(EncounterState):
     last: list[str] = Field(default_factory=list)
 
 
+PER_TURN = ("sneak", "colossus", "stun", "savage", "cleave", "lifedrinker", "divine_strike",
+            "soaked", "frenzy", "brutal")  # fmt: skip
 _DICE = re.compile(r"([+-]?)(\d+)(?:d(\d+))?")
 
 
@@ -96,6 +99,8 @@ class Play:
         self.burst: list[Cell] | None = None  # where the area being resolved comes from
         self.gentle = False  # this blow means to knock out, not to kill
         self.total = 0  # the last check's total
+        self.faces: list[int] = []  # what the last dice showed
+        self.choice = ""  # what the caster chose of a spell that leaves a choice
 
     # --- small things ----------------------------------------------------------------------
 
@@ -151,6 +156,8 @@ class Play:
         for z in self.st.zones:
             if z.spec.get("mods") and z.team == b.team and self.in_zone(b, z):
                 out += z.spec["mods"]
+            if z.spec.get("mods_all") and self.in_zone(b, z):
+                out += z.spec["mods_all"]
         for ally in self.st.bodies.values():
             if ally.team == b.team and ally.up and not self.any(ally, OUT):
                 for m in ally.passive:
@@ -216,12 +223,15 @@ class Play:
 
     def roll(self, expr: str, *, crit: bool = False, top: bool = False, low: int = 0) -> int:
         total = 0
+        self.faces = []
         for sign, n, sides in _DICE.findall(expr.replace(" ", "")):
             if sides:
                 count = int(n) * (2 if crit else 1)
-                got = sum(
+                thrown = [
                     int(sides) if top else max(low, self.rng.die(int(sides))) for _ in range(count)
-                )
+                ]
+                self.faces += thrown
+                got = sum(thrown)
             else:
                 got = int(n)
             total += -got if sign == "-" else got
@@ -370,6 +380,9 @@ class Play:
             + self.plus(b, "check", ability, skill)
         )
         roll, _dice = self.d20(b, a, d)
+        for m in self.mods(b):
+            if m["k"] == "check_floor" and m["on"] == ability:
+                roll = max(roll, m["v"])
         if "reliable-talent" in b.traits and skill in b.sheet.get("skills", []):
             roll = max(10, roll)
         self.total = roll + bonus
@@ -454,7 +467,8 @@ class Play:
     def edge(self, a: Body, t: Body, act: Act, ranged: bool, dist: int) -> tuple[bool, bool]:
         """Advantage and Disadvantage on an attack."""
         atk = act.attack or {}
-        ability = atk.get("ability", "")
+        # a creature's own blows are blows of strength, when nothing says otherwise
+        ability = atk.get("ability") or ("str" if atk.get("kind") == "melee" and a.monster else "")
         adv, dis = self.lean(
             a,
             "attack",
@@ -635,15 +649,8 @@ class Play:
         if not self.can_react(t):
             return False
         short = total - ac
-        if t.sheet.get("classes"):
-            if self.wants(t, "shield") and short < 5 and self.slot_for(t, "shield", 1):
-                self.pay(t, "shield", self.slot_for(t, "shield", 1) or 1)
-                t.reaction = False
-                self.lend(
-                    t, t, "Shield", [{"k": "ac", "v": 5}], {"kind": "start", "whose": "source"}
-                )
-                self.say(f"{t.id} casts Shield")
-                return True
+        if short < 5 and self._shield(t):
+            return True
         if t.monster and self.wants(t, "parry") and not ranged:
             for r in stat_of(t.monster).reactions:
                 ward = next((o for o in r.ops() if o["op"] == "parry"), None)
@@ -667,12 +674,23 @@ class Play:
                         return True
         return False
 
+    def _shield(self, t: Body) -> bool:
+        """The Shield spell, when it can be cast and is wanted."""
+        level = self.slot_for(t, "shield", 1) if self.can_react(t, "shield") else None
+        if not level:
+            return False
+        self.pay(t, "shield", level)
+        t.reaction = False
+        self.lend(t, t, "Shield", [{"k": "ac", "v": 5}], {"kind": "start", "whose": "source"})
+        self.say(f"{t.id} casts Shield")
+        return True
+
     def _missed(self, a: Body, t: Body, act: Act) -> None:
         atk = act.attack or {}
         if atk.get("mastery") == "graze" and a.mod(atk["ability"]) > 0:
             self.hurt(t, [(a.mod(atk["ability"]), act.hit[0]["type"])], a, note="graze")
         if act.miss:
-            self.apply(act.miss, a, t, act)
+            self.apply(act.miss, a, t, act, level=a.flags.get("casting_level", 0))
         elif act.level == 0 and act.school and any(m["k"] == "potent" for m in a.passive):
             self.apply([{**o, "half": True} for o in act.hit if o["op"] == "damage"], a, t, act)
         if "studied-attacks" in a.traits:
@@ -687,10 +705,12 @@ class Play:
     def _burst(self, a: Body, t: Body, act: Act) -> None:
         burst = act.target["burst"]
         dc = spell_numbers(a, act.id)[0]
+        self.shared = {}
         for b in self.alive():
             if self.gap(t, b) <= burst["size"] and b.id != a.id:
                 if not self.save(b, burst["save"], dc, "magic"):
-                    self.apply(burst["fail"], a, b, act)
+                    self.apply(burst["fail"], a, b, act, level=a.flags.get("casting_level", 0))
+        self.shared = None
 
     def _reveal(self, a: Body) -> None:
         a.flags.pop("hidden", None)
@@ -729,7 +749,7 @@ class Play:
                     self.scaled(z.spec["extra"]["dice"], z.act, z.level)
                     if z.act
                     else z.spec["extra"]["dice"],
-                    z.spec["extra"]["type"],
+                    z.choice if z.choice in z.spec["extra"]["choice"] else z.spec["extra"]["type"],
                     z.name,
                 )
         if a.sheet.get("classes"):
@@ -1033,9 +1053,11 @@ class Play:
             ):
                 self.fell(t, a)
 
-    def _answer(self, t: Body, a: Body) -> None:
+    def _answer(self, t: Body, a: Body, spell_only: bool = False) -> None:
         """Reactions to having been hurt by `a`."""
         if not (t.up and a.up and self.can_react(t)):
+            return
+        if spell_only and not t.sheet.get("classes"):
             return
         if t.sheet.get("classes"):
             if (
@@ -1049,6 +1071,8 @@ class Play:
                 s = spell("hellish-rebuke")
                 ok = self.save(a, "dex", spell_numbers(t, s.id)[0], "magic")
                 self.apply([{**o, "half": ok} for o in s.fail], t, a, s, level=lv)
+            elif spell_only:
+                return
             elif "retaliation" in t.traits and self.wants(t, "retaliation") and self.gap(t, a) <= 5:
                 t.reaction = False
                 self.say(f"{t.id} retaliates")
@@ -1128,7 +1152,8 @@ class Play:
             expr = o["dice"]
             if act.school:
                 expr = self.cantrip(expr, a) if act.level == 0 else expr
-                if act.level and (o.get("s") or (first and not marked)):
+                plain = first and not marked and not act.target.get("burst")
+                if act.level and (o.get("s") or plain):
                     expr = self.scaled(expr, act, level)
             top = bool(a.flags.get("overchannel")) and bool(act.school)
             low = (
@@ -1138,27 +1163,25 @@ class Play:
                 and "great-weapon-fighting" in a.sheet.get("style", [])
                 else 0
             )
-            shared = self.shared is not None and not crit and not act.attack
+            shared = self.shared is not None and not crit and (not act.attack or bool(o.get("s")))
             key = f"{id(o)}:{expr}"
             if shared and self.shared is not None and key in self.shared:
                 n = self.shared[key]
             else:
                 n = self.roll(expr, crit=crit, top=top) if not low else self._gwf(expr, crit)
+                if o.get("leap") and len(set(self.faces)) < len(self.faces):
+                    a.flags["leap"] = True
+                if o.get("explode"):
+                    n += self._explode_dice(a, act, expr)
+                if first and act.school:  # to one damage roll, whoever it falls on
+                    n += self._spell_bonus(a, act, self._best_type(t, o))
                 if shared and self.shared is not None:
                     self.shared[key] = n
             if o.get("weapon") and "savage-attacker" in a.traits and not a.flags.get("savage"):
                 a.flags["savage"] = True
                 n = max(n, self.roll(expr, crit=crit))
-            if o.get("explode"):
-                sides = int(expr.split("d")[1])
-                more = sum(
-                    1 for _ in range(int(expr.split("d")[0])) if self.rng.die(sides) == sides
-                )
-                n += sum(self.rng.die(sides) for _ in range(min(more, spell_numbers(a, act.id)[2])))
             if o.get("mod"):
                 n += spell_numbers(a, act.id)[2]
-            if first and act.school:
-                n += self._spell_bonus(a, act, o["type"])
             if first:
                 n += self.plus(a, "damage", "weapon" if o.get("weapon") else "spell")
             kind = self._best_type(t, o)
@@ -1179,6 +1202,15 @@ class Play:
             if o.get("rises") and t.hp <= 0 and t.kind == "humanoid":
                 self.say(f"{t.id} will rise as a zombie")
         return dealt
+
+    def _explode_dice(self, a: Body, act: Act, expr: str) -> int:
+        """Sorcerous Burst: each 8 gives another die, up to the caster's modifier of them."""
+        sides, left, more = int(expr.split("d")[1]), spell_numbers(a, act.id)[2], 0
+        due = sum(f == sides for f in self.faces)
+        while due and left > 0:
+            got = self.rng.die(sides)
+            due, left, more = due - 1 + (got == sides), left - 1, more + got
+        return more
 
     def _gwf(self, expr: str, crit: bool) -> int:
         m = re.match(r"(\d+)d(\d+)([+-]\d+)?$", expr)
@@ -1202,8 +1234,8 @@ class Play:
                 a.traits
             ) & {"blessed-strikes", "elemental-fury"}:
                 n += a.mod("wis")
-            if act.id == "eldritch-blast" and "agonizing-blast" in a.sheet.get("invocations", []):
-                n += a.mod("cha")
+        if act.id == "eldritch-blast" and "agonizing-blast" in a.sheet.get("invocations", []):
+            n += a.mod("cha")
         return n
 
     def _best_type(self, t: Body, o: Op) -> str:
@@ -1263,7 +1295,9 @@ class Play:
                 said.append(f"no {kind} (immune)")
                 continue
             physical = kind in ("bludgeoning", "piercing", "slashing")
-            soak = next((m for m in mods if m["k"] == "soak"), None)
+            soak = next(
+                (m for m in mods if m["k"] == "soak" and m.get("type", kind) in (kind, "")), None
+            )
             if soak and not t.flags.get("soaked"):
                 t.flags["soaked"] = True
                 n = max(0, n - self.roll(soak["dice"]))
@@ -1469,6 +1503,14 @@ class Play:
             if b.summoner == t.id and not b.summon.get("lasting"):
                 b.gone = True
 
+    def slay(self, t: Body) -> None:
+        """Killed outright, with no damage: only a Death Ward stands in the way."""
+        ward = next((e for e in t.effects if any(m["k"] == "death_ward" for m in e.mods)), None)
+        if ward:
+            self.drop(t, ward, "spent")
+        else:
+            self.die(t)
+
     def _let_go(self, t: Body) -> None:
         """What `t` holds on others ends when it can't hold it."""
         for b in self.st.bodies.values():
@@ -1512,7 +1554,10 @@ class Play:
 
     def lend(self, src: Body, t: Body, name: str, mods: list[Mod], until: Op, **more: Any) -> Eff:
         ends, rounds = self._ends(until, src, t)
-        t.effects = [e for e in t.effects if not (e.name == name and e.source == src.id)]
+        # lent again, it starts again; the conditions the same spell gives stand beside it
+        t.effects = [
+            e for e in t.effects if e.conditions or not (e.name == name and e.source == src.id)
+        ]
         e = Eff(
             id=self.next_id(),
             name=name,
@@ -1601,6 +1646,10 @@ class Play:
         t.effects = [x for x in t.effects if x.id not in gone]
         if why:
             self.say(f"{e.name} on {t.id} {why}")
+        more = sum(m.get("v", 0) for m in e.mods if m["k"] == "max_hp")
+        if more:
+            t.max_hp -= more
+            t.hp = min(t.hp, t.max_hp)
         if e.spell in ("polymorph", "true-polymorph", "shapechange", "animal-shapes") and t.form:
             self.revert(t)
         if e.name == "Haste":
@@ -1694,7 +1743,7 @@ class Play:
         out["on_damage"] = (
             "ends" if o.get("breaks_on_damage") else "save" if o.get("save_on_damage") else ""
         )
-        out["on_act"] = bool(o.get("breaks_on_act"))
+        out["on_act"], out["unseen"] = bool(o.get("breaks_on_act")), bool(o.get("unseen"))
         out["flees"], out["dominated"] = bool(o.get("flees")), bool(o.get("dominated"))
         if o.get("escape"):
             out["escape"] = {"dc": o["escape"], "skill": "athletics"}
@@ -1731,6 +1780,12 @@ class Play:
                 "dc": 8 + a.pb + a.mod("str"),
                 "skill": "athletics",
             }
+        if act.zone:  # caught again by what already holds them
+            t.effects = [
+                e
+                for e in t.effects
+                if not (e.spell == act.id and e.source == a.id and o["name"] in e.conditions)
+            ]
         if until.get("kind") in ("grapple", "with_last") and last is not None:
             more["link"] = last.id
         elif until.get("kind") == "grapple":
@@ -1761,9 +1816,12 @@ class Play:
             )
         if until.get("kind") == "with_last" and last is not None:
             more["link"] = last.id
-        mods = []
-        for m in o["mods"]:
-            m = dict(m)
+        mods, given = [], o["mods"]
+        if pick := o.get("pick"):
+            usual = o["hostile"] if o.get("hostile") and self.team(t) != self.team(a) else ""
+            given = pick.get(self.choice) or pick.get(usual) or next(iter(pick.values()))
+        for m in given:
+            m = self._chosen(m)
             if m["k"] == "sanctuary":
                 m["dc"] = self._dc(a, act, dc)
             if m["k"] == "dis_against_source":
@@ -1781,6 +1839,23 @@ class Play:
             mods.append(m)
         got = self.lend(a, t, act.name, mods, until, **more)
         return got
+
+    def _chosen(self, m: Mod) -> Mod:
+        """A modifier with the caster's choice in it: a damage type, an ability, a skill."""
+        m = dict(m)
+        among, by = m.pop("choice", None), m.pop("by", "type")
+        if among is None:
+            return m
+        pick = self.choice if among != "skill" or self.choice in ch.SKILLS else ""
+        if pick and (among == "skill" or pick in among):
+            m[by] = f"check:{pick}" if by == "on" and m["k"] in ("adv", "dis") else pick
+        return m
+
+    def op_goodberry(
+        self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
+    ) -> None:
+        pack = a.sheet.setdefault("pack", {})
+        pack["goodberry"] = pack.get("goodberry", 0) + o["n"]
 
     def op_heal(
         self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
@@ -1832,7 +1907,7 @@ class Play:
         self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
     ) -> None:
         if t.hp <= o["max_hp"]:
-            self.die(t)
+            self.slay(t)
         else:
             self.apply(o["else"], a, t, act, level=level)
 
@@ -1848,7 +1923,7 @@ class Play:
             self.say(f"{t.id} is cast back to its own plane")
             t.gone = True
         elif t.hp <= 20:
-            self.die(t)
+            self.slay(t)
         elif t.hp <= 50:
             names, rounds = (
                 (("blinded", "deafened", "stunned"), 600)
@@ -1867,7 +1942,10 @@ class Play:
         for ray in [n] if n < 8 else [self.rng.die(7), self.rng.die(7)]:
             if ray <= 5:
                 kind = ("fire", "acid", "lightning", "poison", "cold")[ray - 1]
-                self.hurt(t, [(self.roll("12d6"), kind)], a, magic=True)
+                self.hurt(t, [(self.roll("12d6") // (2 if o.get("half") else 1), kind)], a,
+                          magic=True)  # fmt: skip
+            elif o.get("half"):
+                continue
             elif ray == 6:
                 self.afflict(
                     t,
@@ -1943,13 +2021,17 @@ class Play:
             if o.get("dice")
             else o["v"] + act.scale.get("v", 0) * max(0, level - act.level)
         )
-        t.effects = [e for e in t.effects if e.name != act.name]
+        for old in [e for e in t.effects if e.name == act.name]:
+            if any(m["k"] == "max_hp" for m in old.mods):
+                self.drop(t, old, "")
         self.lend(
             a,
             t,
             act.name,
             [{"k": "max_hp", "v": n}],
             {"kind": "rounds", "rounds": act.rounds or 14400},
+            spell=act.id,
+            level=level,
         )
         t.max_hp += n
         t.hp += n
@@ -2067,14 +2149,21 @@ class Play:
         self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
     ) -> None:
         most = o.get("max_cr") or (a.level if o.get("own_level") else t.level)
-        beasts = [r for r in rows("monsters") if r["type"] == "Beast" and cr_value(r["cr"]) <= most]
+        beasts = [
+            r
+            for r in rows("monsters")
+            if (r["type"] not in ("Construct", "Undead") if o.get("any") else r["type"] == "Beast")
+            and cr_value(r["cr"]) <= most
+        ]
         want = a.flags.pop("form", "")
         pick = next((r for r in beasts if r["id"] == want), None)
         if pick is None:
             by_cr = sorted(beasts, key=lambda r: (cr_value(r["cr"]), r["hp"]))
             pick = by_cr[-1] if t.team == a.team else by_cr[0]
         self.lend(a, t, act.name, [], {}, spell=act.id, conc=a.id if act.concentration else "")
-        self.become(t, pick["id"], temp=pick["hp"], until_temp=True)
+        kept = bool(o.get("keeps"))
+        self.become(t, pick["id"], temp=pick["hp"], until_temp=not kept, keep_mind=kept)
+        t.form["casts"] = kept
 
     def op_extra_turns(
         self, o: Op, a: Body, t: Body, act: Act, level: int, dealt: int, last: Eff | None, dc: int
@@ -2148,7 +2237,7 @@ class Play:
     def revert(self, t: Body) -> None:
         old, t.form = t.form, {}
         for k, v in old.items():
-            if k != "until_temp":
+            if k not in ("until_temp", "casts"):
                 setattr(t, k, v)
         t.temp = 0
         t.effects = [
@@ -2175,6 +2264,8 @@ class Play:
         times = 1.0
         once: set[str] = set()
         for m in self.mods(b):
+            if m["k"] == "speed_is":
+                return int(m["v"])
             if m["k"] == "speed":
                 if m.get("only") in once:
                     continue  # the Slow mastery never takes more than 10 feet
@@ -2320,25 +2411,23 @@ class Play:
                 return False
             cost = seen[cell][0] - seen[before][0] if before in seen else 5
             old = {z.id for z in self.st.zones if self.in_zone(b, z)}
+            inside = {
+                (z.id, o.id)
+                for z in self.st.zones
+                if z.spec.get("follow") and z.source == b.id
+                for o in self.foes(b)
+                if self.in_zone(o, z)
+            }
             b.pos = cell
             b.moved += cost
             for z in list(self.st.zones):
-                now = self.in_zone(b, z)
-                if now and z.spec.get("per_step"):
-                    s = z.spec["per_step"]
-                    self.hurt(
-                        b,
-                        [(self.roll(s["dice"]), s["type"])],
-                        self.st.bodies.get(z.source),
-                        magic=True,
-                        note=z.name,
-                    )
-                if now and z.id not in old:
+                if self.in_zone(b, z) and z.id not in old:
                     self.zone_hits(z, b, "enter")
+            self._tread(b)
             for z in list(self.st.zones):
                 if z.spec.get("follow") and z.source == b.id:
                     for o in self.foes(b):
-                        if self.in_zone(o, z):
+                        if self.in_zone(o, z) and (z.id, o.id) not in inside:
                             self.zone_hits(z, o, "enter")
             for o in self.held_by(b):  # what it drags along
                 behind = (o.pos[0] + cell[0] - before[0], o.pos[1] + cell[1] - before[1])
@@ -2350,6 +2439,17 @@ class Play:
             if not b.up or self.speed(b) == 0:
                 break
         return True
+
+    def _tread(self, b: Body) -> None:
+        """What a step does by itself: thorns underfoot, and webs left behind."""
+        for z in list(self.st.zones):
+            if z.spec.get("per_step") and self.in_zone(b, z) and b.here:
+                s, src = z.spec["per_step"], self.st.bodies.get(z.source)
+                n = self.roll(s["dice"])
+                self.hurt(b, [(n, s["type"])], src, magic=True, note=z.name)
+            if z.spec.get("within") and not self.in_zone(b, z):
+                for e in [e for e in b.effects if e.spell == z.spell and e.source == z.source]:
+                    self.drop(b, e, "ends")
 
     def _provoke(self, b: Body, before: Cell, cell: Cell) -> bool:
         """Opportunity attacks for leaving someone's reach. False when it no longer can move."""
@@ -2454,6 +2554,7 @@ class Play:
             ) or not self._empty(t, to):
                 break
             t.pos = to
+            self._tread(t)
         if t.pos != start:
             self.say(
                 f"{t.id} is {'pulled' if feet < 0 else 'pushed'} {grid.gap(start, 1, t.pos, 1)} ft"
@@ -2493,12 +2594,14 @@ class Play:
                 self.drop(b, e, "")
             self.say(f"{b.id} teleports")
             self.loosen()
+            self._tread(b)
 
     def stand(self, b: Body) -> bool:
         cost = self.speed(b) // 2
         if not self.is_(b, "prone") or self.speed(b) == 0 or self.left(b) < cost:
             return False
-        if any("prone" in e.conditions and e.spell == "hideous-laughter" for e in b.effects):
+        if any("incapacitated" in e.conditions and e.spell == "hideous-laughter"
+               for e in b.effects):  # fmt: skip
             return False
         b.effects = [e for e in b.effects if "prone" not in e.conditions]
         b.moved += cost
@@ -2620,6 +2723,7 @@ class Play:
             act=act,
             rounds=rounds,
             conc=a.id if act.concentration else "",
+            choice=self.choice,
         )
         self.st.zones.append(z)
         if spec.get("solid"):  # whoever stood there is pushed to one side
@@ -2636,20 +2740,19 @@ class Play:
 
     def move_zone(self, z: Zone, to: Cell) -> None:
         dx, dy = to[0] - z.at[0], to[1] - z.at[1]
+        if z.spec.get("ram"):  # only who stands where it comes to rest
+            z.at = to
+            z.cells = [c for c in ((c[0] + dx, c[1] + dy) for c in z.cells) if grid.inside(c)]
+            for b in self.alive():
+                if to in grid.cells_of(b.pos, grid.SIZE[b.size]):
+                    self.zone_hits(z, b, "forced")
+            return
         before = {b.id for b in self.alive() if self.in_zone(b, z)}
         z.at = to
         z.cells = [c for c in ((c[0] + dx, c[1] + dy) for c in z.cells) if grid.inside(c)]
         for b in self.alive():
             if b.id not in before and self.in_zone(b, z):
-                self.zone_hits(
-                    z,
-                    b,
-                    "enter"
-                    if "enter" in z.spec.get("on", [])
-                    else "forced"
-                    if z.spec.get("ram")
-                    else "enter",
-                )
+                self.zone_hits(z, b, "enter")
 
     # --- slots -----------------------------------------------------------------------------
 
@@ -2665,8 +2768,9 @@ class Play:
         if spell_id not in ch.castable(b.sheet):
             return None
         # a changed shape can't cast, unless it is a high druid's Wild Shape (Beast Spells)
-        if b.form and (b.form.get("until_temp") or ch.levels(b.sheet).get("druid", 0) < 18):
-            return None
+        if b.form and not b.form.get("casts"):
+            if b.form.get("until_temp") or ch.levels(b.sheet).get("druid", 0) < 18:
+                return None
         own = table("spells")[spell_id]["level"]
         if own == 0:
             return 0
@@ -2697,6 +2801,7 @@ class Play:
         own = table("spells")[spell_id]["level"]
         if own == 0:
             return
+        b.flags.pop("paid", None)
         if b.use_of(f"free:{spell_id}") and level == own:
             b.spend(f"free:{spell_id}")
             return
@@ -2707,8 +2812,10 @@ class Play:
         slots = b.sheet["slots"]
         if slots.get(str(level), 0) > 0:
             slots[str(level)] -= 1
-        else:
-            b.sheet["pact"] = max(0, b.sheet.get("pact", 0) - 1)
+            b.flags["paid"] = str(level)
+        elif b.sheet.get("pact", 0) > 0:
+            b.sheet["pact"] -= 1
+            b.flags["paid"] = "pact"
 
     # --- casting ---------------------------------------------------------------------------
 
@@ -2731,8 +2838,13 @@ class Play:
         a.flags["casting_level"] = level
         self.say(f"{a.id} casts {act.name}" + (f" (level {level})" if level > act.level else ""))
         self._reveal(a)
-        if self._countered(a, act, level):
+        for key in ("evoked", "affine"):  # once for each spell
+            a.flags.pop(key, None)
+        if free:
+            a.flags.pop("paid", None)
+        if "subtle" not in opts.get("metamagic", []) and self._countered(a, act, level):
             return
+        self.choice = str(opts.get("choice") or "")
         if opts.get("form"):
             a.flags["form"] = opts["form"]
         if act.target.get("again") and act.target.get("first") is False:
@@ -2782,7 +2894,10 @@ class Play:
             if act.zone.get("on") or not (act.fail or act.always):
                 return
         if (area and not act.zone) or (area and act.zone and not act.zone.get("on")):
-            chosen = self.in_area(a, act, spot, opts)
+            chosen = self.in_area(a, act, spot, opts, level)
+            for t in targets[1 : act.target.get("points", 1)]:  # Meteor Swarm's other meteors
+                for b in self.in_area(a, act, self.b(t).pos, opts, level):
+                    chosen += [b] if b.id not in {x.id for x in chosen} else []
         else:
             chosen = [self.b(t) for t in targets if t in self.st.bodies]
         chosen = [b for b in chosen if not shut(b)]
@@ -2797,6 +2912,13 @@ class Play:
         if a.flags.get("goal") is None and at is not None:
             a.flags["goal"] = at
         self._resolve(a, act, chosen, level, opts)
+        if (
+            a.conc.get("spell") == act.id
+            and act.save
+            and not (act.zone or act.target.get("again"))
+            and not any(e.conc == a.id for b in self.st.bodies.values() for e in b.effects)
+        ):
+            a.conc = {}  # it took no hold on anyone: there is nothing to keep up
         a.flags.pop("goal", None)
         a.flags.pop("pool", None)
         a.flags.pop("overchannel", None)
@@ -2826,9 +2948,15 @@ class Play:
                 "cost": act.target.get("again"),
                 "rounds": act.rounds,
             }
+        if again:
+            keep = a.conc if act.concentration else a.flags["again"]
+            keep |= {"turn": a.flags.get("turns", 0), "on": targets, "at": at}
 
-    def in_area(self, a: Body, act: Act, spot: Cell, opts: dict[str, Any]) -> list[Body]:
-        area = act.target["area"]
+    def in_area(
+        self, a: Body, act: Act, spot: Cell, opts: dict[str, Any], level: int = 0
+    ) -> list[Body]:
+        area = dict(act.target["area"])
+        area["size"] += act.scale.get("size", 0) * max(0, level - act.level)
         mine = act.target.get("origin") == "self" or area["shape"] == "emanation"
         got = self.caught(a, area, spot, mine, opts.get("along"))
         who = act.target.get("who", "any")
@@ -2858,6 +2986,8 @@ class Play:
         meta = opts.get("metamagic", [])
         if self.eff(a, "Innate Sorcery"):
             dc += 1
+        if not act.target.get("area") and not act.attack:  # an attack meets a Sanctuary by itself
+            chosen = [t for t in chosen if not self._sheltered(a, t)]
         if act.target.get("weapon"):  # True Strike: a weapon's attack with the casting ability
             w = weapon_act(a, a.sheet.get("wielded") or "unarmed")
             ability = ch.castable(a.sheet).get(act.id, "cha")
@@ -2886,6 +3016,9 @@ class Play:
             if self.eff(a, "Innate Sorcery"):
                 strike.attack["advantage"] = True  # type: ignore[index]
             pool = [t for t in chosen if t.up] or []
+            if any(o.get("leap") for o in act.hit):
+                self._leap(a, pool, strike, level)
+                return
             for i in range(n):
                 live = [t for t in pool if t.up] or [
                     f for f in self.foes(a) if self.reaches(a, f, strike)
@@ -2904,6 +3037,7 @@ class Play:
                     self.shove(t, a, 10)
             return
         if act.id == "magic-missile":
+            plus = self._spell_bonus(a, act, "force")
             n = act.attacks + max(0, level - act.level)
             live = [t for t in chosen if t.up]
             share: dict[str, int] = {}
@@ -2912,12 +3046,13 @@ class Play:
                     share[live[i % len(live)].id] = share.get(live[i % len(live)].id, 0) + 1
             for tid, darts in share.items():
                 t = self.b(tid)
-                if any(e.name == "Shield" for e in t.effects):
+                if any(e.name == "Shield" for e in t.effects) or self._shield(t):
                     self.say(f"{t.id}'s Shield stops the darts")
                     continue
-                self.hurt(
-                    t, [(sum(self.roll("1d4+1") for _ in range(darts)), "force")], a, magic=True
-                )
+                total = sum(self.roll("1d4+1") for _ in range(darts)) + plus
+                plus = 0  # on one of its damage rolls
+                self.hurt(t, [(total, "force")], a, magic=True)
+                self._answer(t, a, spell_only=True)
             return
         self.shared = {}
         for t in chosen:
@@ -2929,18 +3064,16 @@ class Play:
             if not act.save or not (act.fail or act.success):
                 continue
             hostile = self.team(t) != self.team(a)
-            if (
-                not hostile
-                and act.target.get("who") == "any"
-                and any(o["op"] == "polymorph" for o in act.fail)
-            ):
+            if not hostile and act.target.get("willing"):
                 self.apply(act.fail, a, t, act, level=level, dc=dc)
                 continue
             if t.kind in act.target.get("auto_ok", []):
                 ok = True
             elif t.kind in act.target.get("auto_fail", []):
                 ok = False
-            elif act.id == "sleep" and any(m["k"] == "no_sleep" for m in self.mods(t)):
+            elif act.id == "sleep" and (
+                self.immune_to(t, "exhaustion") or any(m["k"] == "no_sleep" for m in self.mods(t))
+            ):
                 ok = True
             else:
                 ability = act.save["ability"]
@@ -2962,8 +3095,45 @@ class Play:
                     dis=t.kind in act.target.get("dis_kinds", [])
                     or ("heightened" in meta and t is chosen[0]),
                 )
+            before = t.hp
             self._saved(a, t, act, ok, level, dc)
+            if t.hp < before:
+                self._answer(t, a, spell_only=True)
         self.shared = None
+
+    def _sheltered(self, a: Body, t: Body) -> bool:
+        """A Sanctuary turns a spell aimed at someone aside, unless the caster's will holds."""
+        ward = next((m for m in self.mods(t) if m["k"] == "sanctuary"), None)
+        if ward is None or self.team(a) == self.team(t):
+            return False
+        if self.save(a, "wis", ward.get("dc", 13), "magic"):
+            return False
+        self.say(f"{a.id} can't bring itself to harm {t.id}")
+        return True
+
+    def _leap(self, a: Body, pool: list[Body], strike: Act, level: int) -> None:
+        """Chromatic Orb: on a double it leaps on, to each creature once."""
+        struck: set[str] = set()
+        t = pool[0] if pool else None
+        for _ in range(1 + max(1, level)):
+            if t is None:
+                return
+            struck.add(t.id)
+            a.flags.pop("leap", None)
+            hit = self.attack(a, t, strike)
+            if not hit or not a.flags.pop("leap", None):
+                return
+            at = t
+            t = next(
+                (
+                    f
+                    for f in sorted(self.foes(a), key=lambda f: (self.gap(at, f), f.id))
+                    if f.id not in struck and self.gap(at, f) <= 30
+                ),
+                None,
+            )
+            if t is not None:
+                self.say(f"the orb leaps to {t.id}")
 
     def _saved(self, a: Body, t: Body, act: Act, ok: bool, level: int, dc: int) -> None:
         half = any(o["op"] == "half" for o in act.success)
@@ -3035,12 +3205,11 @@ class Play:
                 self.say(f"{f.id} casts Counterspell")
                 if not self.save(a, "con", spell_numbers(f, "counterspell")[0], "magic"):
                     self.say(f"{act.name} fizzles")
-                    if a.sheet.get("classes") and act.level:
-                        key = str(level)
-                        if key in a.sheet["slots"]:
-                            a.sheet["slots"][key] = min(
-                                ch.slot_table(a.sheet).get(key, 0), a.sheet["slots"][key] + 1
-                            )
+                    paid = a.flags.pop("paid", None)  # the slot isn't spent after all
+                    if paid == "pact":
+                        a.sheet["pact"] += 1
+                    elif paid:
+                        a.sheet["slots"][paid] += 1
                     return True
         return False
 
@@ -3051,6 +3220,10 @@ class Play:
             body.id = f"{a.id}#{self.next_id()}"
             body.owner, body.team, body.summoner = a.owner, a.team, a.id
             body.summon.setdefault("conc", act.concentration)
+            if body.summon.get("lasting") and i == 0:  # a new steed or familiar for the old
+                for old in self.st.bodies.values():
+                    if old.summoner == a.id and old.name == body.name:
+                        old.gone = True
             body.pos = self.free_near((a.pos[0] + 1 + i, a.pos[1]), body)
             self.st.bodies[body.id] = body
             at = self.st.order.index(a.id) + 1 if a.id in self.st.order else len(self.st.order)
@@ -3209,6 +3382,7 @@ class Play:
                 "inspired",
                 "hidden",
                 "turns",
+                "time_stop",
                 "surged_used",
             )
             or k.startswith("safe:")
@@ -3259,7 +3433,10 @@ class Play:
                 if z.spec.get("drift"):
                     self._drift(z, z.spec["drift"], b.pos)
                 if "tick" in z.spec.get("on", []):
-                    for o in [x for x in self.alive() if self.in_zone(x, z)]:
+                    near = [x for x in self.alive() if self.in_zone(x, z)]
+                    if z.spec.get("one"):
+                        near = [x for x in near if self.team(x) != z.team][:1]
+                    for o in near:
                         self.zone_hits(z, o, "tick")
                 script = z.spec.get("script", [])
                 if script and z.turns < 10:
@@ -3275,6 +3452,9 @@ class Play:
         if any(m["k"] == "lose_turn" for m in self.mods(b)):
             b.action = b.bonus = 0
             b.moved = 9999
+        if b.is_pc and self.confused(b):
+            b.action = b.bonus = 0
+            b.moved = 9999
         if "heroic-warrior" in b.traits and not b.sheet.get("inspiration"):
             b.sheet["inspiration"] = True
         if b.conc:
@@ -3283,6 +3463,23 @@ class Play:
                 self.break_conc(b)
             elif b.conc.get("fuse"):
                 b.conc["fuse"]["dice"] += 1
+
+    def confused(self, b: Body) -> bool:
+        """Confusion's roll at the start of a turn. True when the turn is lost to it."""
+        if not any(m["k"] == "confused" for m in self.mods(b)):
+            return False
+        n = self.rng.die(10)
+        if n <= 6:
+            self.say(f"{b.id} is lost in confusion")
+            return True
+        if n <= 8:
+            near = [x for x in self.alive() if x.id != b.id and self.gap(b, x) <= 5]
+            strike = self._melee(b)
+            if near and strike:
+                self.attack(b, self.rng.choice(near), strike)
+            return True
+        b.bonus = 0
+        return False
 
     def _expire(self, who: Body, edge: str) -> None:
         for b in self.st.bodies.values():
@@ -3308,6 +3505,8 @@ class Play:
             self._ticks(b, "end")
             for e in list(b.effects):
                 if e.when and e.save and e in b.effects and b.up:
+                    if e.unseen and self.cover(b, self.st.bodies.get(e.source, b)) < 99:
+                        continue
                     self._shake(b, e)
             for z in list(self.st.zones):
                 if b.up and self.in_zone(b, z):
@@ -3392,8 +3591,10 @@ class Play:
             e.tally[0 if ok else 1] += 1
             if e.tally[0] >= 3:
                 self.drop(b, e, "ends")
-            elif e.tally[1] >= 3:
+            elif e.tally[1] >= 3 and e.then:
                 self._worsen(b, e)
+            elif e.tally[1] >= 3:
+                e.when = ""  # no more saves: it runs its course
         elif ok:
             self.drop(b, e, "ends")
         elif e.when == "next":
@@ -3441,6 +3642,13 @@ class Play:
     def advance(self) -> None:
         """On to the next in the order, with the legendary acts between turns."""
         done = self.current()
+        for b in self.st.bodies.values():  # "once per turn" means anyone's turn
+            for key in PER_TURN:
+                b.flags.pop(key, None)
+        if done and self.b(done).flags.get("time_stop") and self.b(done).up:
+            self.b(done).flags["time_stop"] -= 1
+            self.begin(self.b(done))
+            return
         for _ in range(len(self.st.order) + 1):
             if self.over():
                 return

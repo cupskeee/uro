@@ -524,7 +524,8 @@ class Fifth:
             play.pay(b, sid, level)
         told = not s.always or any(o["op"] == "story" for o in s.always)
         if not told and s.target.get("who") in ("ally", "any") and not s.save:
-            play.cast(b, sid, [b.id], level=level, free=True)
+            opts = {"choice": str(answer.get("choice", ""))}
+            play.cast(b, sid, [b.id], level=level, free=True, opts=opts)
         out = self._sheet_of(play, [b])
         words = s.text if len(s.text) < 260 else s.text[:257].rsplit(" ", 1)[0] + "…"
         out["last_spell"] = {"name": s.name, "level": level, "text": words}

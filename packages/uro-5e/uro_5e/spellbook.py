@@ -55,8 +55,12 @@ def resist(*types: str) -> list[Op]:
 
 
 HALF: Op = {"op": "half"}
+W: Op = {"kind": "with_last"}  # ends with the effect before it
 EACH: dict[str, Any] = {"save_ends": "each"}
 BPS = ("bludgeoning", "piercing", "slashing")
+
+ABILITIES = ("str", "dex", "con", "int", "wis", "cha")
+SOAKED = ("bludgeoning", "piercing", "slashing", *ELEMENTS, "necrotic", "radiant", "thunder")
 
 _BOOK: dict[str, dict[str, Any]] = {}
 
@@ -139,11 +143,25 @@ ray(
     attack="melee",
     reach=65,
     again="bonus",
+    step=20,
     up={"dice": "1d8"},
 )
-ray("arcane-sword", [D("4d12", "force", mod=True)], attack="melee", reach=95, again="bonus")
 ray(
-    "arcane-hand", [D("5d8", "force")], attack="melee", reach=125, again="bonus", up={"dice": "2d8"}
+    "arcane-sword",
+    [D("4d12", "force", mod=True)],
+    attack="melee",
+    reach=95,
+    again="bonus",
+    step=30,
+)
+ray(
+    "arcane-hand",
+    [D("5d8", "force")],
+    attack="melee",
+    reach=125,
+    again="bonus",
+    step=60,
+    up={"dice": "2d8"},
 )
 ray(
     "conjure-fey",
@@ -151,6 +169,7 @@ ray(
     attack="melee",
     reach=65,
     again="bonus",
+    step=30,
     up={"dice": "1d12"},
 )
 
@@ -181,6 +200,7 @@ S(
     always=[D("2d8", "fire")],
     fail=[M(dis("attack"), dis("check"), until=START_SRC)],
     again="bonus",
+    same=True,
     up={"dice": "1d8"},
 )
 
@@ -204,7 +224,22 @@ blast("befuddlement", "int", [D("10d12", "psychic"), M({"k": "no_magic"}, until=
 hold(
     "bestow-curse",
     "wis",
-    [M({"k": "extra_from_source", "dice": "1d8", "type": "necrotic"}, {"k": "dis_against_source"})],
+    [
+        C("cursed"),
+        {
+            "op": "mod",
+            "until": W,
+            "mods": [],
+            "pick": {
+                "harm": [{"k": "extra_from_source", "dice": "1d8", "type": "necrotic"}],
+                "aim": [{"k": "dis_against_source"}],
+                **{
+                    a: [dis(f"check:{a}"), dis(f"save:{a}")]
+                    for a in ("str", "dex", "con", "int", "wis", "cha")
+                },
+            },
+        },
+    ],
 )
 blast("blight", "con", [D("8d8", "necrotic")], up={"dice": "1d8"}, auto_fail=["plant"])
 hold("blindness-deafness", "con", [C("blinded", **EACH)], up={"count": 1})
@@ -224,12 +259,12 @@ hold(
     kinds=["humanoid"],
     up={"count": 1},
 )
-hold("command", "wis", [M({"k": "lose_turn"}, until=END_TGT), C("prone", {})], up={"count": 1})
+hold("command", "wis", [M({"k": "lose_turn"}, until=END_TGT)], up={"count": 1})
 hold("compulsion", "wis", [C("charmed", **EACH)], count=6)
 hold(
     "contagion",
     "con",
-    [D("11d8", "necrotic"), C("poisoned", save_ends="three"), M(dis("save:con"))],
+    [D("11d8", "necrotic"), C("poisoned", save_ends="three"), M(dis("save:con"), until=W)],
 )
 hold("disintegrate", "dex", [D("10d6+40", "force", dust=True)], up={"dice": "3d6"})
 blast("dissonant-whispers", "wis", [D("3d6", "psychic"), {"op": "flee"}], up={"dice": "1d6"})
@@ -268,12 +303,17 @@ hold(
     "wis",
     [
         C("charmed", **EACH),
-        M(dis("save:dex"), dis("attack"), {"k": "adv_vs"}, {"k": "speed_mult", "v": 0}),
+        M(dis("save:dex"), dis("attack"), {"k": "adv_vs"}, {"k": "speed_mult", "v": 0}, until=W),
     ],
     success=[M({"k": "speed_mult", "v": 0}, until=END_TGT)],
 )
 hold("levitate", "con", [M({"k": "speed_mult", "v": 0})])
-hold("mass-suggestion", "wis", [C("charmed", breaks_on_damage=True)], count=12)
+hold(
+    "mass-suggestion",
+    "wis",
+    [C("charmed", breaks_on_damage=True), M({"k": "indifferent"}, until=W)],
+    count=12,
+)
 blast("mind-spike", "wis", [D("3d8", "psychic"), M({"k": "no_invisible"})], up={"dice": "1d8"})
 hold(
     "phantasmal-force",
@@ -293,8 +333,34 @@ blast(
     ],
     up={"dice": "1d10"},
 )
-hold("polymorph", "wis", [{"op": "polymorph"}], who="any")
-hold("true-polymorph", "wis", [{"op": "polymorph"}], who="any")
+hold("polymorph", "wis", [{"op": "polymorph"}], who="any", willing=True)
+hold("true-polymorph", "wis", [{"op": "polymorph", "any": True}], who="any", willing=True)
+hold(
+    "enlarge-reduce",
+    "con",
+    [
+        M(
+            hostile="reduce",
+            pick={
+                "enlarge": [
+                    adv("check:str"),
+                    adv("save:str"),
+                    {"k": "size", "v": 1},
+                    {"k": "extra", "dice": "1d4", "type": "same", "when": "weapon"},
+                ],
+                "reduce": [
+                    dis("check:str"),
+                    dis("save:str"),
+                    {"k": "size", "v": -1},
+                    {"k": "damage", "dice": "-1d4", "when": "weapon"},
+                ],
+            },
+        )
+    ],
+    who="any",
+    willing=True,
+)
+S("plant-growth", area=("sphere", 100), who="any", zone={"thick": 4, "rounds": 14400})
 hold(
     "ray-of-enfeeblement",
     "con",
@@ -311,7 +377,7 @@ hold(
 )
 hold("resilient-sphere", "dex", [C("banished", in_place=True)])
 hold("sacred-flame", "dex", [D("1d8", "radiant")], no_cover=True)
-hold("suggestion", "wis", [C("charmed", breaks_on_damage=True)])
+hold("suggestion", "wis", [C("charmed", breaks_on_damage=True), M({"k": "indifferent"}, until=W)])
 hold(
     "telekinesis",
     "str",
@@ -324,7 +390,7 @@ hold(
     "str",
     [
         C("restrained", escape_check={"skill": "athletics"}),
-        M({"k": "tick", "dice": "1d6", "type": "piercing", "edge": "start"}),
+        M({"k": "tick", "dice": "1d6", "type": "piercing", "edge": "start"}, until=W),
     ],
     on_hit=True,
     up={"dice": "1d6"},
@@ -343,7 +409,13 @@ hold(
 blast("circle-of-death", "con", [D("8d8", "necrotic")], ("sphere", 60), up={"dice": "2d8"})
 hold("color-spray", "con", [C("blinded", END_SRC)], area=("cone", 15))
 blast("cone-of-cold", "con", [D("8d8", "cold")], ("cone", 60), up={"dice": "1d8"})
-hold("confusion", "wis", [M({"k": "confused"}, {"k": "no_reactions"}, **EACH)], area=("sphere", 10))
+hold(
+    "confusion",
+    "wis",
+    [M({"k": "confused"}, {"k": "no_reactions"}, **EACH)],
+    area=("sphere", 10),
+    up={"size": 5},
+)
 S(
     "delayed-blast-fireball",
     save="dex",
@@ -354,7 +426,7 @@ S(
     up={"dice": "1d6"},
 )
 hold("faerie-fire", "dex", [M({"k": "adv_vs"}, {"k": "no_invisible"})], area=("cube", 20))
-hold("fear", "wis", [C("frightened", flees=True)], area=("cone", 30))
+hold("fear", "wis", [C("frightened", flees=True, unseen=True, **EACH)], area=("cone", 30))
 blast("fireball", "dex", [D("8d6", "fire")], ("sphere", 20), up={"dice": "1d6"})
 blast("fire-storm", "dex", [D("7d10", "fire")], ("cube", 30))
 blast(
@@ -370,8 +442,8 @@ hold(
     "wis",
     [
         C("charmed", breaks_on_damage=True),
-        C("incapacitated", breaks_on_damage=True),
-        M({"k": "speed_mult", "v": 0}, breaks_on_damage=True),
+        C("incapacitated", W),
+        M({"k": "speed_mult", "v": 0}, until=W),
     ],
     area=("cube", 30),
 )
@@ -387,7 +459,8 @@ blast("lightning-bolt", "dex", [D("8d6", "lightning")], ("line", 100, 5), up={"d
 blast(
     "meteor-swarm", "dex", [D("20d6", "fire"), D("20d6", "bludgeoning")], ("sphere", 40), points=4
 )
-S("prismatic-spray", save="dex", area=("cone", 60), fail=[{"op": "prismatic"}], success=[HALF])
+S("prismatic-spray", save="dex", area=("cone", 60), fail=[{"op": "prismatic"}],
+  success=[{"op": "prismatic", "half": True}])  # fmt: skip
 blast(
     "shatter",
     "con",
@@ -461,8 +534,8 @@ blast(
     "wis",
     [
         D("10d10", "psychic"),
-        C("frightened"),
         M({"k": "tick", "dice": "5d10", "type": "psychic", "edge": "end", "save": "wis"}),
+        C("frightened", W),
     ],
     ("sphere", 30),
     who="enemy",
@@ -511,7 +584,7 @@ S(
     area=("sphere", 10),
     who="enemy",
     fail=[D("3d10", "slashing")],
-    zone={"on": ["cast", "enter", "end"], "move": 30},
+    zone={"on": ["enter", "end"], "move": 30, "move_cost": "free"},
     up={"dice": "1d10"},
 )
 S(
@@ -521,7 +594,12 @@ S(
     who="enemy",
     fail=[D("6d12", "radiant")],
     success=[HALF],
-    zone={"on": ["cast", "enter", "end"], "move": 30, "allies": [H("4d12", mod=True)]},
+    zone={
+        "on": ["cast", "enter", "end"],
+        "move": 30,
+        "move_cost": "free",
+        "allies": [H("4d12", mod=True)],
+    },
     up={"dice": "1d12"},
 )
 S(
@@ -542,7 +620,7 @@ S(
         "follow": True,
         "difficult": True,
         "difficult_for": "enemy",
-        "extra": {"dice": "2d8", "type": "fire"},
+        "extra": {"dice": "2d8", "type": "fire", "choice": ["fire", "acid", "cold", "lightning"]},
     },
     up={"dice": "1d8"},
 )
@@ -657,7 +735,8 @@ S(
     fail=[D("10d6", "bludgeoning", rule="falling"), C("prone", {})],
     zone={"on": ["cast"]},
 )
-S("silence", area=("sphere", 20), who="any", zone={"silent": True})
+S("silence", area=("sphere", 20), who="any",
+  zone={"silent": True, "mods_all": [{"k": "immune", "type": "thunder"}]})  # fmt: skip
 S(
     "sleet-storm",
     save="dex",
@@ -688,7 +767,7 @@ S(
     save="con",
     area=("sphere", 20),
     who="any",
-    fail=[C("poisoned", {"kind": "turn"}), M({"k": "lose_acts"}, until={"kind": "turn"})],
+    fail=[C("poisoned", {"kind": "turn"}), M({"k": "lose_acts"}, until=W)],
     zone={"obscured": True, "on": ["start"]},
 )
 S(
@@ -755,7 +834,7 @@ S(
     area=("cube", 20),
     who="any",
     fail=[C("restrained", escape_check={"skill": "athletics"})],
-    zone={"difficult": True, "on": ["enter", "start"]},
+    zone={"difficult": True, "on": ["enter", "start"], "within": True},
 )
 S(
     "wind-wall",
@@ -868,17 +947,7 @@ boon(
     count=1,
     up={"dice": "1d6"},
 )
-boon("enhance-ability", M(adv("check")), count=1, up={"count": 1})
-boon(
-    "enlarge-reduce",
-    M(
-        adv("check:str"),
-        adv("save:str"),
-        {"k": "size", "v": 1},
-        {"k": "extra", "dice": "1d4", "type": "same", "when": "weapon"},
-    ),
-    count=1,
-)
+boon("enhance-ability", M(adv("check", choice=ABILITIES, by="on")), count=1, up={"count": 1})
 boon("etherealness", M({"k": "ethereal"}), self=True)
 boon(
     "expeditious-retreat",
@@ -887,7 +956,16 @@ boon(
     self=True,
 )
 boon("feather-fall", M({"k": "no_fall"}), count=5)
-boon("fire-shield", M(*resist("cold"), {"k": "thorns", "dice": "2d8", "type": "fire"}), self=True)
+boon(
+    "fire-shield",
+    M(
+        pick={
+            "warm": [*resist("cold"), {"k": "thorns", "dice": "2d8", "type": "fire"}],
+            "chill": [*resist("fire"), {"k": "thorns", "dice": "2d8", "type": "cold"}],
+        }
+    ),
+    self=True,
+)
 boon("fly", M({"k": "fly", "v": 60}), count=1, up={"count": 1})
 boon("foresight", M(adv("attack"), adv("check"), adv("save"), {"k": "dis_vs"}), count=1)
 boon(
@@ -903,7 +981,7 @@ boon(
 boon("glibness", M({"k": "check_floor", "v": 15, "on": "cha"}), self=True)
 boon("greater-invisibility", C("invisible"), count=1)
 boon("invisibility", C("invisible", breaks_on_act=True), count=1, up={"count": 1})
-boon("guidance", M({"k": "check", "dice": "1d4"}), count=1)
+boon("guidance", M({"k": "check", "dice": "1d4", "choice": "skill", "by": "on"}), count=1)
 boon(
     "haste",
     M({"k": "speed_mult", "v": 2}, {"k": "ac", "v": 2}, adv("save:dex"), {"k": "haste"}),
@@ -952,7 +1030,7 @@ boon(
     M(*resist("poison"), adv("save_vs:poisoned")),
     count=1,
 )
-boon("resistance", M({"k": "soak", "dice": "1d4"}), count=1)
+boon("resistance", M({"k": "soak", "dice": "1d4", "choice": SOAKED}), count=1)
 boon("sanctuary", M({"k": "sanctuary"}, breaks_on_act=True), count=1)
 boon("see-invisibility", M({"k": "see_invisible"}), self=True)
 boon("shield", M({"k": "ac", "v": 5}, until=START_SRC), self=True)
@@ -968,7 +1046,23 @@ boon(
     M({"k": "ac", "v": 1}, {"k": "save", "v": 1}, {"k": "resist", "type": "all"}, {"k": "bond"}),
     count=1,
 )
-boon("shapechange", {"op": "polymorph", "own_level": True}, self=True)
+boon("shapechange", {"op": "polymorph", "own_level": True, "keeps": True, "any": True}, self=True)
+boon("goodberry", {"op": "goodberry", "n": 10}, self=True)
+boon("mislead", C("invisible", breaks_on_act=True), self=True)
+boon(
+    "gaseous-form",
+    M(
+        *resist(*BPS),
+        {"k": "condition_immune", "name": "prone"},
+        adv("save:str"),
+        adv("save:dex"),
+        adv("save:con"),
+        {"k": "lose_acts"},
+        {"k": "speed_is", "v": 10},
+    ),
+    count=1,
+    up={"count": 1},
+)
 boon("time-stop", {"op": "extra_turns", "dice": "1d4+1"}, self=True)
 
 # --- getting about, undoing, answering ---
@@ -978,7 +1072,8 @@ S("dispel-magic", who="any", always=[{"op": "dispel"}])
 S("counterspell", who="enemy", save="con", fail=[{"op": "counter"}])
 
 # --- marks and smites: a rider on the caster's own hits ---
-S("hex", who="enemy", always=[M({"k": "marked", "dice": "1d6", "type": "necrotic"}, dis("check"))])
+S("hex", who="enemy", always=[M({"k": "marked", "dice": "1d6", "type": "necrotic"},
+                                     dis("check:str", choice=ABILITIES, by="on"))])  # fmt: skip
 S("hunters-mark", who="enemy", always=[M({"k": "marked", "dice": "1d6", "type": "force"})])
 S(
     "divine-smite",

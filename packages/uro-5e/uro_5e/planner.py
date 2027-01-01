@@ -175,22 +175,23 @@ def turn(play: Play, b: Body) -> None:
     if b.hp <= 0:
         play.death_save(b)
         return
+    maze = next((e for e in b.effects if e.spell == "maze" and e.escape), None)
+    if maze:
+        play.escape(b)
+        return
     if play.any(
         b, ("incapacitated", "paralyzed", "petrified", "stunned", "unconscious", "banished")
     ):
         play.say(f"{b.id} can't act")
         return
-    if any(m["k"] == "confused" for m in play.mods(b)):
-        n = play.rng.die(10)
-        if n <= 6:
-            play.say(f"{b.id} is lost in confusion")
+    if any(m["k"] in ("lose_turn", "lose_acts", "indifferent") for m in play.mods(b)):
+        play.say(f"{b.id} does nothing")
+        return
+    if b.is_pc:
+        if b.action <= 0 and b.moved >= 9999:  # its confusion was rolled as the turn began
             return
-        if n <= 8:
-            near = [x for x in play.alive() if x.id != b.id and play.gap(b, x) <= 5]
-            strike = play._melee(b)
-            if near and strike:
-                play.attack(b, play.rng.choice(near), strike)
-            return
+    elif play.confused(b):
+        return
     foes = [f for f in play.foes(b) if not play.is_(f, "banished")]
     if not foes:
         return
@@ -297,6 +298,11 @@ def _creature(play: Play, b: Body, foes: list[Body]) -> None:
     if not done:
         play.basic(b, "dash")
         play.approach(b, first, play._melee(b))
+    if b.flags.pop("haste", None) and b.up:
+        strike = play._melee(b)
+        live = [f for f in _focus(play, b, play.foes(b)) if strike and play.reaches(b, f, strike)]
+        if live and strike:
+            play.attack(b, live[0], strike)
     if one_act:
         return
     for act in bonus:
@@ -317,6 +323,12 @@ def _creature(play: Play, b: Body, foes: list[Body]) -> None:
         b.bonus -= 1
         use(b, act)
         play.perform(b, act, [live[0].id], live[0].pos)
+
+
+def _stray(play: Play, b: Body) -> bool:
+    from uro_5e.steps import stray_mark
+
+    return stray_mark(play, b)
 
 
 def _slip(play: Play, b: Body, act: Act, foe: Body) -> None:
@@ -409,6 +421,8 @@ def _casting(
 ) -> list[tuple[float, str, Any]]:
     """The spells worth casting now, with whom or where."""
     out: list[tuple[float, str, Any]] = []
+    if any(m["k"] in ("no_magic", "no_spells") for m in play.mods(b)):
+        return out
     hurt = b.hp * 2 < b.max_hp
     for sid in spells_of(b):
         act = spell(sid)
@@ -545,7 +559,7 @@ def _character(play: Play, b: Body, foes: list[Body]) -> None:
             try_("use:flurry", live[0].id) if b.use_of("focus") else try_(
                 "use:martial-arts", live[0].id
             )
-        elif b.flags.get("again") or b.conc.get("again") == "bonus":
+        elif b.flags.get("again") or b.conc.get("again") == "bonus" or _stray(play, b):
             try_("again", live[0].id)
         else:
             try_("offhand", live[0].id)

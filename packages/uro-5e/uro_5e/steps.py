@@ -71,7 +71,7 @@ MOVERS = {
 }
 _YES = {"nonlethal", "friend", "once", "reckless", "breath", "cure", "overchannel", "stay", "away",
         "end", "stun", "focus"}  # fmt: skip
-_WORD = {"weapon", "cunning", "mastery", "technique", "form", "spell", "shape"}
+_WORD = {"weapon", "cunning", "mastery", "technique", "form", "spell", "shape", "choice"}
 _NUMBER = {"level": (0, 9), "smite_level": (0, 9), "amount": (1, 1000)}
 
 
@@ -264,16 +264,21 @@ def legal(play: Play, b: Body) -> list[ActionSpec]:
             ).get(name, it.charges) >= min(it.spells.values()):
                 out.append(ActionSpec(kind=f"item:{name}", targets=[*foes, *allies]))
     keep = b.conc if b.conc.get("again") else b.flags.get("again") or {}
-    if (
+    if (stray_mark(play, b) and b.bonus > 0 and foes) or (
         keep
+        and not _too_soon(b, keep)
         and (b.action if (keep.get("again") or keep.get("cost")) == "action" else b.bonus) > 0
         and foes
     ):
         out.append(ActionSpec(kind="again", targets=foes))
-    if (
-        any(z.source == b.id and z.spec.get("move") for z in play.st.zones)
-        and (b.bonus > 0 or b.action > 0)
-        and foes
+    if foes and any(
+        z.source == b.id
+        and z.spec.get("move")
+        and {
+            "action": b.action > 0,
+            "free": z.id not in b.flags.get("moved_zones", []),
+        }.get(z.spec.get("move_cost", ""), b.bonus > 0)
+        for z in play.st.zones
     ):
         out.append(ActionSpec(kind="move-spell", targets=foes))
     if b.action > 0:
@@ -399,10 +404,13 @@ def step(play: Play, b: Body, kind: str, target: str | None, data: dict[str, Any
         z = next((z for z in play.st.zones if z.source == b.id and z.spec.get("move")), None)
         if z is None:
             raise Refused("no spell of yours can be moved")
-        if z.spec.get("move_cost") == "action" or b.bonus <= 0:
-            _action(b)
+        cost = z.spec.get("move_cost")
+        if cost == "free":
+            if z.id in b.flags.get("moved_zones", []):
+                raise Refused("you have moved it already this turn")
+            b.flags["moved_zones"] = [*b.flags.get("moved_zones", []), z.id]
         else:
-            b.bonus -= 1
+            _action(b) if cost == "action" else _bonus(b)
         to = cell(data["at"]) if data.get("at") is not None else _target(play, b, target).pos
         if grid.gap(z.at, 1, to, 1) > z.spec["move"]:
             n = z.spec["move"] // 5
@@ -422,7 +430,10 @@ def step(play: Play, b: Body, kind: str, target: str | None, data: dict[str, Any
             raise Refused("they are out of reach")
         play.grapple(b, t, kind)
     elif kind in ("dash", "disengage", "dodge", "hide", "search"):
-        _action(b)
+        if b.action > 0 or kind not in ("dash", "disengage", "hide") or not b.flags.get("haste"):
+            _action(b)
+        else:
+            b.flags.pop("haste")
         play.basic(b, kind)
         if kind == "disengage" and data.get("to") is None and not data.get("stay"):
             near = [f for f in play.foes(b) if play.gap(b, f) <= 10]
@@ -814,18 +825,61 @@ def _pay_meta(b: Body, meta: list[str]) -> None:
         b.spend("sorcery-points", cost)
 
 
+MARKS = ("hex", "hunters-mark")
+
+
+def stray_mark(play: Play, b: Body) -> bool:
+    """Whether its Hex or Hunter's Mark has outlived whom it was on."""
+    return b.conc.get("spell") in MARKS and not any(
+        x.up and any(e.conc == b.id for e in x.effects) for x in play.st.bodies.values()
+    )
+
+
+def _too_soon(b: Body, keep: dict[str, Any]) -> bool:
+    """A blow for a Bonus Action comes on later turns than the casting's own."""
+    cost = keep.get("again") or keep.get("cost")
+    return bool(cost == "bonus" and keep.get("turn") == b.flags.get("turns", 0))
+
+
 def _again(play: Play, b: Body, t: Body, data: dict[str, Any]) -> None:
     """A spell that goes on: another blow of a Spiritual Weapon, another bolt called down."""
+    if b.conc.get("spell") in MARKS:
+        s = spell(b.conc["spell"])
+        if not stray_mark(play, b):
+            raise Refused(f"{s.name} moves once whom it marks has fallen")
+        _charmed(b, t)
+        if play.gap(b, t) > s.target["range"] or not play.sees(b, t):
+            raise Refused("you can't see them, or they are too far")
+        _bonus(b)
+        play.choice = data.get("choice", "")
+        play.say(f"{b.id} moves {s.name} to {t.id}")
+        play.apply(s.always, b, t, s, level=b.conc["level"])
+        return
     keep = b.conc if b.conc.get("again") else b.flags.get("again")
     if not keep:
         raise Refused("no spell of yours goes on from here")
     s = spell(keep["spell"])
+    _charmed(b, t)
+    if _too_soon(b, keep):
+        raise Refused(f"{s.name} strikes again on your later turns")
     cost = keep.get("again") or keep.get("cost")
+    if s.target.get("same") and t.id not in keep.get("on", []):
+        raise Refused(f"{s.name} stays on whom it was cast on")
+    if feet := s.target.get("step"):
+        if grid.gap(tuple(keep["at"]), 1, t.pos, grid.SIZE[t.size]) > feet + 5:
+            raise Refused(f"it moves {feet} feet, and they are farther from it than that")
+        keep["at"] = t.pos
+    elif not s.target.get("area") and not (s.attack and s.attack["kind"] == "melee"):
+        if play.gap(b, t) > max(5, s.target.get("range", 5)) or play.cover(b, t) == 99:
+            raise Refused(f"{s.name} doesn't reach them")
+    elif s.target.get("area") and s.target.get("origin") != "self" and data.get("at") is not None:
+        if grid.gap(b.pos, 1, cell(data["at"]), 1) > s.target.get("range", 5):
+            raise Refused(f"{s.name} doesn't reach that far")
     _action(b) if cost == "action" else _bonus(b)
     play.say(f"{b.id}: {s.name} again")
     at = cell(data["at"]) if data.get("at") is not None else t.pos
     if s.target.get("area"):
-        for x in play.in_area(b, s, at, {}):
+        for x in play.in_area(b, s, at, {}, keep["level"]):
             ok = play.save(x, (s.save or {})["ability"], play._dc(b, s, 0), "magic")
             play._saved(b, x, s, ok, keep["level"], 0)
         return

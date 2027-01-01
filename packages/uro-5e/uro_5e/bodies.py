@@ -55,6 +55,7 @@ class Eff(BaseModel):
     level: int = 0
     link: int = 0
     flees: bool = False
+    unseen: bool = False  # its save comes only out of the source's sight
     dominated: bool = False
 
 
@@ -544,6 +545,10 @@ def weapon_act(body: Body, weapon_id: str, *, offhand: bool = False, thrown: boo
         m = body.mod(ability)
         roll = dice(martial_die, m) if monk else str(max(1, 1 + m))
         kind = "force" if monk >= 6 else "bludgeoning"
+        claws = next((x for e in body.effects for x in e.mods if x["k"] == "natural_weapons"), None)
+        if claws:  # Alter Self
+            m = max(m, spell_numbers(body, "alter-self")[2])
+            roll, kind = dice(claws["dice"], m), "slashing"
         return Act(
             id="unarmed",
             name="Unarmed Strike",

@@ -823,6 +823,7 @@ def _dawn(sheet: dict[str, Any]) -> None:
     """What magic items get back each day, by their own dice."""
     from uro_5e.items import item
 
+    sheet.get("pack", {}).pop("goodberry", None)  # the day is over, and so are they
     for name, left in list(sheet.get("charges", {}).items()):
         it = item(name)
         if it is None or not it.regain or left >= it.charges:

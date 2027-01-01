@@ -199,6 +199,9 @@ def _steady(it: Item, s: str) -> None:
 def item(item_id: str) -> Item | None:
     """`longsword-1`-style bonuses are written `weapon-1@longsword`; everything else by its id."""
     base, _, kind = item_id.partition("@")
+    if base == "goodberry":
+        return Item(id=base, name="Goodberry", category="Food", one_use=True,
+                    use=[{"op": "heal", "dice": "1"}])  # fmt: skip
     m = re.match(
         r"(weapon|armor|ammunition|shield|wand-of-the-war-mage|rod-of-the-pact-keeper)-(\d)$", base
     )
