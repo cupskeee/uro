@@ -335,6 +335,7 @@ uro token list <campaign> | uro token revoke <campaign> --participant P   # agai
 uro outbox status                         # committed beats waiting to be published (D-57)
 uro outbox relay --nats nats://localhost:4222 [--once]   # publish them to NATS JetStream
 uro memory reembed [--world W]            # re-embed memories as intent + narration once, after upgrading or an old import (D-75)
+uro memory reembed --switched            # after binding another embedder: re-embed every memory with it, all or nothing (D-164)
 ```
 
 `uro play` and `uro dry-run` are the two commands the whole roadmap's acceptance tests run through.

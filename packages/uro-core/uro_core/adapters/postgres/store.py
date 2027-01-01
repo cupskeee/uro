@@ -3344,8 +3344,9 @@ class PostgresEventStore:
         `embed` must be the embedder the world is played with. A memory whose new vector has a
         different dimension from the one it has now is NOT rewritten — a branch with two dimensions
         can't be searched at all (review: a stub-played world re-embedded by the registry's model).
-        Same dimension, different model can't be detected; that's the caller's to avoid. Returns
-        (memory rows updated, memory rows skipped for a dimension mismatch)."""
+        Same dimension, different model can't be detected; that's the caller's to avoid. To move to
+        another embedder, use `switch_embedder`. Returns (memory rows updated, memory rows skipped
+        for a dimension mismatch)."""
         from uro_core.pipeline.recall import memory_embed_text
 
         async with self.pool.acquire() as conn:
@@ -3391,6 +3392,77 @@ class PostgresEventStore:
                     )
                     updated += int(status.split()[-1])
         return updated, skipped
+
+    async def switch_embedder(
+        self,
+        embed: Callable[[list[str]], Awaitable[list[list[float]]]],
+        *,
+        batch: int = 64,
+    ) -> int:
+        """Re-embed EVERY memory with `embed`, whatever model or dimension it has now (D-164): what
+        a deployment runs once after binding another embedder. Returns the memory rows moved.
+
+        Always the whole database: a vector is stored once per text and shared by every world that
+        holds it, so one world can't move alone. All or nothing: the vectors are fetched first and
+        swapped in one transaction, since a half-moved index is worse than an old one. A memory
+        written while the vectors were being fetched is fetched too, before anything is swapped.
+        Vectors no memory points at are dropped, or a later beat with that text would be given the
+        old model's (`add_memory` keeps a vector it already has)."""
+        from uro_core.pipeline.recall import memory_embed_text
+
+        async def texts(conn: asyncpg.Connection) -> dict[str, str]:
+            """memory id → the text it is embedded as."""
+            rows = await conn.fetch(
+                "SELECT m.memory_id, m.kind, m.text, "
+                "  (SELECT e.payload->>'intent_text' FROM events e WHERE e.commit_id = m.commit_id "
+                "   AND e.event_type = 'BeatResolved' LIMIT 1) AS intent "
+                "FROM memory_index m"
+            )
+            return {
+                r["memory_id"]: memory_embed_text(
+                    (r["intent"] or "") if r["kind"] == "beat" else "", r["text"]
+                )
+                for r in rows
+            }
+
+        vectors: dict[str, list[float]] = {}
+        async with self.pool.acquire() as conn:
+            wanted = await texts(conn)
+        while True:
+            missing = [t for t in dict.fromkeys(wanted.values()) if t not in vectors]
+            for i in range(0, len(missing), batch):
+                chunk = missing[i : i + batch]
+                got = await embed(chunk)
+                if len(got) != len(chunk) or not all(v and any(v) for v in got):
+                    raise ValueError("the embedder returned no vector for a memory; nothing moved")
+                vectors.update(zip(chunk, got, strict=True))
+            if len({len(v) for v in vectors.values()}) > 1:
+                raise ValueError("the embedder returned vectors of several sizes; nothing moved")
+            async with self.pool.acquire() as conn, conn.transaction():
+                # Writers wait, readers don't: nobody searches a half-moved index.
+                await conn.execute(
+                    "LOCK TABLE embeddings, memory_index IN SHARE ROW EXCLUSIVE MODE"
+                )
+                wanted = await texts(conn)
+                if any(t not in vectors for t in wanted.values()):
+                    continue  # a beat was told meanwhile: embed it as well, then try again
+                hashes = {
+                    t: hashlib.sha256(t.encode("utf-8")).hexdigest() for t in set(wanted.values())
+                }
+                await conn.executemany(
+                    "INSERT INTO embeddings (content_hash, vector) VALUES ($1, $2::vector) "
+                    "ON CONFLICT (content_hash) DO UPDATE SET vector = EXCLUDED.vector",
+                    [(h, _vector_literal(vectors[t])) for t, h in hashes.items()],
+                )
+                await conn.executemany(
+                    "UPDATE memory_index SET content_hash = $2 WHERE memory_id = $1",
+                    [(m, hashes[t]) for m, t in wanted.items()],
+                )
+                await conn.execute(
+                    "DELETE FROM embeddings e WHERE NOT EXISTS "
+                    "(SELECT 1 FROM memory_index m WHERE m.content_hash = e.content_hash)"
+                )
+            return len(wanted)
 
     async def search(self, branch_id: str, vector: list[float], k: int) -> list[MemoryHit]:
         async with self.pool.acquire() as conn:

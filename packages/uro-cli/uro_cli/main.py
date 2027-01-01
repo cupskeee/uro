@@ -1332,13 +1332,22 @@ def _server_post(server: str, path: str, token: str, body: dict[str, Any] | None
 @memory_app.command("reembed")
 def memory_reembed(
     world: str = typer.Option(None, "--world", help="one world (id or name); default every world"),
+    switched: bool = typer.Option(
+        False, "--switched", help="the embedder was changed: re-embed every memory with the new one"
+    ),
 ) -> None:
     """Re-embed beat memories as the player's intent with the narration (D-75). Run it once after
     upgrading past 0.12, and after importing an older bundle: memories embedded the old way are
     recalled worse in an index that mixes both. It embeds with the registry's `embedder` role, so
     run it on the worlds played with that embedder (`--world` to pick them); a memory whose stored
     vector has another dimension is skipped, never mixed in. Idempotent; one embedding per memory,
-    metered like any other call."""
+    metered like any other call.
+
+    `--switched`: run once after binding another embedder (D-164). It re-embeds every memory of
+    every world with it, all or nothing, since two models' vectors can't be searched together."""
+    if switched and world:
+        typer.echo("--switched moves the whole database: leave out --world", err=True)
+        raise typer.Exit(2)
 
     async def _run() -> None:
         store = build_store()
@@ -1353,14 +1362,17 @@ def memory_reembed(
             async def embed(texts: list[str]) -> list[list[float]]:
                 return await router.embed("embedder", texts)
 
-            n, skipped = await store.reembed_memories(embed, world_id=world_id)
+            if switched:
+                n, skipped = await store.switch_embedder(embed), 0
+            else:
+                n, skipped = await store.reembed_memories(embed, world_id=world_id)
         finally:
             await store.close()
         typer.echo(f"re-embedded {n} memor{'y' if n == 1 else 'ies'}")
         if skipped:
             typer.echo(
                 f"skipped {skipped}: their vectors have another dimension than the registry's "
-                "embedder (a world played with a different embedder; leave it, or use --world)",
+                "embedder (played with a different one; if you changed it, run --switched)",
                 err=True,
             )
 
