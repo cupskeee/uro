@@ -8,9 +8,50 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
 
 ## [Unreleased]
 
-No migration.
+Migration 033: run `uro db migrate`.
+
+### Added
+- **A world's author can let the story finish a plot they wrote (D-162):** `ends_in_play: true` on it in
+  `threads.yaml`. Off by default, and a plot then ends only by the world's rules or the game, as before.
+- **Fifth edition rules, as a plugin (D-150).** `uro-5e` (`packages/uro-5e`, installed on its own)
+  plays the open 2024 rules, SRD 5.2.1: the twelve classes to level 20 and any two together, every
+  spell, every stat block, magic items, and fights on a grid. What it does by numbers and what it
+  leaves to the narrator is in its README. Played through the engine and the server with a scripted
+  narrator, and through the engine with a real model (a short story with one fight).
+- **A ruleset can refuse an action in its own words (D-149):** raise `ActionRefused` from
+  `resolve_action`, and the player is told why with nothing committed.
+
+- **A ruleset knows a player's own build from an author's (D-151):** `CharSpec.player`.
+- **Levels from the story (D-157).** With `uro-5e`, a plot seen to its end counts as a won fight
+  (one the story began, or one its author marked `ends_in_play`).
+  Whoever runs the game can give growth too: `POST /campaigns/{c}/character/award`, `uro character award`.
+- **Rules to look up (D-158).** `GET /rulesets/{id}/catalogue` lists a ruleset's spells, items,
+  conditions and so on, each with its full text, and `GET /rulesets` carries the credit to show with them.
+- **What the story gives and takes (D-156).** With `uro-5e`, coin, weapons, potions and odd things found,
+  bought, sold or lost go on and off the sheet with the turn, and the last of it can be taken back. Any
+  ruleset can do the same with the cues it declares (`on_cues`).
+- **Traps and hardship cost hit points in `uro-5e`,** by the SRD's example traps and the character's
+  level. They never kill: at 0 hit points a character comes round later that day with 1.
+- **Spells, potions and features by name (D-153).** With `uro-5e`, "I cast Detect Magic" spends the
+  slot and does what the spell does, outside a fight too, or says why it can't. Any ruleset can read
+  what a check is for in `CheckRequest.context`.
+- **Helping a friend outside a fight (D-154).** A check or an answered choice may change the sheet of
+  someone it is for: a healing spell, a potion handed over.
+- **A night's rest takes a night (D-155).** A rest taken from the sheet or said in the story moves the
+  clock a day, and the companions rest too.
+- **Fights with more than two (D-152).** An attack may be on several (`foes`) with friends beside the
+  player's character (`allies`), as the planner reads the scene. The narrator is told that a fight's
+  opening move has not been made yet, so it no longer tells your first blow before the dice.
 
 ### Fixed
+- **Only those in a fight are told as fighting (D-161).** A friend the player's words put in a fight, who
+  wasn't in the scene, was told as felling a foe.
+- **Help goes to whom it was meant for, or nowhere (D-160).** A check says whom it is for even when they
+  can't be reached, so a potion for an absent friend is refused and not drunk. Foes in an attack are no
+  longer doubled, dropped, or joined by the beaten and the dead, and a night's rest before a fight passes
+  its day.
+- **A passed check gets what it was for (D-159).** The narrator was told only that, say, a persuasion
+  succeeded, and could tell a refusal. It is now told what was being tried.
 - **The roll arrives when it is rolled (D-148).** `beat_checks` was held until the narrator's first
   words, so a client could not show the dice while the player waits. It now leaves as soon as the
   rules have decided, and `uro play` prints it then. A program that streams beats itself can read

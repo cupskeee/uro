@@ -130,6 +130,48 @@ def cues_of(ruleset: Any) -> list[Cue]:
     return [c if isinstance(c, Cue) else Cue.model_validate(c) for c in (found or [])]
 
 
+def after_cues(ruleset: Any, sheet: Sheet | None, cues: list[Any]) -> Sheet | None:
+    """The acting character's sheet after what the narration showed (D-156), through the ruleset's
+    optional `on_cues(sheet, cues)`, or None when nothing changes: a game that keeps belongings or
+    coin on the sheet moves them here. Called once for each told turn outside a fight, with no cues
+    too. A ruleset that fails on a model's words changes nothing and never fails the turn."""
+    hook = getattr(ruleset, "on_cues", None)
+    if sheet is None or not callable(hook):
+        return None
+    try:
+        new = hook(sheet, cues)
+        if new is None or new == sheet:
+            return None
+        if not isinstance(new, dict):
+            raise TypeError(f"on_cues returned {type(new).__name__}, not a sheet")
+        json.dumps(new)  # what can't be stored would fail the turn after it was told
+    except Exception as exc:
+        logger.warning("ruleset on_cues failed; the sheet stays: %s", exc)
+        return None
+    return dict(new)
+
+
+def award_for(ruleset: Any, plot: dict[str, Any]) -> Award | None:
+    """What finishing a plot is worth to a character who was there (D-157), through the ruleset's
+    optional `award_for(plot)` (`{thread_id, stakes}`), handed to its own `progression`. None for a
+    ruleset without the hook, or one whose growth comes only from elsewhere."""
+    fn = getattr(ruleset, "award_for", None)
+    if not callable(fn):
+        return None
+    got = fn(plot)
+    return None if got is None else Award.model_validate(got)
+
+
+def catalogue(ruleset: Any, kind: str = "", entry: str = "") -> dict[str, Any] | None:
+    """The rules' own words, to look up (D-158), through the ruleset's optional
+    `catalogue(kind, entry)`: with neither, `{"kinds": [{"kind", "name", "secret"?}]}`; with a kind,
+    `{"entries": [{"id", "name", ...}]}`; with both, the entry. A `secret` kind is an operator's.
+    None for a ruleset without the hook, or for a kind or an entry it doesn't have."""
+    fn = getattr(ruleset, "catalogue", None)
+    got = fn(kind, entry) if callable(fn) else None
+    return dict(got) if got is not None else None
+
+
 def threat_scale(ruleset: Any) -> ThreatScale | None:
     """The ruleset's threat scale, or None: an optional port hook (`threat_scale()`). A ruleset
     without one (or with no ruleset bound) has no such word: the extractor isn't asked for one,
@@ -155,10 +197,15 @@ class CharSpec(BaseModel):
     """Ruleset-opaque character-creation input. The ruleset interprets `data` (uro_basic reads
     `abilities`/`level`/`weapon_tier`; uro_pbta reads its stat spread + playbook). `threat` is one
     word of the ruleset's own `ThreatScale` (D-116), or ""; a value in `data` should win over what
-    the word implies."""
+    the word implies. `player` is true when a player wrote the spec for their own character, and
+    false for what a world's author or the engine makes (D-151), so a ruleset can hold players to
+    limits an author is free of. `count` is how many alike this one sheet stands for (D-152): more
+    than 1 only for a ruleset with `groups = True`, whose fights read such a sheet as a group."""
 
     data: dict[str, Any] = Field(default_factory=dict)
     threat: str = ""
+    player: bool = False
+    count: int = Field(default=1, ge=1)
 
 
 class SpecProblem(BaseModel):
@@ -415,17 +462,46 @@ def pending_choices(ruleset: Any, sheet: Sheet | None) -> list[Choice]:
     return [c if isinstance(c, Choice) else Choice.model_validate(c) for c in fn(sheet)]
 
 
+class ChoiceAnswer(BaseModel):
+    """What answering a choice did when it did more than change the chooser's sheet: the sheets of
+    others it helped (D-154) and the in-fiction days it took (D-155)."""
+
+    sheet: Sheet
+    others: dict[str, Sheet] = Field(default_factory=dict)
+    days: int = Field(default=0, ge=0, le=365)
+
+
 def answer_choice(ruleset: Any, sheet: Sheet, choice_id: str, answer: dict[str, Any]) -> Sheet:
-    """The sheet after a player answers one of its pending choices (D-113), through the ruleset's
-    optional `answer_choice(sheet, choice_id, answer)`. An answer it refuses raises
-    `CharSpecError` (located under `answer`); a choice that isn't pending, too."""
+    """`answered`, for a caller who wants the chooser's sheet alone."""
+    return answered(ruleset, sheet, choice_id, answer).sheet
+
+
+def answered(
+    ruleset: Any,
+    sheet: Sheet,
+    choice_id: str,
+    answer: dict[str, Any],
+    others: dict[str, Sheet] | None = None,
+) -> ChoiceAnswer:
+    """What follows when a player answers one of a sheet's pending choices (D-113), through the
+    ruleset's optional `answer_choice(sheet, choice_id, answer) -> Sheet`, or `choose(sheet,
+    choice_id, answer, others) -> ChoiceAnswer` for one whose answers reach others or take time
+    (D-154, D-155). An answer it refuses raises `CharSpecError` (located under `answer`); a choice
+    that isn't pending, too."""
     if choice_id not in {c.id for c in pending_choices(ruleset, sheet)}:
         raise CharSpecError([SpecProblem(loc=["choice_id"], message="no such pending choice")])
-    fn = getattr(ruleset, "answer_choice", None)
-    if not callable(fn):  # a choice it raised but can't take: the ruleset's own fault
+    full, fn = getattr(ruleset, "choose", None), getattr(ruleset, "answer_choice", None)
+    if not callable(full) and not callable(
+        fn
+    ):  # a choice it raised but can't take: the ruleset's own fault
         raise CharSpecError([SpecProblem(message="this ruleset can't take an answer")])
     try:
-        new: Sheet = fn(sheet, choice_id, answer)
+        if callable(full):
+            got = ChoiceAnswer.model_validate(full(sheet, choice_id, answer, others or {}))
+            got.others = {a: s for a, s in got.others.items() if a in (others or {})}
+        else:
+            assert callable(fn)
+            got = ChoiceAnswer(sheet=fn(sheet, choice_id, answer))
     except CharSpecError as exc:
         raise CharSpecError(
             [SpecProblem(loc=["answer", *p.loc], message=p.message) for p in exc.problems]
@@ -434,7 +510,7 @@ def answer_choice(ruleset: Any, sheet: Sheet, choice_id: str, answer: dict[str, 
         raise CharSpecError(
             [SpecProblem(loc=["answer", *p.loc], message=p.message) for p in spec_problems(exc)]
         ) from exc
-    return new
+    return got
 
 
 class Holding(BaseModel):
@@ -484,6 +560,16 @@ class CheckRequest(BaseModel):
     difficulty: str = ""
     modifiers: dict[str, Any] = Field(default_factory=dict)
     holdings: list[Holding] = Field(default_factory=list)  # what the actor holds (D-112)
+    # D-153: what the plan says is being done, in its own words ("Detect Magic, as a ritual"), for
+    # an affordance that stands for many things. Written by a model: read it as a hint.
+    context: str = ""
+    # D-154: who it is for, and the sheets of the others it may reach, by actor id. Given on the
+    # acting player's own checks only. `target` is `actor` when it is for themself, and someone
+    # with no sheet in `others` (or words that name nobody known) when they can't be reached now:
+    # never do it to somebody else instead (D-160).
+    actor: str = ""
+    target: str = ""
+    others: dict[str, Sheet] = Field(default_factory=dict)
 
 
 class CheckResult(BaseModel):
@@ -501,6 +587,12 @@ class CheckResult(BaseModel):
     trace: str
     detail: dict[str, Any] = Field(default_factory=dict)
     sheet: Sheet | None = None
+    # D-154: the sheets, among `CheckRequest.others`, this check changed: a friend healed or warded.
+    # Committed with the turn like `sheet`. Only ever to help: what harms someone is a fight.
+    others: dict[str, Sheet] = Field(default_factory=dict)
+    # D-155: in-fiction days what was done takes (a night's rest is 1). The engine moves the clock
+    # by them, or by what the player's own words pass when that is more.
+    days: int = Field(default=0, ge=0, le=365)
     # The part of this check a PLAYER may see (D-112): the ruleset's choice, e.g. the acting
     # character's own dice, modifier and the band reached, never an opponent's hidden values.
     # None = nothing beyond `outcome` (the D-46 default). Sent on `beat_checks`/`beat_committed`.
@@ -552,6 +644,12 @@ class Action(BaseModel):
     actor_id: str
     target_id: str | None = None
     data: dict[str, Any] = Field(default_factory=dict)  # ruleset extras
+
+
+class ActionRefused(ValueError):
+    """`resolve_action` can't play this action (D-149): a legal kind whose `data` asks for what the
+    rules don't allow now (a square out of reach, a spell with no slot left). The words are for the
+    player. The runner turns it into the same refusal an illegal kind gets, and commits nothing."""
 
 
 class Effect(BaseModel):

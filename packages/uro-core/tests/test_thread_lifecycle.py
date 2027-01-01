@@ -6,6 +6,7 @@ world's rules react. (A "bring it toward its end" nudge was measured and not shi
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 from uro_core.adapters.postgres.store import PostgresEventStore
@@ -19,6 +20,8 @@ from uro_core.pipeline.engine import Engine
 from uro_core.providers.adapters.stub import StubProvider
 from uro_core.providers.base import CompletionRequest
 from uro_core.providers.router import ProviderRouter
+from uro_core.worldpack.create import import_pack
+from uro_core.worldpack.parse import parse_pack
 
 
 def _beat(*threads: str) -> object:
@@ -316,6 +319,30 @@ class _Resolving(StubProvider):
                 "claims": [],
             }
         )
+
+
+@pytest.mark.parametrize("marked", [True, False])
+async def test_play_ends_an_authored_plot_only_when_its_author_says_so(
+    store: PostgresEventStore, marked: bool
+) -> None:
+    """D-162, through a pack, and on forks that read it back from events and from a snapshot."""
+    pack = parse_pack(Path(__file__).resolve().parents[3] / "worlds" / "brinehold")
+    (quarrel,) = pack.threads
+    assert quarrel.ends_in_play  # the example, as it ships
+    pack.threads = [quarrel.model_copy(update={"id": "t:mystery", "ends_in_play": marked})]
+    world = (await import_pack(store, pack)).world
+    head = (await store.get_branch(world.main_branch_id)).head_commit  # type: ignore[union-attr]
+    replayed = await store.fork_branch(world.world_id, head, "replayed")  # type: ignore[arg-type]
+    here = await store.create_marker(world.world_id, "here", world.main_branch_id)  # snapshots it
+    restored = await store.fork_branch(world.world_id, here.commit_id, "restored")
+    engine = Engine(store, ProviderRouter(bindings={}, default=_Resolving()))
+    for branch in (replayed, restored):
+        campaign = await store.start_campaign(
+            world.world_id, branch.branch_id, participant_id="p1", new_pc_name="Wren"
+        )
+        result = await engine.run_beat(campaign, "p1", "I confront the smuggler.")
+        moved = [(c.thread_id, c.to_state) for c in result.threads_changed]
+        assert moved == ([("t:mystery", "resolved")] if marked else [])
 
 
 async def test_a_beat_reports_the_plots_it_moved(store: PostgresEventStore) -> None:

@@ -387,6 +387,8 @@ class ServerDeps:
     advance_time: Callable[[str, int, bool], Awaitable[dict[str, Any]]] | None = None
     # (campaign, thread, state) → the game sets a plot's state; the world's rules react (D-102)
     set_thread_state: Callable[[str, str, str], Awaitable[dict[str, Any]]] | None = None
+    # D-157: growth a game gives a character: (campaign_id, participant, the ruleset's own award)
+    award: Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
     # Branch-scoped time-skip + downtime agendas (BE-2 fork `--time-skip-days`): engine.agenda_tick
     # on a raw branch id (a fork has no campaign), returning the new in-fiction day. None → fork's
     # optional time-skip leg returns 501.
@@ -694,8 +696,19 @@ def engine_deps(
         campaign = await store.get_campaign(campaign_id)
         if campaign is None:
             raise KeyError("no such campaign")
-        view = await answer_character_choice(store, campaign, participant, choice_id, answer)
+        playing = await engine_for(campaign)
+        view = await answer_character_choice(
+            store, campaign, participant, choice_id, answer, on_days=playing.rest
+        )
         return view.model_dump()
+
+    async def award(campaign_id: str, participant: str, data: dict[str, Any]) -> dict[str, Any]:
+        from uro_core.characters import award_character
+
+        campaign = await store.get_campaign(campaign_id)
+        if campaign is None:
+            raise KeyError("no such campaign")
+        return (await award_character(store, campaign, participant, data)).model_dump()
 
     async def fight_status(campaign_id: str, participant: str | None) -> dict[str, Any] | None:
         campaign = await store.get_campaign(campaign_id)
@@ -857,6 +870,7 @@ def engine_deps(
         fight_status=fight_status,
         abandon_fight=abandon_fight,
         answer_choice=answer_choice,
+        award=award,
         test_connection=test_connection,
         reload_router=reload_router,
         codex_start=codex_start,
@@ -1116,6 +1130,47 @@ def create_app(
 
         # installed plugins that can't be used, with the reason (D-65) — never silently missing
         return {"rulesets": deps.list_rulesets(), "unusable": registry.broken()}
+
+    def _catalogue(request: Request, rid: str, kind: str = "", entry: str = "") -> dict[str, Any]:
+        """A ruleset's own words (D-158). A kind it marks `secret` is an operator's to read."""
+        _auth(request)
+        from uro_core.rulesets import registry
+        from uro_core.rulesets.base import catalogue
+
+        try:
+            ruleset = registry.resolve(rid)
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail=_why(exc)) from exc
+        kinds = (catalogue(ruleset) or {}).get("kinds", [])
+        known = next((k for k in kinds if k["kind"] == kind), None)
+        if kind and known and known.get("secret"):
+            _require_operator(request)
+        got = catalogue(ruleset, kind, entry) if known or not kind else None
+        if kind and got is None:
+            raise HTTPException(status_code=404, detail="these rules have no such entry")
+        out = {"ruleset": rid, "credits": str(getattr(ruleset, "credits", "") or "")}
+        if not kind:
+            return out | {"kinds": kinds}
+        assert got is not None
+        return out | ({"entry": got} if entry else {"entries": got["entries"]})
+
+    @app.get("/rulesets/{ruleset_id}/catalogue", **_out(S.CatalogueOut))
+    async def ruleset_catalogue(ruleset_id: str, request: Request) -> dict[str, Any]:
+        """The kinds of things a ruleset can be asked about (D-158): spells, items, conditions.
+        `credits` is the line to show with its words. Empty for a ruleset that keeps none."""
+        return _catalogue(request, ruleset_id)
+
+    @app.get("/rulesets/{ruleset_id}/catalogue/{kind}", **_out(S.CatalogueOut))
+    async def ruleset_entries(ruleset_id: str, kind: str, request: Request) -> dict[str, Any]:
+        """Every entry of one kind, in a line each. A `secret` kind is operator-only."""
+        return _catalogue(request, ruleset_id, kind)
+
+    @app.get("/rulesets/{ruleset_id}/catalogue/{kind}/{entry}", **_out(S.CatalogueOut))
+    async def ruleset_entry(
+        ruleset_id: str, kind: str, entry: str, request: Request
+    ) -> dict[str, Any]:
+        """One entry whole, as the rules have it. A `secret` kind is operator-only."""
+        return _catalogue(request, ruleset_id, kind, entry)
 
     @app.post("/rulesets/describe", **_out(S.RulesetInfo))
     async def describe_ruleset(
@@ -2643,6 +2698,35 @@ def create_app(
         if campaign is None:
             raise HTTPException(status_code=404, detail="no such campaign")
         return await _propose(request, campaign.branch_id, campaign_id, body)
+
+    @app.post("/campaigns/{campaign_id}/character/award", **_out(S.CharacterOut))
+    async def award_campaign_character(
+        campaign_id: str,
+        request: Request,
+        body: dict[str, Any] = Body(...),  # noqa: B008
+    ) -> dict[str, Any]:
+        """Growth whoever runs the game gives a character (D-157): `{award, participant?}`, where
+        `award` is the ruleset's own (`uro-5e`: `{"levels": 1}` or `{"xp": 300}`). Operator-only. A
+        409 in a fight, or when the sheet changed meanwhile."""
+        _require_operator(request)
+        target = _whose(request, body.get("participant"))
+        _reject_foreign_scope(request, campaign_id)
+        if deps.award is None:
+            raise HTTPException(status_code=501, detail="awards not enabled")
+        data = _require(body, "award")
+        if not isinstance(data, dict):
+            raise HTTPException(status_code=400, detail="award must be an object")
+        from uro_core.characters import ChoiceError
+
+        try:
+            async with await _writing(campaign_id):
+                return await deps.award(campaign_id, target, data)
+        except CharSpecError as exc:
+            raise _spec_refused(exc) from exc
+        except ChoiceError as exc:
+            raise HTTPException(status_code=409, detail=_why(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=_why(exc)) from exc
 
     @app.post("/campaigns/{campaign_id}/character/choices/{choice_id}", **_out(S.CharacterOut))
     async def answer_campaign_choice(

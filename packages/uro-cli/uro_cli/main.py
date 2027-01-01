@@ -742,7 +742,12 @@ def play(
                     cid, _, raw = intent[8:].strip().partition(" ")
                     try:
                         view = await answer_character_choice(
-                            store, campaign, PARTICIPANT, cid, json.loads(raw) if raw else {}
+                            store,
+                            campaign,
+                            PARTICIPANT,
+                            cid,
+                            json.loads(raw) if raw else {},
+                            on_days=engine.rest,
                         )
                         left = ", ".join(c.id for c in view.choices) or "none"
                         typer.echo(f"  · answered {cid}; choices left: {left}")
@@ -2763,6 +2768,36 @@ def character_propose(
         if not proposal.ok:
             _echo_refused(CharSpecError(proposal.problems))
             raise typer.Exit(1)
+
+    _run_async(_run)
+
+
+@character_app.command("award")
+def character_award(
+    campaign_id: str,
+    award: str = typer.Argument(..., help="the ruleset's award as JSON, e.g. '{\"levels\": 1}'"),
+    participant: str = typer.Option(PARTICIPANT, "--participant", help="whose character"),
+) -> None:
+    """Give a character growth the story earned (D-157), by its ruleset's own rules."""
+
+    async def _run() -> None:
+        from uro_core.characters import ChoiceError, award_character
+
+        store = build_store()
+        await connect_store(store)
+        try:
+            c = await _campaign_or_exit(store, campaign_id)
+            try:
+                view = await award_character(
+                    store, c, participant, _json_option(award, "award") or {}
+                )
+            except (CharSpecError, ChoiceError, KeyError) as exc:
+                _echo_refused(exc)
+                raise typer.Exit(1) from exc
+        finally:
+            await store.close()
+        left = ", ".join(ch.id for ch in view.choices) or "none"
+        typer.echo(f"awarded; choices left: {left}")
 
     _run_async(_run)
 

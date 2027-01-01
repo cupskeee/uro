@@ -9,6 +9,7 @@ from typing import ClassVar
 from uro_core.adapters.postgres.store import PostgresEventStore
 from uro_core.domain.ids import new_id
 from uro_core.pipeline.engine import Engine
+from uro_core.pipeline.mechanics import ResolvedCheck
 from uro_core.pipeline.plan import BeatPlan, PlanMechanic
 from uro_core.providers.adapters.stub import hashing_embedding
 from uro_core.providers.base import CompletionRequest
@@ -203,3 +204,51 @@ async def test_modifiers_are_fenced_and_never_reach_another_actors_check() -> No
         ruleset, plan, {"a:pc": sheet, "a:npc": sheet}, "a:pc", Rng(1), modifiers={"tired": True}
     )
     assert _Reads.seen == [{"tired": True}, {}]  # the acting character's, and nobody else's
+
+
+# --- D-159: the narrator is told what a check was for ---
+
+
+class _Hears(_Stub):
+    """Keeps what the narrator was sent."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def stream(self, req: CompletionRequest) -> AsyncIterator[str]:
+        self.sent.append("\n".join(m.content for m in req.messages))
+        yield "She signs."
+
+
+async def test_the_narrator_is_told_what_was_tried(store: PostgresEventStore) -> None:
+    campaign = await _campaign(store, "uro-basic")
+    hears = _Hears()
+    engine = Engine(
+        store, ProviderRouter(bindings={}, default=hears), ruleset=registry.resolve("uro-basic")
+    )
+    plan = BeatPlan(
+        mechanics=[
+            PlanMechanic(affordance="persuade", context="win Maren over to\nsigning the paper"),
+            PlanMechanic(affordance="sneak"),
+        ]
+    )
+    result = await engine.run_beat(campaign, "p1", "I put the paper to her", plan=plan)
+    first, second = result.check_traces
+    assert f"- {first} (what was tried: win Maren over to signing the paper)\n" in hears.sent[0]
+    assert f"- {second}\n" in hears.sent[0]
+    # the record and the client keep the rules' own line
+    assert "what was tried" not in first + second
+
+
+def test_what_was_tried_is_short_and_said_once() -> None:
+    def told(trace: str, context: str) -> str:
+        return ResolvedCheck(
+            actor_id="a:x",
+            affordance="use-power",
+            result=CheckResult(outcome="success", trace=trace),
+            context=context,
+        ).told
+
+    assert told("casts Cure Wounds", "cure wounds") == "casts Cure Wounds"
+    assert told("sneak 12: success", " \n ") == "sneak 12: success"
+    assert len(told("sneak 12: success", "x" * 5000)) < 260

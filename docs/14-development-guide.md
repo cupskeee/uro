@@ -13,7 +13,7 @@ Python **3.12+** · [`uv`](https://docs.astral.sh/uv/) · Docker (for Postgres) 
 ```toml
 # ./pyproject.toml
 [tool.uv.workspace]
-members = ["packages/uro-core", "packages/uro-server", "packages/uro-cli"]
+members = ["packages/uro-core", "packages/uro-server", "packages/uro-cli", "packages/uro-5e"]
 ```
 
 `uro-server` and `uro-cli` depend on `uro-core` as workspace source deps. Dev deps (shared, root): `pytest`, `pytest-asyncio`, `ruff`, `mypy`, `import-linter`, `coverage`.
@@ -107,7 +107,7 @@ GitHub Actions (or any runner): lint → types → import-linter → unit/stage/
 ## Versioning & releases
 
 The engine is versioned with **Semantic Versioning**, single-versioned across the workspace (all
-three packages share one number). Pre-1.0 (`0.MINOR.PATCH`): a **MINOR** bump is a notable or
+four packages share one number). Pre-1.0 (`0.MINOR.PATCH`): a **MINOR** bump is a notable or
 breaking change; a **PATCH** is a fix. `1.0.0` is cut when the public API (the `uro_core` surface,
 the event catalog, the world-pack + export formats) is declared stable. `CHANGELOG.md` follows
 [Keep a Changelog](https://keepachangelog.com): every notable change lands under `## [Unreleased]`.
@@ -125,9 +125,9 @@ the event catalog, the world-pack + export formats) is declared stable. `CHANGEL
 **Cutting a release.** A release is a tag + GitHub Release notes (via `release.yml`). Publishing the
 packages to PyPI is a *separate, owner-activated* step (see below). Steps:
 
-1. On a green `main`, bump the `version` in all three `packages/*/pyproject.toml` to `X.Y.Z`, and
-   the internal `uro-core[...]==X.Y.Z` / `uro-server==X.Y.Z` pins in the `uro-cli` and `uro-server`
-   deps to match (the workspace is single-versioned; the pins keep a partial `pip install --upgrade`
+1. On a green `main`, bump the `version` in all four `packages/*/pyproject.toml` to `X.Y.Z`, and
+   the internal `uro-core[...]==X.Y.Z` / `uro-server==X.Y.Z` pins in the `uro-cli`, `uro-server`
+   and `uro-5e` deps to match (the workspace is single-versioned; the pins keep a partial `pip install --upgrade`
    from mismatching them). `uv sync` fails loudly if a pin drifts from the workspace version, so a
    forgotten bump is caught by the gate. (`__version__` is read from installed metadata, so it
    follows the pyproject automatically — no separate copy to sync.)
@@ -148,12 +148,13 @@ account setup the workflow can't do for you, and there is no downstream consumer
 **Package layout.** The base `uro-core` install is the pure engine (it imports only ports, no DB
 driver or HTTP client); the bundled adapters are extras — `uro-core[postgres]` (the Postgres +
 pgvector store), `uro-core[llm]` (the LLM provider adapters), `uro-core[all]` (both). `uro-cli` and
-`uro-server` pull both extras. All **three** packages publish together: `uro-cli` imports
-`uro-server` (for `uro serve`), which builds on `uro-core`, and they are single-versioned.
+`uro-server` pull both extras. All packages publish together: `uro-cli` imports
+`uro-server` (for `uro serve`), which builds on `uro-core`, and they are single-versioned. `uro-5e`
+(the fifth edition ruleset) needs only `uro-core`; nothing needs it.
 
 **One-time setup (owner).** Each package gets its **own** GitHub environment + trusted publisher.
 They cannot share one environment: a PyPI *pending* publisher must be unique on
-`(owner, repo, workflow, environment)`, so three packages on `environment: pypi` collide ("a pending
+`(owner, repo, workflow, environment)`, so packages sharing `environment: pypi` collide ("a pending
 trusted publisher matching this configuration has already been registered for a different project
 name"). So `publish.yml` runs one job per package in a distinct environment:
 
@@ -162,8 +163,9 @@ name"). So `publish.yml` runs one job per package in a distinct environment:
 | `uro-core` | `pypi-core` | `cupskeee` | `uro` | `publish.yml` |
 | `uro-server` | `pypi-server` | `cupskeee` | `uro` | `publish.yml` |
 | `uro-cli` | `pypi-cli` | `cupskeee` | `uro` | `publish.yml` |
+| `uro-5e` | `pypi-5e` | `cupskeee` | `uro` | `publish.yml` |
 
-1. In repo **Settings → Environments**, create `pypi-core`, `pypi-server`, `pypi-cli` (empty is fine;
+1. In repo **Settings → Environments**, create `pypi-core`, `pypi-server`, `pypi-cli`, `pypi-5e` (empty is fine;
    add required reviewers on any of them for a manual approval gate before that upload).
 2. On **pypi.org → Account → Publishing**, add a *pending publisher* per row above (Workflow name is
    the filename `publish.yml`; Environment is the matching `pypi-<pkg>`). Field values must match

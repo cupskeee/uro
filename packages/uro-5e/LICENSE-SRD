@@ -1,0 +1,10 @@
+The files in uro_5e/data/ hold text from the System Reference Document 5.2.1, and the rules this
+package plays are that document's.
+
+This work includes material from the System Reference Document 5.2.1 (“SRD 5.2.1”) by Wizards of the
+Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2.1 is licensed under the Creative
+Commons Attribution 4.0 International License, available at
+https://creativecommons.org/licenses/by/4.0/legalcode.
+
+The text was taken from the PDF by packages/uro-5e/tools/extract.py: split into entries, line breaks
+and hyphenation removed. Nothing else in it was changed.

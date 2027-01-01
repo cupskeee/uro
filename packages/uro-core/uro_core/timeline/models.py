@@ -160,6 +160,7 @@ class ThreadView(BaseModel):
     stakes: str
     state: str  # dormant | offered | active
     provenance: str  # author | ai_backfill
+    ends_in_play: bool = False  # D-162: the story may settle it, though an author wrote it
     # D-102, the lifecycle signal: beats that brought it into play, and beats it has been live
     developments: int = 0
     beats_live: int = 0

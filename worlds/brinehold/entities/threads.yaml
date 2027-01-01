@@ -1,3 +1,4 @@
 - id: "t:barque"
   stakes: "The Wardens claim the Drowned Barque's cargo as storm-toll; the Wreck Crews mean to strip it before the next gale."
   state: "active"
+  ends_in_play: true   # D-162: the story may settle this one; without it, only a rule or the game can

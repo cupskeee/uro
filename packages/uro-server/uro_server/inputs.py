@@ -209,6 +209,11 @@ class CampaignCharacterProposalIn(In):
     description: str = Field(description="The player's words for their character.")
 
 
+class AwardIn(In):
+    award: dict[str, Any]  # the ruleset's own (D-157)
+    participant: str | None = None  # whose character; yours when left out
+
+
 class ChoiceAnswerIn(In):
     answer: dict[str, Any] = Field(
         default_factory=dict, description="Ruleset-shaped: what the choice's options ask for."
@@ -302,6 +307,7 @@ BODIES: dict[tuple[str, str], type[BaseModel]] = {
     ("POST", "/campaigns/{campaign_id}/encounter/abandon"): AbandonFightIn,
     ("POST", "/rulesets/describe"): RulesetDescribeIn,
     ("POST", "/campaigns/{campaign_id}/character/choices/{choice_id}"): ChoiceAnswerIn,
+    ("POST", "/campaigns/{campaign_id}/character/award"): AwardIn,
     ("POST", "/worlds/{world_id}/character-proposal"): WorldCharacterProposalIn,
     ("POST", "/campaigns/{campaign_id}/character/proposal"): CampaignCharacterProposalIn,
 }

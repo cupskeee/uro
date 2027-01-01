@@ -48,6 +48,11 @@ refuse a spec it can't build: raise `CharSpecError` with located `SpecProblem`s,
 `ValidationError` from its own spec model escape. Callers go through `build_character`, which turns
 either into problems; an empty spec must always build. The built-ins validate strictly (an
 unknown key or a value past a cap is refused, not clamped; a cap is the world's setting).
+`CharSpec.player` is true when a player wrote the spec for their own character, and false for what
+a world's author or the engine makes, a suggested character included (D-151): hold a player to
+limits an author is free of (a stat block, gear nobody starts with) by it.
+`CharSpec.count` is how many alike one sheet stands for (D-152): more than 1 only for a ruleset with
+`groups = True`, which then plays that one combatant as several. Without it each foe is its own actor.
 `CharSpec.threat` is one word of the ruleset's own threat scale (D-116): the optional hook
 `threat_scale()` returns a `ThreatScale` (`words`, lowest first; `measures`, how the extractor is
 told to pick one; `examples`). The engine carries the word as an opaque string, set by a pack's
@@ -61,7 +66,7 @@ carry what the actor holds (`Holding`: item id, name, opaque data from a pack's 
 starting gear); a ruleset may ignore them. `Effect.player_view` does the same for an action in a fight (D-118):
 set on the effect of the action being resolved, it reaches the acting character's own player
 among the beat's checks; a ruleset that resolves a round at once names whose roll each is in
-`Effect.viewer` (D-119). `turn_acts(state, actor_id)` (optional, D-135) says how many acts a fighter has in its turn and how many are left (`{left, of}`); it reaches a client on the waiting fight as `acts`. `fight_view(state)` (optional, D-136) returns what the fight looks like now as a JSON object (at most 32 KiB): keep places in your fight state, offer moving as a legal action whose targets are squares or zones, and return who stands where; it reaches every seat on the waiting fight as `view`, so put in it only what every player may see. `sheet_lines(sheet)` (optional, D-144) says in a few short lines how the character stands, in your game's words, for the narrator. `sheet_reads(sheet[, holdings])` (optional, D-119) says how a sheet reads to its
+`Effect.viewer` (D-119). `resolve_action` may refuse a legal kind asked for in a way the rules don't allow by raising `ActionRefused` with its reason (D-149: a square out of reach, a spell with no slot): nothing is committed and the player reads your words. Refuse before any dice fall, or a refusal tells how they fell. `turn_acts(state, actor_id)` (optional, D-135) says how many acts a fighter has in its turn and how many are left (`{left, of}`); it reaches a client on the waiting fight as `acts`. `fight_view(state)` (optional, D-136) returns what the fight looks like now as a JSON object (at most 32 KiB): keep places in your fight state, offer moving as a legal action whose targets are squares or zones, and return who stands where; it reaches every seat on the waiting fight as `view`, so put in it only what every player may see. `sheet_lines(sheet)` (optional, D-144) says in a few short lines how the character stands, in your game's words, for the narrator. `sheet_reads(sheet[, holdings])` (optional, D-119) says how a sheet reads to its
 player where the ruleset keeps a value one way and says it another (a step read as "+3"); it
 reaches the player's own character read as `reads`. A ruleset whose hook takes the holdings is
 given them (D-132): `uro-composable` then adds `with` to a rating a standing modifier changes
@@ -71,11 +76,33 @@ its checks' `player_view` carries the same `parts` when more than the rating mad
 player may see, the ruleset's choice (the built-ins: the actor's own dice, modifier, total, the
 difficulty faced and the band); the engine sends it only for the acting player's own character.
 
+**What a check is for, whom it reaches, how long it takes (D-153 to D-155).** `CheckRequest.context`
+says in a few words what is being done (a model's paraphrase, so a hint), for an affordance that
+stands for many things; the narrator is told it beside the check's trace (D-159). On the acting
+player's own check, `CheckRequest.others` holds the sheets of
+whoever it may reach. `target` is who it is for: `actor` for themself, and someone with no sheet in
+`others` (or words naming nobody known) when they can't be reached, which a ruleset refuses rather
+than helping somebody else (D-160). Return the ones it changed in `CheckResult.others`, by actor id,
+and only to help: what hurts someone is a fight, and the engine can't tell. `CheckResult.days` is
+the in-fiction days it took (a night's sleep is 1). A ruleset whose choices do the same has
+`choose(sheet, choice_id, answer, others) -> ChoiceAnswer` (`{sheet, others, days}`), used instead of
+`answer_choice`; `others` is filled when the answer has a `target`, an actor id.
+
 **Cues (D-122, optional).** A ruleset may ask to be told when a beat's narration shows something
 happening to the acting character: `cues()` returns `[Cue(key, describes)]`, its own keys and a
 sentence for each ("the character came to hold something they did not have before"). The engine
 hands them to the extractor and reports which it saw on the beat (`cues: [{key, text, count}]`);
-it understands none of them and changes nothing for one. What a cue does is the game's to decide.
+it understands none of them and changes nothing for one. What a cue does is the game's to decide: a
+client may act on the report, or the ruleset may, with `on_cues(sheet, cues)` (D-156), which returns the
+acting character's sheet after what was told, committed with the turn. It is called once for each told
+turn outside a fight, with no cues too. The cues are a model's reading: let the player undo them.
+
+**Growth from the story, and words to look up (D-157, D-158, optional).** `award_for(plot)` returns
+what a plot the story just finished (`{thread_id, stakes}`) is worth, as an `Award` for your own
+`progression`. `catalogue(kind, entry)` gives a client your rules' text: the kinds with no argument
+(`{"kinds": [{"kind", "name", "secret"?}]}`; a secret kind is read by operators only), a kind's
+entries (`{"entries": [{"id", "name", …}]}`), or one entry. `credits` is a string a client must show
+with them.
 
 **A standing choice (D-120).** `Choice.standing = true` marks a choice that is always there to be
 made and is never settled by an answer (what a character has in hand); a client lists it with the

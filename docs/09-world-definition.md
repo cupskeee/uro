@@ -14,6 +14,7 @@ ashfall/
 │   ├── places.yaml         #   (religions = factions with kind=religion, see 02),
 │   ├── factions.yaml       #   claims — as much or little as the author
 │   ├── actors.yaml         #   wants to pin down explicitly
+│   ├── threads.yaml        #   plots: `id`, `stakes`, `state`, `ends_in_play` (below)
 │   └── characters.yaml     #   player characters the author suggests (D-113): offers, not actors
 ├── prompts/                # prompt template pack (optional, overrides defaults BY FILENAME —
 │   ├── narrator.system.j2  #   the file's name must match the engine's default template name
@@ -23,6 +24,11 @@ ashfall/
 └── assets/                 # opaque blobs for platforms (maps, portraits) — engine
                             #   stores/serves refs, never interprets them
 ```
+
+A plot in `threads.yaml` starts `dormant` (the default), `offered` or `active`. The story can bring it
+up, but only the world's rules or the game end it, because a rule may wait on its end. With
+`ends_in_play: true` the story may settle it too, once the narration clearly does (D-162): use it for a
+plot no rule depends on, or whose rules can take the narrator's word.
 
 ### `world.toml`
 

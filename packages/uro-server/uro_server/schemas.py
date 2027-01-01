@@ -168,6 +168,22 @@ class AffordanceOut(Out):
     description: str
 
 
+class CatalogueKind(Out):
+    kind: str
+    name: str
+    secret: bool = False  # an operator's to read: it would spoil play
+
+
+class CatalogueOut(Out):
+    """`GET /rulesets/{id}/catalogue[/{kind}[/{entry}]]` (D-158): one of the three is set."""
+
+    ruleset: str
+    credits: str = ""
+    kinds: list[CatalogueKind] | None = None
+    entries: list[dict[str, Any]] | None = None  # each has `id` and `name`; the rest is the game's
+    entry: dict[str, Any] | None = None
+
+
 class RulesetInfo(Out):
     id: str
     version: str | None = None
@@ -176,6 +192,8 @@ class RulesetInfo(Out):
     config_schema: dict[str, Any] | None = None
     # D-114: the checks it offers the planner, under the settings it was described with
     affordances: list[AffordanceOut] | None = None
+    credits: str = ""  # D-158: what a client must show with these rules' words; "" = nothing
+    catalogue: list[CatalogueKind] = []  # the kinds of things it can be asked about
     error: str | None = None  # set instead of the schemas when it can't be listed
 
 
@@ -481,6 +499,7 @@ class ThreadRow(Out):
     stakes: str
     state: str
     provenance: str
+    ends_in_play: bool  # D-162: the story may settle it, though an author wrote it
     developments: int  # D-102: beats that brought it into play
     beats_live: int  # D-102: beats it has been active or offered
 

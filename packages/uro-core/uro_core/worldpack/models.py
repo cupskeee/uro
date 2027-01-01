@@ -190,6 +190,9 @@ class ThreadSeed(Authored):
     id: str
     stakes: str
     state: Literal["dormant", "offered", "active"] = "dormant"
+    # D-162: the story may settle it, as it may a plot of its own. Off, only the world's rules (or
+    # the game) end it: turn it on where no rule waits on this plot's end being exact.
+    ends_in_play: bool = False
     provenance: str = "author"  # "ai_backfill" for machine-generated seeds (docs/09)
 
 

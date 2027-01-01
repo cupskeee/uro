@@ -435,7 +435,8 @@ def build_narrator_messages(
     if mechanics_traces:
         context_lines.append(
             "MECHANICS (weave these outcomes in — do not contradict them; each line names who "
-            "acted, so tell it as that character's act and no one else's; the numbers are the "
+            "acted, so tell it as that character's act and no one else's; a success gets what was "
+            "tried and a failure does not; the numbers are the "
             'rules\' working, so never give a number, a roll or "points" in the prose — show a '
             "blow by what it does):\n" + "\n".join(f"- {t}" for t in mechanics_traces)
         )

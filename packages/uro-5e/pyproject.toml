@@ -1,0 +1,28 @@
+[project]
+name = "uro-5e"
+version = "0.28.0"
+description = "Fifth edition rules for Uro, from the SRD 5.2.1 (5E compatible)"
+license = "MIT AND CC-BY-4.0"
+license-files = ["LICENSE", "LICENSE-SRD"]
+readme = "README.md"
+authors = [{ name = "cupskeee" }]
+requires-python = ">=3.12"
+dependencies = ["uro-core==0.28.0"]
+
+[project.urls]
+Homepage = "https://github.com/cupskeee/uro"
+Repository = "https://github.com/cupskeee/uro"
+Issues = "https://github.com/cupskeee/uro/issues"
+
+[project.entry-points."uro.rulesets"]
+uro-5e = "uro_5e:Fifth"
+
+[tool.uv.sources]
+uro-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["uro_5e"]
