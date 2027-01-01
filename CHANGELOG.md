@@ -8,9 +8,11 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
 
 ## [Unreleased]
 
-No migration.
+Migration 033: run `uro db migrate`.
 
 ### Added
+- **A world's author can let the story finish a plot they wrote (D-162):** `ends_in_play: true` on it in
+  `threads.yaml`. Off by default, and a plot then ends only by the world's rules or the game, as before.
 - **Fifth edition rules, as a plugin (D-150).** `uro-5e` (`packages/uro-5e`, installed on its own)
   plays the open 2024 rules, SRD 5.2.1: the twelve classes to level 20 and any two together, every
   spell, every stat block, magic items, and fights on a grid. What it does by numbers and what it
@@ -21,7 +23,7 @@ No migration.
 
 - **A ruleset knows a player's own build from an author's (D-151):** `CharSpec.player`.
 - **Levels from the story (D-157).** With `uro-5e`, a plot seen to its end counts as a won fight
-  (one the story began; a plot the world's author wrote ends by the pack's own rules, D-52).
+  (one the story began, or one its author marked `ends_in_play`).
   Whoever runs the game can give growth too: `POST /campaigns/{c}/character/award`, `uro character award`.
 - **Rules to look up (D-158).** `GET /rulesets/{id}/catalogue` lists a ruleset's spells, items,
   conditions and so on, each with its full text, and `GET /rulesets` carries the credit to show with them.

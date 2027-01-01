@@ -2114,7 +2114,8 @@ class PostgresEventStore:
         """A branch's conflict-seed threads (docs/09), authored + AI-backfilled (provenance)."""
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT thread_id, stakes, state, provenance, developments, beats_live "
+                "SELECT thread_id, stakes, state, provenance, ends_in_play, developments, "
+                "beats_live "
                 "FROM proj_threads WHERE branch_id = $1 ORDER BY thread_id",
                 branch_id,
             )

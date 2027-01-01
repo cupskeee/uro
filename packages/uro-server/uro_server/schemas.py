@@ -499,6 +499,7 @@ class ThreadRow(Out):
     stakes: str
     state: str
     provenance: str
+    ends_in_play: bool  # D-162: the story may settle it, though an author wrote it
     developments: int  # D-102: beats that brought it into play
     beats_live: int  # D-102: beats it has been active or offered
 

@@ -1132,6 +1132,7 @@ class ThreadCreatedPayload(BaseModel):
     state: str = "dormant"
     originator: str = ""
     provenance: str = "author"  # "ai_backfill" for machine-generated seeds (docs/09)
+    ends_in_play: bool = False  # D-162: the story may settle it, though an author wrote it
 
 
 class ThreadStateChangedPayload(BaseModel):
@@ -1241,6 +1242,7 @@ def thread_created(
     state: str = "dormant",
     originator: str = "",
     provenance: str = "author",
+    ends_in_play: bool = False,
     caused_by: CausedBy | None = None,
 ) -> DomainEvent:
     return DomainEvent(
@@ -1253,6 +1255,7 @@ def thread_created(
             state=state,
             originator=originator,
             provenance=provenance,
+            ends_in_play=ends_in_play,
         ).model_dump(),
     )
 
@@ -1266,7 +1269,8 @@ def thread_state_changed(
 ) -> DomainEvent:
     """Advance a thread through its lifecycle (dormant→offered→active→resolved/dead, docs/12).
     The Reaction Layer (docs/17) emits it with `caused_by=module_cause(...)`; the extractor gauntlet
-    emits only `→ resolved`, for a live EMERGENT thread the narration settles (D-52)."""
+    emits only `→ resolved`, for a live EMERGENT thread the narration settles (D-52), or one
+    its author lets play end (D-162)."""
     return DomainEvent(
         event_type="ThreadStateChanged",
         entity_refs=[thread_id],

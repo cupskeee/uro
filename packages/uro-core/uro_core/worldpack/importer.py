@@ -88,6 +88,12 @@ def pack_to_events(pack: WorldPack) -> list[DomainEvent]:
         )
     for t in pack.threads:
         events.append(
-            thread_created(thread_id=t.id, stakes=t.stakes, state=t.state, provenance=t.provenance)
+            thread_created(
+                thread_id=t.id,
+                stakes=t.stakes,
+                state=t.state,
+                provenance=t.provenance,
+                ends_in_play=t.ends_in_play,
+            )
         )
     return events

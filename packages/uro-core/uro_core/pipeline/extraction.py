@@ -8,9 +8,10 @@ Enforced by construction (structural — cannot be bypassed):
   affiliations, `member_of`/`located_in` edges between them (D-50). The extractor is structurally
   incapable of proposing damage/death/loss events; every emergent entity is a benign CREATION.
   It may propose exactly three bounded mutations: resolving a live EMERGENT thread the narration
-  settles (D-52), recording an alias on a known actor (D-56), and retiring a fact the NARRATOR
-  established when the narration changes it (D-70: `ClaimTruthChanged` to false; never an authored,
-  mechanical, external or module fact) — never an authored thread, never damage/death/loss or any
+  settles (D-52), or one its author lets play end (D-162); recording an alias on a known actor
+  (D-56); and retiring a fact the NARRATOR established when the narration changes it (D-70:
+  `ClaimTruthChanged` to false; never an authored, mechanical, external or module fact). Never any
+  other authored thread, never damage/death/loss or any
   other state change.
 - Tier ceiling: the gauntlet always creates actors at T1.
 - Role-noun guard (D-51): an actor is never MINTED from a description ("the guard" — all
@@ -175,7 +176,8 @@ class Extraction(BaseModel):
     threads: list[ProposedThread] = Field(default_factory=list)  # emergent plots (D-50; soft)
     claims: list[ProposedClaim] = Field(default_factory=list)
     # ids of KNOWN threads the narration SETTLES (D-52) — the gauntlet resolves only an active/
-    # offered EMERGENT one; authored plots stay under author/rule control.
+    # offered EMERGENT one, or one marked `ends_in_play` (D-162); other authored plots stay
+    # under author/rule control.
     resolves: list[str] = Field(default_factory=list)
     # ids of KNOWN threads the narration brings into play (D-95): it changes no state, only notes
     # that the plot came up, so the pacing director can tell a quiet thread from a live one.
@@ -1035,17 +1037,18 @@ async def run_gauntlet(
         # Resolution from play (D-52): the one MUTATION the extractor may propose — a KNOWN thread
         # the narration settles goes to `resolved`. Only an EMERGENT thread (play made it, play may
         # end it) that is still live; an authored plot can drive pack rules (`thread_state`
-        # conditions), so its lifecycle stays with the author and the Reaction Layer.
-        live_emergent = {
+        # conditions), so its lifecycle stays with the author and the Reaction Layer, unless the
+        # author said the story may settle it (`ends_in_play`, D-162).
+        may_end = {
             t.thread_id: t.state
             for t in threads
-            if t.provenance == "emergent" and t.state in ("active", "offered")
+            if (t.provenance == "emergent" or t.ends_in_play) and t.state in ("active", "offered")
         }
         for tid in dict.fromkeys(extraction.resolves):  # dedup, keep order
-            if tid in live_emergent:
+            if tid in may_end:
                 events.append(
                     thread_state_changed(
-                        thread_id=tid, to_state="resolved", from_state=live_emergent[tid]
+                        thread_id=tid, to_state="resolved", from_state=may_end[tid]
                     )
                 )
 

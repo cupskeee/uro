@@ -316,15 +316,17 @@ async def _edge_removed(conn: asyncpg.Connection, branch_id: str, p: dict[str, A
 
 async def _thread_created(conn: asyncpg.Connection, branch_id: str, p: dict[str, Any]) -> None:
     await conn.execute(
-        "INSERT INTO proj_threads (branch_id, thread_id, stakes, state, provenance) "
-        "VALUES ($1, $2, $3, $4, $5) "
+        "INSERT INTO proj_threads (branch_id, thread_id, stakes, state, provenance, ends_in_play) "
+        "VALUES ($1, $2, $3, $4, $5, $6) "
         "ON CONFLICT (branch_id, thread_id) DO UPDATE SET "
-        "stakes = EXCLUDED.stakes, state = EXCLUDED.state, provenance = EXCLUDED.provenance",
+        "stakes = EXCLUDED.stakes, state = EXCLUDED.state, provenance = EXCLUDED.provenance, "
+        "ends_in_play = EXCLUDED.ends_in_play",
         branch_id,
         p["thread_id"],
         p["stakes"],
         p.get("state", "dormant"),
         p.get("provenance", "author"),
+        p.get("ends_in_play", False),
     )
 
 
@@ -432,7 +434,8 @@ async def apply_event(conn: asyncpg.Connection, branch_id: str, event: DomainEve
 
 # A snapshot's version: one taken before a projection gained columns can't restore them, so it is
 # skipped (replay covers it). v2: the threads' lifecycle counts (D-102).
-SNAPSHOT_VERSION = 4  # 3: provenance (D-108); 4: actors' spec/threat, items' data (D-112)
+# 3: provenance (D-108); 4: actors' spec/threat, items' data (D-112); 5: ends_in_play (D-162)
+SNAPSHOT_VERSION = 5
 
 _SNAPSHOT_TABLES: dict[str, tuple[str, ...]] = {
     "actors": (
@@ -454,7 +457,15 @@ _SNAPSHOT_TABLES: dict[str, tuple[str, ...]] = {
     "items": ("item_id", "name", "kind", "owner_ref", "data"),
     "factions": ("faction_id", "name", "kind", "description", "provenance"),
     "edges": ("src", "rel_type", "dst", "weight", "attrs"),
-    "threads": ("thread_id", "stakes", "state", "provenance", "developments", "beats_live"),
+    "threads": (
+        "thread_id",
+        "stakes",
+        "state",
+        "provenance",
+        "ends_in_play",
+        "developments",
+        "beats_live",
+    ),
     "counters": ("scope_ref", "key", "value", "created_day", "updated_day"),
 }
 
