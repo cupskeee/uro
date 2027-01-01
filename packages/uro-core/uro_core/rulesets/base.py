@@ -140,10 +140,15 @@ def after_cues(ruleset: Any, sheet: Sheet | None, cues: list[Any]) -> Sheet | No
         return None
     try:
         new = hook(sheet, cues)
+        if new is None or new == sheet:
+            return None
+        if not isinstance(new, dict):
+            raise TypeError(f"on_cues returned {type(new).__name__}, not a sheet")
+        json.dumps(new)  # what can't be stored would fail the turn after it was told
     except Exception as exc:
-        logger.warning("ruleset on_cues failed; the sheet stays: %s", type(exc).__name__)
+        logger.warning("ruleset on_cues failed; the sheet stays: %s", exc)
         return None
-    return dict(new) if new is not None and new != sheet else None
+    return dict(new)
 
 
 def award_for(ruleset: Any, plot: dict[str, Any]) -> Award | None:
@@ -558,8 +563,11 @@ class CheckRequest(BaseModel):
     # D-153: what the plan says is being done, in its own words ("Detect Magic, as a ritual"), for
     # an affordance that stands for many things. Written by a model: read it as a hint.
     context: str = ""
-    # D-154: who it is for, and the sheets of the others it may reach (the target first), by actor
-    # id. Given on the acting player's own checks only.
+    # D-154: who it is for, and the sheets of the others it may reach, by actor id. Given on the
+    # acting player's own checks only. `target` is `actor` when it is for themself, and someone
+    # with no sheet in `others` (or words that name nobody known) when they can't be reached now:
+    # never do it to somebody else instead (D-160).
+    actor: str = ""
     target: str = ""
     others: dict[str, Sheet] = Field(default_factory=dict)
 

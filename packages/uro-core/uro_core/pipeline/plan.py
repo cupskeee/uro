@@ -16,9 +16,10 @@ classification*, not by construction.
 from __future__ import annotations
 
 import json
-from typing import Any, Literal
+import re
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from uro_core.pipeline.prompts import DEFAULT_ENV, PromptEnv
 from uro_core.pipeline.recall import RecallBundle, scene_split
@@ -36,28 +37,46 @@ MAX_FOES = 6  # named in one attack (D-152)
 MAX_FOE_COUNT = 12  # of one kind
 
 
+_BRACKETS = re.compile(r"\[([^\[\]]*)\]")
+
+
+def read_ref(ref: str) -> str:
+    """A person as a model writes them, read as one thing. The prompt lists them as
+    "Brute [a:brute] (thug)", and that whole line, or a name in brackets, comes back as often as the
+    id alone: the id when there is one, else the words."""
+    m = _BRACKETS.search(ref)
+    if m is None:
+        return ref.strip()
+    inside, before = m[1].strip(), ref[: m.start()].strip(" -")
+    an_id = ":" in inside or re.fullmatch(r"[0-9A-Z]{26}", inside)
+    return inside if an_id or not before else before
+
+
+Ref = Annotated[str, AfterValidator(read_ref)]
+
+
 class PlanFoe(BaseModel):
     """One of those an attack is on (D-152): someone ON STAGE by id, or a few words for someone the
     story shows, with how many of them there are and how dangerous each looks."""
 
-    name: str
+    name: Ref
     count: int = 1
     threat: str = ""
 
 
 class PlanMechanic(BaseModel):
     affordance: str
-    actor: str = ""  # actor id performing the check; "" → the player character
-    target: str = ""
+    actor: Ref = ""  # actor id performing the check; "" → the player character
+    target: Ref = ""
     context: str = ""
     # D-127: who an attack is on when the story shows them and nobody ON STAGE is them (a guard
     # the narrator never named): a few words as the story has it, and how dangerous they look.
-    foe: str = ""
+    foe: Ref = ""
     foe_threat: str = ""
     # D-152: everyone the attack is on when they are several, and who ON STAGE fights beside the
     # one attacking. `foe` is a list of one.
     foes: list[PlanFoe] = Field(default_factory=list)
-    allies: list[str] = Field(default_factory=list)
+    allies: list[Ref] = Field(default_factory=list)
 
 
 class ModeTransition(BaseModel):
@@ -180,7 +199,7 @@ _MODES = frozenset(("freeroam", "encounter", "downtime"))
 
 
 def _listed(value: Any) -> list[Any]:
-    return value if isinstance(value, list) else [value] if isinstance(value, str) else []
+    return value if isinstance(value, list) else [value] if isinstance(value, str | dict) else []
 
 
 def _coerce_foes(value: Any) -> list[dict[str, Any]]:
@@ -281,6 +300,11 @@ def validate_plan(
         for ref in (m.actor, m.target):
             if ref and _is_actor_ref(ref) and ref not in known_actor_ids:
                 errors.append(f"mechanic references unknown actor {ref!r}")
+        # one foe nobody knows is passed over while others stand (D-152); when that leaves nobody,
+        # the attack would be told and never rolled
+        lost = [f.name for f in m.foes if _is_actor_ref(f.name) and f.name not in known_actor_ids]
+        if lost and len(lost) == len(m.foes) and not m.target and not m.foe.strip():
+            errors.append(f"mechanic references unknown actor {lost[0]!r}")
     for t in plan.targets:
         if _is_actor_ref(t) and t not in known_actor_ids:
             errors.append(f"target references unknown actor {t!r}")

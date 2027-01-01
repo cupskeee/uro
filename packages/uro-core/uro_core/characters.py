@@ -601,7 +601,8 @@ async def answer_character_choice(
             raise ChoiceError("your character is in a fight; answer this when it is over")
     read: dict[str, Sheet | None] = {}
     others: dict[str, Sheet] = {}
-    target = answer.get("target")
+    # only for a ruleset that reads others: to any other, `target` is a word of its own answer
+    target = answer.get("target") if callable(getattr(ruleset, "choose", None)) else None
     if isinstance(target, str) and target and target != actor_id:
         read, others = await _someone_near(store, campaign, ruleset, target)
     got = answered(ruleset, sheet, choice_id, answer, others)
@@ -650,7 +651,9 @@ async def award_character(
             raise ChoiceError("the character is in a fight; award this when it is over")
     try:
         new = ruleset.progression(sheet, Award(data=data))
-    except (ValueError, TypeError, KeyError) as exc:
+    except CharSpecError:
+        raise
+    except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
         raise CharSpecError([SpecProblem(loc=["award"], message=str(exc))]) from exc
     if new != sheet:
         try:

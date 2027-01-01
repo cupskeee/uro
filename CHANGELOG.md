@@ -41,6 +41,10 @@ No migration.
   opening move has not been made yet, so it no longer tells your first blow before the dice.
 
 ### Fixed
+- **Help goes to whom it was meant for, or nowhere (D-160).** A check says whom it is for even when they
+  can't be reached, so a potion for an absent friend is refused and not drunk. Foes in an attack are no
+  longer doubled, dropped, or joined by the beaten and the dead, and a night's rest before a fight passes
+  its day.
 - **A passed check gets what it was for (D-159).** The narrator was told only that, say, a persuasion
   succeeded, and could tell a refusal. It is now told what was being tried.
 - **The roll arrives when it is rolled (D-148).** `beat_checks` was held until the narrator's first

@@ -4,6 +4,8 @@ carried, or a feature of their own, found in a few words written by whoever plan
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+from functools import cache
 from typing import Any, NamedTuple
 
 from uro_5e import character as ch
@@ -12,7 +14,7 @@ from uro_5e.items import item
 
 # the features that mean something with nobody to fight; the rest wait for a fight
 PEACEFUL = {
-    "second-wind", "lay-on-hands", "bardic-inspiration", "innate-sorcery", "wild-shape",
+    "second-wind", "lay-on-hands", "innate-sorcery", "wild-shape",
     "wholeness-of-body", "draconic-flight", "dragon-wings", "large-form", "font-of-magic",
     "spell-to-points", "font-of-inspiration", "wild-resurgence", "divine-spark", "preserve-life",
     "tireless", "divine-intervention", "rage",
@@ -23,9 +25,17 @@ FIGHTING = {
     "lands-aid", "breath-weapon", "intimidating-presence", "natures-veil", "superior-defense",
     "sneak-attack", "stunning-strike", "divine-smite", "reckless-attack", "extra-attack",
     "adrenaline-rush", "clouds-jaunt",
+    "bardic-inspiration",  # its die is rolled in a fight, and nobody's sheet keeps it till then
 }  # fmt: skip
 _DULL = {"of", "the", "a", "an", "my", "to", "and", "on", "with", "some", "from", "for", "i"}
-_ORDINAL = re.compile(r"\b(?:level|lvl|slot) ?(\d)\b|\b(\d)(?:st|nd|rd|th)?[ -](?:level|slot)\b")
+# "at level 3", "a level 3 slot", "with a 3rd-level slot", "at 3rd level"; not "the 3rd level of the
+# tower"
+_ORDINAL = re.compile(
+    r"\b(?:level|lvl|slot)[ -]?(\d)\b(?! of)"
+    r"|\b(\d)(?:st|nd|rd|th)?(?:-level\b|[ -](?:level )?(?:spell )?slot)"
+    r"|\b(?:at|as) (?:a )?(\d)(?:st|nd|rd|th)[ -]level\b(?! of)"
+)
+_HOLDERS = {"potion", "scroll", "wand", "staff"}
 
 
 class Named(NamedTuple):
@@ -104,19 +114,72 @@ def named(sheet: dict[str, Any], context: str) -> Named | None:
         offer(row["name"], Named("unknown", s, row["name"]), 0)
     if best is not None and best[3].kind != "unknown":
         return best[3]
-    # "my healing potion", carrying a greater one: what is said is part of the name
-    asked = {w for w in said if w in {"potion", "scroll", "wand", "staff", "healing"}}
-    some = [
-        i for i in carried(sheet) if asked and asked <= {w for n in _names(i) for w in _words(n)}
-    ]
-    if some and (best is None or "scroll" not in asked):
+    # "my healing potion", carrying a greater one: what is said is part of the name. Never another
+    # kind: a potion of flying they don't have is not the one they do
+    some = [] if best else [i for i in carried(sheet) if _may_be(i, said)]
+    if some:
         plain = min(some, key=lambda i: (len(_words(i)), i))
         it = item(plain)
         return Named("item", plain, it.name if it else plain)
     return best[3] if best else None
 
 
+def _may_be(item_id: str, said: list[str]) -> bool:
+    """Whether words that name no one thing ("the potion", "a healing potion") may mean this."""
+    asked = _HOLDERS & set(said)
+    own = {w for n in _names(item_id) for w in _words(n)}
+    if not asked or not asked <= own:
+        return False
+    at = [i for i, w in enumerate(said) if w in asked]
+    beside = {said[j] for i in at for j in (i - 1, i + 1) if 0 <= j < len(said)}
+    return beside & _kinds() <= own
+
+
+@cache
+def _kinds() -> frozenset[str]:
+    """The words that tell one potion, scroll, wand or staff from another."""
+    names = (r["name"] for r in (*table("magic_items").values(), *table("spells").values()))
+    return frozenset(w for n in names for w in _words(n)) - _HOLDERS
+
+
+def one_of(context: str, names: dict[str, str]) -> str:
+    """The id of the longest of some names that was said, the first of two as long, or ""."""
+    said = _words(context)
+    hits = [
+        (len(_words(n)), -at, i) for i, n in names.items() if (at := _found(n, said)) is not None
+    ]
+    return max(hits)[2] if hits else ""
+
+
+def spell_said(context: str, among: Iterable[str] = (), besides: str = "") -> str:
+    """A spell named in what was said, other than in the name of the thing it is cast from: one of
+    `among` first. Of any other, a single word is a spell only when it is cast ("to heal Tobin" is
+    no Heal)."""
+    rest = " ".join(_words(context))
+    if besides:
+        rest = rest.replace(" ".join(_words(besides)), " ")
+    spells = {s: r["name"] for s, r in table("spells").items()}
+    if got := one_of(rest, {s: spells[s] for s in among}):
+        return got
+    sure = {
+        s: n
+        for s, n in spells.items()
+        if len(_words(n)) > 1 or _found(f"cast {n}", rest.split()) is not None
+    }
+    return one_of(rest, sure)
+
+
+def rest_said(context: str) -> str:
+    """Which rest was meant. One nobody can tell is the short one, which costs no day."""
+    said = set(slug(context).split("-"))
+    if said & {"long", "night", "nights", "overnight", "morning", "dawn", "camp", "tomorrow"}:
+        return "long"
+    if said & {"short", "brief", "quick", "hour", "breather", "moment", "minute", "minutes", "nap"}:
+        return "short"
+    return "long" if said & {"sleep", "sleeps", "asleep", "slept", "bed"} else "short"
+
+
 def level_said(context: str) -> int:
     """The slot a player asks for ("at level 3", "with a 3rd-level slot"), 0 when none."""
     m = _ORDINAL.search(context.lower())
-    return int(m[1] or m[2]) if m else 0
+    return int(m[1] or m[2] or m[3]) if m else 0

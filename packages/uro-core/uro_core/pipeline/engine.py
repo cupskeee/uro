@@ -10,6 +10,7 @@ bound (Phase 0/1 compat, `--bare`) the planner/gate are skipped and the flow is 
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -115,6 +116,7 @@ from uro_core.rulesets.base import (
     CharSpecError,
     Choice,
     Combatant,
+    EncounterCtx,
     EncounterOutcome,
     Holding,
     Ruleset,
@@ -401,6 +403,8 @@ class _MadeFoe(NamedTuple):
     many: int = 1  # more than one only under a ruleset whose sheets stand for groups (D-152)
 
 
+# how a plan says the acting character without their id
+_MYSELF = {"self", "me", "myself", "i", "you", "yourself", "the player", "player", "pc"}
 _MAX_SIDE = 20  # creatures one attack can bring in against the one attacking (D-152)
 
 
@@ -426,10 +430,17 @@ def _opening_words(ctx: _Context) -> str:
     )
     if ctx.fight_ends:
         return f"{begun} Narrate it, honoring these outcomes."
+    # a spell on themself, a potion, a rest before the blow: paid for, and so told (D-160)
+    done = (
+        "What MECHANICS says of the player's character before the fight HAS happened. But they "
+        "have NOT struck or hit anyone yet: the attack the player means"
+        if ctx.checks
+        else "The player's character has NOT struck, cast or hit anything yet: what the player "
+        "means"
+    )
     return (
-        f"{begun} The player's character has NOT struck, cast or hit anything yet: what the player "
-        "means to do is their first move, still to be made, and nothing of it has landed or "
-        "missed. Narrate how it starts, honoring any outcomes given, and stop where the player "
+        f"{begun} {done} to do is their first move, still to be made, and nothing of it has landed "
+        "or missed. Narrate how it starts, honoring any outcomes given, and stop where the player "
         "must choose that move."
     )
 
@@ -920,7 +931,7 @@ class Engine:
                     ctx.recall,
                     intent_text,
                     pc_actor_id=ctx.pc_actor_id,
-                    mechanics_traces=traces,
+                    mechanics_traces=[*(c.told for c in ctx.checks), *traces],
                     directives=_opening_words(ctx),
                     style=style,
                     env=env,
@@ -1808,15 +1819,21 @@ class Engine:
         round's turns needs arbiter state the engine can't see, D-31), so a party passes time with
         an explicit skip — nor a beat by someone without a seat (an unbound co-player driving the
         solo PC, anyone on a campaign with no PC)."""
-        if not ctx.cue_days or encounter_events is not None:
+        # A rest the rules gave is time passed whatever else the turn held, and whoever spoke for
+        # the character (D-160): its sheet is committed, so the night behind it is too
+        days = ctx.cue_days if encounter_events is None else ctx.rest_days
+        if not days:
             return 0
-        if await self._store.pc_for_participant(campaign.campaign_id, participant_id) is None:
+        if (
+            not ctx.rest_days
+            and await self._store.pc_for_participant(campaign.campaign_id, participant_id) is None
+        ):
             logger.info("no seat: the intent's %d day(s) aren't recorded (D-77)", ctx.cue_days)
             return 0
         if len(await self._store.campaign_pcs(campaign.campaign_id)) > 1:
             logger.info("party play: the intent's %d day(s) aren't recorded (D-77)", ctx.cue_days)
             return 0
-        return ctx.cue_days
+        return days
 
     async def _pass_time(
         self,
@@ -2156,6 +2173,7 @@ class Engine:
             if combatant is None:
                 return None  # a ref that is not a known actor → not a real fight
             combatants.append(combatant)
+        combatants = self._able(combatants, {aggressor, defender, *made})
         ctx.sides = await self._sides(branch, combatants, made)
 
         encounter_id = f"e:{new_id()}"
@@ -2186,44 +2204,64 @@ class Engine:
         """Everyone an attack is on beside its resolved `target` (D-152), in the plan's order, and
         which of them it makes. An entry is someone ON STAGE by id, or words `_foe` reads. Several
         of one kind are one actor under a ruleset whose sheets stand for groups (`groups = True`),
-        else an actor each. An id nobody has is passed over, never made into a person."""
+        else an actor each. Passed over: the dead, a player's character, and an id nobody has,
+        which is never made into a person."""
         listed = list(trigger.foes)
         key = canonical_name(trigger.foe)
         if not target and key and key not in {canonical_name(f.name) for f in listed}:
             listed.insert(0, PlanFoe(name=trigger.foe, threat=trigger.foe_threat))
+        hit = await self._store.get_actor(branch, target) if target else None
+        # the one attacked may be listed again in words: that is them, not another of them
+        targets = {canonical_name(n) for n in (hit.name, *hit.aliases)} if hit else set()
         grouped = bool(getattr(self._ruleset, "groups", False))
         most = _MAX_SIDE if grouped else MAX_FOES
         ids: list[str] = []
         made: dict[str, _MadeFoe] = {}
+        named: dict[str, int] = {}  # how many bear each name so far, so no two read the same
+        kinds: dict[tuple[str, str], str] = {}  # a group already made, by name and threat
         for entry in listed:
             room = most - bool(target) - sum(made[i].many if i in made else 1 for i in ids)
             if room <= 0:
                 break
-            ref = entry.name.strip().strip("[]")
-            if await self._store.get_actor(branch, ref) is not None:
-                if ref != target and ref not in ids:
+            ref, count = entry.name, max(1, entry.count)
+            actor = await self._store.get_actor(branch, ref)
+            if actor is not None:
+                fair = actor.status != "dead" and not await self._store.is_pc(branch, ref)
+                if fair and ref != target and ref not in ids:
                     ids.append(ref)
                 continue
             if ref.startswith("a:"):
                 continue
-            known, new = await self._foe(branch, entry.name, entry.threat)
-            count = min(room, max(1, entry.count))
-            if known and new is None:  # a person the world knows by those words is one of them
-                if known != target and known not in ids:
-                    ids.append(known)
-                count = 0
-            if new is None or count == 0:
+            key = canonical_name(ref)
+            known, new = (target, None) if key in targets else await self._foe(branch, ref, "")
+            if known and new is None:  # someone the world knows by those words is one of them
+                if known != target:
+                    if await self._store.is_pc(branch, known):
+                        continue
+                    if known not in ids:
+                        ids.append(known)
+                        room -= 1
+                named.setdefault(key, 1)
+                count -= 1  # and the rest of them are others like them
+            count = min(room, count)
+            if count <= 0:
                 continue
-            if grouped:
-                batch = [new._replace(many=count)]
-            else:
-                batch = [new] + [
-                    new._replace(actor_id=f"a:{new_id()}", name=f"{new.name} {n}")
-                    for n in range(2, count + 1)
-                ]
-            for foe in batch:
+            _, new = await self._foe(branch, ref, entry.threat, another=True)
+            if new is None:
+                continue
+            if grouped and (same := kinds.get((key, new.threat))):
+                made[same] = made[same]._replace(many=made[same].many + count)
+                continue
+            for _ in range(1 if grouped else count):
+                n = named[key] = named.get(key, 0) + 1
+                foe = new._replace(
+                    actor_id=f"a:{new_id()}",
+                    name=new.name if n == 1 else f"{new.name} {n}",
+                    many=count if grouped else 1,
+                )
                 ids.append(foe.actor_id)
                 made[foe.actor_id] = foe
+                kinds[key, new.threat] = foe.actor_id
         return ids, made
 
     async def _allies(
@@ -2235,7 +2273,7 @@ class Engine:
         away = self._away(ctx.recall)
         out: list[str] = []
         for ref in trigger.allies:
-            ally = await self._resolve_ref(branch, ref.strip().strip("[]"))
+            ally = await self._resolve_ref(branch, ref)
             if not ally or ally in taken or ally in out or ally in away:
                 continue
             actor = await self._store.get_actor(branch, ally)
@@ -2243,6 +2281,18 @@ class Engine:
                 continue
             out.append(ally)
         return out[: MAX_FOES - 1]
+
+    def _able(self, combatants: list[Combatant], sure: set[str]) -> list[Combatant]:
+        """Those who can fight at all, and whoever is `sure` to be in it: a friend, or another foe,
+        already beaten isn't told as standing there with a blade. The ruleset says who stands."""
+        assert self._ruleset is not None
+        ctx = EncounterCtx(encounter_id="e:trial", combatants=copy.deepcopy(combatants))
+        try:
+            up = standing(self._ruleset, self._ruleset.start_encounter(ctx, Rng(0)))
+        except Exception as exc:  # the fight itself will say what is wrong
+            logger.warning("who can fight couldn't be read: %s", exc)
+            return combatants
+        return [c for c in combatants if up is None or c.actor_id in up or c.actor_id in sure]
 
     async def _sides(
         self, branch: str, combatants: list[Combatant], made: dict[str, _MadeFoe]
@@ -2259,11 +2309,14 @@ class Engine:
             sides.setdefault(c.team, []).append(name)
         return " against ".join(", ".join(names) for names in sides.values())
 
-    async def _foe(self, branch: str, words: str, threat: str) -> tuple[str, _MadeFoe | None]:
+    async def _foe(
+        self, branch: str, words: str, threat: str, *, another: bool = False
+    ) -> tuple[str, _MadeFoe | None]:
         """Who an attack with no resolvable target is on (D-127): the planner's few words for
         someone the story showed. A living person the world knows by those words is who is meant,
         and so is a foe an open fight made by them; otherwise one is made (provenance `foe`),
-        unless the instance bars play from making people. ("", None) when the words name nobody."""
+        unless the instance bars play from making people. ("", None) when the words name nobody.
+        `another`: one is made even so, for the second and third of a kind."""
         assert self._ruleset is not None
         name = " ".join(words.split())[:_FOE_CHARS].strip()
         # words a model writes when it has nobody to name ("none", "n/a", "..."), or an article
@@ -2275,7 +2328,8 @@ class Engine:
         same = [
             r
             for r in rows
-            if r["status"] != "dead"
+            if not another
+            and r["status"] != "dead"
             and key in {canonical_name(r["name"]), *(canonical_name(a) for a in r["aliases"])}
         ]
         # A person the world already knows by those words is who is meant. A foe an earlier fight
@@ -2507,7 +2561,7 @@ class Engine:
         branch = campaign.branch_id
         actor_ids = {pc_actor_id} if pc_actor_id else set()
         actor_ids |= {m.actor for m in plan.mechanics if m.actor}
-        reach = await self._reach(campaign, plan, recall, pc_actor_id)
+        reach, aims = await self._reach(campaign, plan, recall, pc_actor_id)
         near = {a for ids in reach.values() for a in ids}
         sheets: dict[str, dict[str, Any]] = {}
         read: dict[str, dict[str, Any] | None] = {}
@@ -2547,6 +2601,7 @@ class Engine:
             holdings=held,
             modifiers=modifiers,
             reach=reach,
+            aims=aims,
             passive=passive,
         )
         if near:  # the ruleset knows people by id; whoever reads its words knows them by name
@@ -2566,10 +2621,11 @@ class Engine:
 
     async def _reach(
         self, campaign: Campaign, plan: BeatPlan, recall: RecallBundle, pc_actor_id: str
-    ) -> dict[int, list[str]]:
-        """Whom each of the acting character's own checks is for (D-154), by its place in the plan:
-        its target, then any `allies` it names. Only who can be helped now: known, alive, not away
-        from the scene, and in no fight, which holds the sheets of those in it."""
+    ) -> tuple[dict[int, list[str]], dict[int, str]]:
+        """Whom each of the acting character's own checks may reach (D-154), by its place in the
+        plan: its target, then any `allies` it names. Only who can be helped now: known, alive, not
+        away from the scene, and in no fight, which holds the sheets of those in it. And who each
+        is for (D-160), reachable or not: themself, someone, or the plan's words for them."""
         assert self._ruleset is not None
         branch = campaign.branch_id
         fights = {a.id for a in self._ruleset.affordances() if a.starts_encounter}
@@ -2579,7 +2635,7 @@ class Engine:
             if m.affordance not in fights and m.actor in ("", pc_actor_id)
         }
         if not pc_actor_id or not any(asked.values()):
-            return {}
+            return {}, {}
         held = {
             a
             for s, log in await self._store.open_encounters(branch)
@@ -2587,15 +2643,27 @@ class Engine:
         }
         away = self._away(recall)
         out: dict[int, list[str]] = {}
+        aims: dict[int, str] = {}
         for i, refs in asked.items():
             for ref in refs[:MAX_FOES]:
-                who = await self._resolve_ref(branch, ref.strip().strip("[]"))
+                me = ref.strip().casefold() in _MYSELF
+                who = pc_actor_id if me else await self._resolve_ref(branch, ref)
+                aims.setdefault(i, who or ref)
                 if not who or who == pc_actor_id or who in held | away or who in out.get(i, []):
+                    continue
+                # someone this turn's words didn't recall at all is there only if the last turn left
+                # them there; a player's character is at the table
+                if (
+                    recall.scene is not None
+                    and who not in {a.actor_id for a in recall.actors}
+                    and who not in recall.scene.present
+                    and not await self._store.is_pc(branch, who)
+                ):
                     continue
                 actor = await self._store.get_actor(branch, who)
                 if actor is not None and actor.status != "dead":
                     out.setdefault(i, []).append(who)
-        return out
+        return out, aims
 
     @staticmethod
     def _away(recall: RecallBundle) -> set[str]:

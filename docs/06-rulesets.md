@@ -78,8 +78,11 @@ difficulty faced and the band); the engine sends it only for the acting player's
 
 **What a check is for, whom it reaches, how long it takes (D-153 to D-155).** `CheckRequest.context`
 says in a few words what is being done (a model's paraphrase, so a hint), for an affordance that
-stands for many things; the narrator is told it beside the check's trace (D-159). On the acting player's own check, `CheckRequest.others` holds the sheets of
-whoever it is for, `target` first; return the ones it changed in `CheckResult.others`, by actor id,
+stands for many things; the narrator is told it beside the check's trace (D-159). On the acting
+player's own check, `CheckRequest.others` holds the sheets of
+whoever it may reach. `target` is who it is for: `actor` for themself, and someone with no sheet in
+`others` (or words naming nobody known) when they can't be reached, which a ruleset refuses rather
+than helping somebody else (D-160). Return the ones it changed in `CheckResult.others`, by actor id,
 and only to help: what hurts someone is a fight, and the engine can't tell. `CheckResult.days` is
 the in-fiction days it took (a night's sleep is 1). A ruleset whose choices do the same has
 `choose(sheet, choice_id, answer, others) -> ChoiceAnswer` (`{sheet, others, days}`), used instead of

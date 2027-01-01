@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import copy
 import re
-from typing import Any, Literal
+from collections.abc import Callable
+from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from uro_core.domain.events import NoticedCue
@@ -44,7 +45,7 @@ from uro_5e.bodies import (
     weapon_act,
 )
 from uro_5e.compile import spell
-from uro_5e.content import find, slug, table, thing
+from uro_5e.content import class_spells, find, slug, table, thing
 from uro_5e.items import item
 
 Sheet = dict[str, Any]
@@ -155,6 +156,33 @@ def revives(s: Any) -> bool:
     return any(o["op"] == "revive" for o in s.always)
 
 
+class Gift(NamedTuple):
+    """A spell that comes from a thing or a god: its level, and what paying for it does. `pay` may
+    refuse it, or answer False when it is spent and comes to nothing."""
+
+    level: int
+    pay: Callable[[fg.Play, Body], bool]
+
+
+def _neediest(some: list[Body], fallen: bool) -> Body | None:
+    """Of one actor's bodies (a group is several), the living one worst hurt, or a fallen one."""
+    return min(
+        (x for x in some if x.dead == fallen), key=lambda x: x.hp / max(1, x.max_hp), default=None
+    )
+
+
+def _materials(sid: str) -> tuple[int, str]:
+    """What a spell uses up of things that have a price, in copper pieces, and its words."""
+    text = str(table("spells")[sid]["components"])
+    head, used, _ = text.partition("which the spell consumes")
+    if not used:
+        return 0, ""
+    worth = [int(n.replace(",", "")) * 100 for n in re.findall(r"worth ([\d,]+)\+? GP", head)]
+    worth += [int(n) for n in re.findall(r"(\d+) Copper Pieces", head)]
+    words = head.partition("(")[2].removesuffix("all of ").strip(" ,")
+    return (sum(worth) if "all of" in head else worth[-1] if worth else 0), words
+
+
 # What a trap costs by level (1, 5, 11, 17): its DC and its dice, from the SRD's example traps
 # (Poisoned Needle for a nuisance, Collapsing Roof for a deadly one).
 HARM = {
@@ -204,9 +232,25 @@ class Config(BaseModel):
     story_loot: bool = Field(
         True, description="whether what the story gives and takes goes on the sheet by itself"
     )
+    costly_materials: bool = Field(
+        True,
+        description="whether a spell that uses up something with a price takes it from the purse "
+        "outside a fight",
+    )
     play_monsters: bool = Field(
         False, description="whether a player's character may be a stat block instead of a class"
     )
+
+
+class Growth(BaseModel):
+    """What an award may hold; a word it doesn't know is a mistake to say, not to pass over."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    levels: int = Field(0, ge=0, le=20)
+    xp: int = Field(0, ge=0, le=1_000_000)
+    wins: int = Field(0, ge=0, le=100)
+    plot: str = Field("", max_length=200)
 
 
 class Fifth:
@@ -335,8 +379,17 @@ class Fifth:
         if not sheet.get("classes"):
             return sheet
         new = copy.deepcopy(sheet)
-        gained, wins = int(award.data.get("xp", 0)), int(award.data.get("wins", 0))
-        if plot := str(award.data.get("plot", "")):  # a plot pays once, however often it ends
+        try:
+            grown = Growth.model_validate(award.data)
+        except ValidationError as exc:
+            raise CharSpecError(
+                [
+                    SpecProblem(loc=["award", *(str(x) for x in e["loc"])], message=e["msg"])
+                    for e in exc.errors()
+                ]
+            ) from None
+        gained, wins = grown.xp, grown.wins
+        if plot := grown.plot:  # a plot pays once, however often it ends
             if plot in new.get("plots", []):
                 return sheet
             new["plots"] = [*new.get("plots", []), plot][-200:]
@@ -345,7 +398,7 @@ class Fifth:
         new["xp"] = int(new.get("xp", 0)) + gained
         new["wins"] = int(new.get("wins", 0)) + wins
         level = ch.total_level(new)
-        due = int(award.data.get("levels", 0))
+        due = grown.levels
         if self.config.advancement == "xp":
             due += sum(1 for need in ch.XP[level + new["levels_ready"] :] if new["xp"] >= need)
         elif self.config.advancement == "milestone" and new["wins"] >= self.config.fights_per_level:
@@ -354,7 +407,7 @@ class Fifth:
         new["levels_ready"] = max(0, min(self.config.max_level - level, new["levels_ready"] + due))
         while self.config.auto_level and new["levels_ready"]:
             new["levels_ready"] -= 1
-            new = ch.level_up(new, "", {})
+            new = loot.wake(ch.level_up(new, "", {}))
         return new
 
     def award_for(self, plot: dict[str, Any]) -> Award | None:
@@ -578,7 +631,7 @@ class Fifth:
             return self._built(got, Rng(0))
         if choice_id == "level":
             new["levels_ready"] -= 1
-            return ch.level_up(new, str(answer.get("class", "")), answer)
+            return loot.wake(ch.level_up(new, str(answer.get("class", "")), answer))
         if choice_id == "rest":
             if answer.get("land") and not (answer.get("rest") == "long" and self._landed(new)):
                 raise ch.bad("land", "a druid of the land chooses one with a long rest")
@@ -738,41 +791,86 @@ class Fifth:
         answer: dict[str, Any],
         others: dict[str, Sheet] | None = None,
         rng: Rng | None = None,
+        *,
+        aim: str = "",
+        gift: Gift | None = None,
     ) -> tuple[Sheet, dict[str, Sheet], list[str]]:
         """A spell outside a fight: the caster's sheet, those of whoever it changed, and what was
-        said. `others`, the one it is for first."""
+        said. `others` are those it may reach; `aim` says it is for the caster first (`me`) or for
+        someone who isn't there (`lost`). A `gift` is a spell from a thing or a god, not a slot."""
         sid, others = slug(str(answer.get("spell", ""))), others or {}
-        if sid not in ch.castable(new):
+        if gift is None and sid not in ch.castable(new):
             raise ch.bad("spell", "a spell you know or have prepared")
         play, b = self._alone(new, rng or ch.dice_for(new))
         s = spell(sid)
         if s.target.get("self"):
-            others = {}  # it is for its caster, whoever was named
+            others, aim = {}, ""  # it is for its caster, whoever was named
         beside = self._beside(play, others)
         ritual = bool(answer.get("ritual")) and "Ritual" in table("spells")[sid]["casting_time"]
-        level = s.level if ritual else play.slot_for(b, sid, int(answer.get("level") or s.level))
-        if level is None:
-            raise ch.bad("level", "no spell slot left for that")
-        if not ritual:
-            play.pay(b, sid, level)
-        if any(e.get("spell") == sid and e.get("level", 0) >= level for e in new["lasting"]):
-            raise ch.bad("spell", f"{s.name} is on you already")
+        level: int | None
+        if gift is not None:
+            level = gift.level
+        else:
+            want = max(s.level, int(answer.get("level") or 0))
+            level = s.level if ritual else play.slot_for(b, sid, want)
+            pact = level is not None and new.get("pact", 0) > 0 and ch.pact(new)[1] == level
+            if level is None or (answer.get("level") and not ritual and level != want and not pact):
+                raise ch.bad("level", "no spell slot left for that")
+        price, stuff = (0, "") if gift else _materials(sid)
+        if price and self.config.costly_materials and loot.purse(new) < price:
+            have = loot.say_money(loot.purse(new))
+            raise ch.bad("spell", f"{s.name} uses up {stuff}, and you have {have}")
+        reached = {k: _neediest(some, revives(s)) for k, some in beside.items()}
+        if revives(s) and not any(reached.values()):
+            raise ch.bad("target", f"nobody {s.name} could bring back is here")
         told = not s.always or any(o["op"] == "story" for o in s.always)
-        if not told and s.target.get("who") in ("ally", "any") and not s.save:
-            opts = {"choice": str(answer.get("choice", ""))}
+        helps = not told and s.target.get("who") in ("ally", "any") and not s.save
+        ids: list[str] = []
+        on = {b.id: new, **{x.id: others[k] for k, x in reached.items() if x}}
+        if helps:
+            if aim == "lost":
+                raise ch.bad("target", "they aren't within your reach")
             most = s.target.get("count") or 99
             most += s.scale.get("count", 0) * max(0, level - s.level)
             # for whoever was named; for the caster too when there is room, or nobody was
-            up = [x[0].id for x in beside.values() if x[0].dead == revives(s)]
-            if others and not up:
+            up = [x.id for x in reached.values() if x]
+            if others and not up and aim != "me":
                 raise ch.bad("target", f"{s.name} can do nothing for them")
-            ids = [*up, *([b.id] if not up or most > max(1, len(up)) else [])]
-            play.cast(b, sid, ids[:most], level=level, free=True, opts=opts)
-        elif others and (s.save or not told):
-            self._tell_on(play, b, sid, level, next(iter(beside.values()))[0])
+            mine = [b.id] if not up or aim == "me" or most > len(up) else []
+            ids = ([*mine, *up] if aim == "me" else [*up, *mine])[:most]
+        else:
+            ids = [b.id]
+
+        def has(sheet: Sheet) -> bool:
+            return any(
+                e.get("spell") == sid and e.get("level", 0) >= level
+                for e in sheet.get("lasting", [])
+            )
+
+        if (helps or not others) and ids and all(has(on[x]) for x in ids):
+            raise ch.bad("spell", f"{s.name} is on {'you' if ids == [b.id] else 'them'} already")
+        ids = [x for x in ids if not has(on[x])]
+        # everything that could refuse it has been asked: now it is paid for
+        if gift is not None:
+            if not gift.pay(play, b):
+                return self._sheet_of(play, [b]), {}, list(play.log)
+        elif not ritual:
+            play.pay(b, sid, level)
+        if helps:
+            opts = {"choice": str(answer.get("choice", ""))}
+            play.cast(b, sid, ids, level=level, free=True, opts=opts)
+        elif others and (s.save or s.attack or not told):
+            first = next((x for x in reached.values() if x), None)
+            if first is None:
+                raise ch.bad("target", f"{s.name} can do nothing to them")
+            self._tell_on(play, b, sid, level, first)
         else:
             play.say(f"{b.id} casts {s.name}" + (" as a ritual" if ritual else ""))
+        b.flags.pop("item", None)
         out = self._sheet_of(play, [b])
+        if price and self.config.costly_materials:
+            out["gold"], out["coppers"] = divmod(loot.purse(out) - price, 100)
+            play.say(f"it uses up {stuff}")
         out["study"] = {k: n for k, n in out.get("study", {}).items() if n < ch.ANY}
         words = s.text if len(s.text) < 260 else s.text[:257].rsplit(" ", 1)[0] + "…"
         out["last_spell"] = {"name": s.name, "level": level, "text": words}
@@ -798,30 +896,139 @@ class Fifth:
         name: str,
         others: dict[str, Sheet] | None = None,
         rng: Rng | None = None,
+        *,
+        aim: str = "",
+        said: str = "",
     ) -> tuple[Sheet, dict[str, Sheet], list[str]]:
         if new["pack"].get(name, 0) <= 0 and name not in new["items"]:
             raise ch.bad("item", "you carry none")
-        return self._do(new, f"item:{name}", others or {}, rng)
+        it = item(name)
+        if it and it.spells and (it.category == "Scroll" or not it.one_use):
+            asked = powers.spell_said(said, it.spells, it.name)
+            if asked and asked not in it.spells:
+                has = ", ".join(spell(x).name for x in it.spells)
+                raise ch.bad("item", f"{it.name} casts {has}")
+            if asked or not it.active:
+                sid = asked or next(iter(it.spells))
+                gift = self._from_item(new, name, it, sid, powers.level_said(said))
+                return self._cast(new, {"spell": sid}, others, rng, aim=aim, gift=gift)
+        return self._do(new, f"item:{name}", others or {}, rng, aim=aim)
+
+    def _from_item(self, sheet: Sheet, name: str, it: Any, sid: str, want: int) -> Gift:
+        """A spell out of a scroll, a wand or a staff with no fight on, and what it costs. It is
+        never turned on whoever holds it: one that harms is told, as the same spell from a slot."""
+        s = spell(sid)
+        if it.category == "Scroll":
+            own = ch.levels(sheet)
+            lists = [c for c in own if c in ch.CASTING and sid in ch.spell_list(c, own[c])]
+
+            def read(play: fg.Play, b: Body) -> bool:
+                thief = not lists and "use-magic-device" in b.traits
+                if not lists and not thief:
+                    raise ch.bad("item", "that scroll is unreadable to you")
+                b.sheet["pack"][name] -= 1
+                play.say(f"{b.id} reads {it.name}")
+                top = max((ch.known_spells(c, own[c])[2] for c in lists), default=1)
+                ability = "arcana" if thief else ch.CASTING[lists[0]]
+                if s.level > top and not play.check(b, ability, 10 + s.level):
+                    play.say("the words come to nothing")
+                    return False
+                b.flags["item"] = [it.dc, it.to_hit]
+                return True
+
+            return Gift(s.level, read)
+        base = it.levels.get(sid, s.level)
+        level = want if it.most and base <= want < base + it.most else base
+        cost = it.spells[sid] + level - base
+
+        def spend(play: fg.Play, b: Body) -> bool:
+            if not steps._holds(b, name):
+                raise ch.bad("item", f"{it.name} works only for someone attuned to it")
+            charges = b.sheet.setdefault("charges", {})
+            left = charges.get(name, it.charges)
+            if left < cost:
+                raise ch.bad("item", f"{it.name} has {left} charges left, and that takes {cost}")
+            if not steps._casts_now(play, b):
+                raise ch.bad("item", "you can't cast a spell now, from a slot or from a thing")
+            charges[name] = left - cost
+            if it.dc or it.to_hit:
+                b.flags["item"] = [it.dc, it.to_hit]
+            return True
+
+        return Gift(level, spend)
+
+    def _feature(
+        self, new: Sheet, key: str, others: dict[str, Sheet], rng: Rng, aim: str, said: str
+    ) -> tuple[Sheet, dict[str, Sheet], list[str]]:
+        """A feature of their own, with what was said of it: which spell, shape or slot."""
+        data: dict[str, Any] = {}
+        low = said.lower()
+        if key in ("font-of-magic", "spell-to-points"):
+            if re.search(r"\bslots?\b.*\b(?:in)?to\b.*\bpoints?\b", low):
+                key = "spell-to-points"
+            elif re.search(r"\bpoints?\b.*\b(?:in)?to\b.*\bslots?\b", low):
+                key = "font-of-magic"
+        if key in ("font-of-magic", "spell-to-points", "font-of-inspiration", "wild-resurgence"):
+            if level := powers.level_said(said):
+                data["level"] = level
+        elif key == "wild-shape":
+            shapes = {i: r["name"] for i, r in table("monsters").items()}
+            beasts = {i: n for i, n in shapes.items() if table("monsters")[i]["type"] == "Beast"}
+            # a shape they can't take is refused by name, when it is the one asked for
+            asked = low.partition(" into ")[2]
+            if form := powers.one_of(said, beasts) or powers.one_of(asked, shapes):
+                data["form"] = form
+        elif key == "divine-intervention":
+            sid = powers.spell_said(said) or "mass-cure-wounds"
+            fits = 0 < class_spells("cleric").get(sid, 0) <= 5 and spell(sid).cost != "reaction"
+            if not fits:
+                raise ch.bad("spell", f"{spell(sid).name} isn't a cleric spell of level 1 to 5")
+
+            def pray(play: fg.Play, b: Body) -> bool:
+                if not b.use_of(key):
+                    raise ch.bad("spell", "that is spent until a long rest")
+                b.spend(key)
+                return True
+
+            if key not in ch.resources(new):
+                raise ch.bad("spell", "you can't use divine intervention now")
+            gift = Gift(spell(sid).level, pray)
+            return self._cast(new, {"spell": sid}, others, rng, aim=aim, gift=gift)
+        return self._do(new, f"use:{key}", others, rng, aim=aim, data=data)
 
     def _do(
-        self, new: Sheet, kind: str, others: dict[str, Sheet], rng: Rng | None = None
+        self,
+        new: Sheet,
+        kind: str,
+        others: dict[str, Sheet],
+        rng: Rng | None = None,
+        *,
+        aim: str = "",
+        data: dict[str, Any] | None = None,
     ) -> tuple[Sheet, dict[str, Sheet], list[str]]:
         """One of a turn's steps, taken with nobody to fight."""
         play, b = self._alone(new, rng or ch.dice_for(new))
         beside = self._beside(play, others)
         b = play.b(b.id)
-        who = next(iter(beside.values()))[0].id if beside else b.id
-        if beside and kind.startswith("item:") and (it := item(kind[5:])) and it.save:
-            raise ch.bad("target", f"{it.name} is no kindness: that starts a fight")
-        steps.step(play, b, kind, who, {})
+        own = kind.startswith("use:") and steps.uses_now(play, b).get(kind[4:]) == "self"
+        if aim == "lost" and not own:
+            raise ch.bad("target", "they aren't within your reach")
+        who = b.id
+        if beside and aim != "me":
+            first = _neediest(next(iter(beside.values())), False)
+            if first is None:
+                raise ch.bad("target", "that can do nothing for them")
+            who = first.id
+            if kind.startswith("item:") and (it := item(kind[5:])) and it.save:
+                raise ch.bad("target", f"{it.name} is no kindness: that starts a fight")
+        steps.step(play, b, kind, who, data or {})
         b = play.b(b.id)
         return self._sheet_of(play, [b]), self._changed(play, beside, others), play.log
 
     def _rest(self, req: CheckRequest) -> CheckResult:
         """A rest the player says they take: an hour, or the night and the day it costs (D-155)."""
-        said = f" {slug(req.context).replace('-', ' ')} "
-        long = not any(w in said for w in (" short ", " hour ", " breather ", " catch "))
-        kind = "long" if long else "short"
+        kind = powers.rest_said(req.context)
+        long = kind == "long"
         sheet = copy.deepcopy(req.sheet)
         if not sheet.get("classes") or sheet.get("dead"):
             return CheckResult(outcome="failure", trace="there is no rest to be had")
@@ -862,22 +1069,28 @@ class Fifth:
             return no("they don't have that spell ready")
         if got.kind == "fight":
             return no("it is for a fight")
+        aim = "" if not req.target or req.target in req.others else "lost"
+        if req.actor and req.target == req.actor:
+            aim = "me"
         try:
             if got.kind == "spell":
                 answer = {"spell": got.id, "ritual": "ritual" in said.lower()}
                 if level := powers.level_said(said):
                     answer["level"] = level
-                new, others, log = self._cast(sheet, answer, req.others, rng)
+                new, others, log = self._cast(sheet, answer, req.others, rng, aim=aim)
             elif got.kind == "item":
-                new, others, log = self._drink(sheet, got.id, req.others, rng)
+                new, others, log = self._drink(sheet, got.id, req.others, rng, aim=aim, said=said)
             else:
-                new, others, log = self._do(sheet, f"use:{got.id}", req.others, rng)
+                new, others, log = self._feature(sheet, got.id, req.others, rng, aim, said)
         except CharSpecError as exc:
             return no("; ".join(p.message for p in exc.problems))
         except fg.Refused as exc:
             return no(str(exc))
         if got.kind == "item" and item(got.id) and new["pack"].get(got.id) is not None:
             new["just_used"] = got.id
+        made = [i for i, n in new["pack"].items() if n > req.sheet["pack"].get(i, 0)]
+        if made:  # berries out of nothing: the telling will say so too
+            new["just_made"] = made
         resisted = any("resists it" in x for x in log)
         return CheckResult(
             outcome="failure" if resisted else "success",

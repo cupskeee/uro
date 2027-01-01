@@ -1137,6 +1137,9 @@ def _use(play: Play, b: Body, key: str, target: str | None, data: dict[str, Any]
         if level not in have:
             raise Refused(f"you have no level {level} slot")
         most = ch.class_row("sorcerer", own["sorcerer"])["points"]
+        if b.use_of("sorcery-points") >= most:
+            raise Refused("your sorcery points are full")
+        play.say(f"{b.id} turns a level {level} slot into sorcery points")
         b.sheet["slots"][str(level)] -= 1
         b.sheet["uses"]["sorcery-points"] = min(most, b.use_of("sorcery-points") + level)
     elif key in ("font-of-inspiration", "wild-resurgence"):
@@ -1155,6 +1158,7 @@ def _use(play: Play, b: Body, key: str, target: str | None, data: dict[str, Any]
         if b.use_of("sorcery-points") < cost[0] or own["sorcerer"] < cost[1]:
             raise Refused(f"you can't make a level {level} slot now")
         b.spend("sorcery-points", cost[0])
+        play.say(f"{b.id} makes a level {level} slot of {cost[0]} sorcery points")
         b.sheet["slots"][str(level)] = b.sheet["slots"].get(str(level), 0) + 1
     elif key == "divine-intervention":
         _intervene(play, b, target, data)

@@ -6,16 +6,25 @@ from typing import Any
 
 import pytest
 from uro_core.adapters.postgres.store import PostgresEventStore
-from uro_core.characters import start_campaign
-from uro_core.domain.events import actor_created, actor_died
+from uro_core.characters import join_campaign, start_campaign
+from uro_core.domain.events import actor_created, actor_died, sheet_updated
 from uro_core.domain.ids import new_id
 from uro_core.pipeline.encounter import TurnChoice, fighters_of
 from uro_core.pipeline.engine import BeatResult, Engine
-from uro_core.pipeline.plan import BeatPlan, PlanFoe, PlanMechanic, parse_plan
+from uro_core.pipeline.plan import (
+    BeatPlan,
+    PlanFoe,
+    PlanMechanic,
+    parse_plan,
+    read_ref,
+    validate_plan,
+)
 from uro_core.providers.adapters.stub import hashing_embedding
 from uro_core.providers.base import CompletionRequest
 from uro_core.providers.router import ProviderRouter
 from uro_core.rulesets import registry
+from uro_core.rulesets.base import CharSpec
+from uro_core.rulesets.rng import Rng
 
 
 class _Narrator:
@@ -180,3 +189,111 @@ def test_a_models_near_misses_are_read() -> None:
         ("bat", 12),
     ]
     assert first.allies == ["a:tobin"] and second.foes == [] and second.allies == []
+
+
+# --- what the review found (2027-01-01) ---
+
+
+@pytest.mark.parametrize(
+    ("said", "read"),
+    [
+        ("- Brute [a:brute] (thug)", "a:brute"),
+        ("Brute [a:brute]", "a:brute"),
+        ("[a:brute]", "a:brute"),
+        ("[Brute]", "Brute"),
+        ("Ada [01MB87ECCH5YJC7WAVMBCJ0BZQ]", "01MB87ECCH5YJC7WAVMBCJ0BZQ"),
+        ("bruiser [wounded]", "bruiser"),
+        (" a dock rat ", "a dock rat"),
+        ("", ""),
+    ],
+)
+def test_a_person_is_read_as_the_prompt_lists_them(said: str, read: str) -> None:
+    assert read_ref(said) == read
+
+
+def test_an_attack_on_nobody_known_is_asked_again() -> None:
+    rules = registry.resolve("uro-basic").affordances()
+    attack = next(a.id for a in rules if a.starts_encounter)
+
+    def errors(**who: Any) -> list[str]:
+        plan = BeatPlan(mechanics=[PlanMechanic(affordance=attack, **who)])
+        return validate_plan(plan, rules, {"a:brute"})
+
+    assert errors(foes=[PlanFoe(name="a:bruiser", count=2)])
+    # one of several is passed over, as before
+    assert not errors(foes=[PlanFoe(name="a:bruiser"), PlanFoe(name="rat")])
+    assert not errors(target="a:brute", foes=[PlanFoe(name="a:bruiser")])
+    one = parse_plan(
+        '{"mechanics": [{"affordance": "attack", "foes": {"name": "rat", "count": 2}}]}'
+    )
+    assert one is not None and [(f.name, f.count) for f in one.mechanics[0].foes] == [("rat", 2)]
+
+
+@pytest.mark.parametrize("ruleset", ["uro-basic", "uro-5e"])
+async def test_nobody_is_there_twice_or_missing(store: PostgresEventStore, ruleset: str) -> None:
+    grouped = ruleset == "uro-5e"
+
+    async def foes(target: str, *listed: PlanFoe) -> list[str]:
+        engine, c, _ = await _begin(store, ruleset)
+        plan = _attack(engine, target=target, foes=list(listed), allies=["Tobin [a:tobin]"])
+        await engine.run_beat(c, "p1", "I attack Brute", plan=plan)
+        sides = await _sides(store, c.branch_id)
+        assert sides["aggressor"] == ["Ada", "Tobin"]
+        return sides["defender"]
+
+    rat = PlanFoe(name="rat")
+    # the one attacked, listed again as the prompt shows them or in words
+    for again in ("Brute [a:brute]", "[Brute]", "the brute"):
+        assert await foes("a:brute", PlanFoe(name=again), rat) == ["Brute", "rat"], again
+    # three of a kind, one of whom the world knows
+    three = await foes("", PlanFoe(name="brute", count=3))
+    assert three == (["Brute", "brute 2"] if grouped else ["Brute", "brute 2", "brute 3"])
+    # two entries of one kind
+    assert await foes("", rat, rat) == (["rat"] if grouped else ["rat", "rat 2"])
+    # the dead are not fought
+    assert await foes("", PlanFoe(name="a:ghost"), rat) == ["rat"]
+
+
+async def test_the_foe_of_an_earlier_fight_is_not_doubled(store: PostgresEventStore) -> None:
+    engine, c, _ = await _begin(store)
+    made = actor_created(actor_id="a:old", name="bruiser", provenance="foe")
+    await store.append_beat(c.branch_id, [made])
+    plan = _attack(engine, target="a:old", foes=[PlanFoe(name="bruiser"), PlanFoe(name="rat")])
+    await engine.run_beat(c, "p1", "I attack the bruiser", plan=plan)
+    assert (await _sides(store, c.branch_id))["defender"] == ["bruiser", "rat"]
+
+
+async def test_a_beaten_friend_does_not_fight(store: PostgresEventStore) -> None:
+    engine, c, narrator = await _begin(store)
+    rules = registry.resolve("uro-basic")
+    sheet = {**rules.new_character(CharSpec(), Rng(0)), "hp": 0}
+    down = sheet_updated(actor_id="a:tobin", sheet=sheet, ruleset_id="uro-basic")
+    await store.append_beat(c.branch_id, [down])
+    plan = _attack(engine, target="a:brute", allies=["a:tobin"])
+    await engine.run_beat(c, "p1", "Tobin and I attack Brute", plan=plan)
+    assert (await _sides(store, c.branch_id))["aggressor"] == ["Ada"]
+    assert "Ada against Brute" in narrator.asked
+
+
+async def test_another_players_character_listed_first_stops_nothing(
+    store: PostgresEventStore,
+) -> None:
+    engine, c, _ = await _begin(store)
+    await join_campaign(store, c, participant_id="p2", new_pc_name="Bo")
+    plan = _attack(engine, foes=[PlanFoe(name="Bo"), PlanFoe(name="guard")])
+    await engine.run_beat(c, "p1", "I attack", plan=plan)
+    assert await _sides(store, c.branch_id) == {"aggressor": ["Ada"], "defender": ["guard"]}
+
+
+async def test_what_was_done_before_the_blow_is_told(store: PostgresEventStore) -> None:
+    engine, c, narrator = await _begin(store, "uro-5e")
+    plan = BeatPlan(
+        mechanics=[
+            PlanMechanic(affordance="stealth", context="creep up on him"),
+            *_attack(engine, target="a:brute").mechanics,
+        ]
+    )
+    beat = await engine.run_beat(c, "p1", "I creep up on Brute and strike", plan=plan)
+    assert f"- {beat.check_traces[0]} (what was tried: creep up on him)" in narrator.asked
+    assert "HAS happened" in narrator.asked and "NOT struck or hit anyone yet" in narrator.asked
+    assert "NOT struck, cast or hit anything" not in narrator.asked

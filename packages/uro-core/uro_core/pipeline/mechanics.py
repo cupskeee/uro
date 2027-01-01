@@ -101,6 +101,7 @@ def resolve_mechanics(
     holdings: dict[str, list[Holding]] | None = None,
     modifiers: dict[str, Any] | None = None,
     reach: dict[int, list[str]] | None = None,
+    aims: dict[int, str] | None = None,
     passive: set[str] | None = None,
 ) -> MechanicsResult:
     """Resolve the plan's NON-encounter affordance checks. `sheets` maps actor_id → opaque sheet
@@ -111,8 +112,9 @@ def resolve_mechanics(
     ruleset on its check; a ruleset may ignore it. `modifiers` is what the game says bears on the
     ACTING character's checks this beat (D-130): handed to the ruleset on those checks only, never
     on another actor's, and read by the engine not at all. `reach` is, by a mechanic's place in the
-    plan, whom an acting character's check is for (D-154), the target first: the ruleset is given
-    their sheets and may hand back ones it changed, never anyone else's. `passive` are those who
+    plan, whom an acting character's check may reach (D-154): the ruleset is given their sheets
+    and may hand back ones it changed, never anyone else's. `aims` is who each is for, reachable or
+    not (D-160). `passive` are those who
     can be helped and not made to act: another player's character."""
     aff_by_id = {a.id: a for a in ruleset.affordances()}
     current = dict(sheets)
@@ -135,7 +137,8 @@ def resolve_mechanics(
             modifiers=mods,
             holdings=(holdings or {}).get(actor_id, []),
             context=m.context,
-            target=near[0] if near else "",
+            actor=actor_id,
+            target=(aims or {}).get(i, near[0] if near else "") if actor_id == pc_actor_id else "",
             others=others,
         )
         result = ruleset.resolve_check(req, rng)

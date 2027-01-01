@@ -92,7 +92,7 @@ Things come in kinds: `spell-scroll@fireball`, `ring-of-resistance@cold`, `weapo
 - **Rest.** A long rest is a night, and the companions have it too. A short one is an hour.
 - **Coin and belongings** follow the story (`story_loot = false` turns it off). The standing choice
   `found` takes back the last of it, while nothing has moved since. A magic item rarer than the level
-  usually has is kept as a plain thing.
+  usually has is kept as a plain thing until they reach it.
 - **Levels** come from won fights and from plots seen to their end, each worth the same.
 
 ## What is played by numbers
@@ -116,7 +116,10 @@ Not here:
 - **On the map:** height (a flying creature is over a square), light and darkness beyond a spell's,
   mounted combat.
 - **On a turn:** Ready, surprise, and asking a player mid-turn whether to react.
-- **Things:** ammunition and thrown weapons aren't counted, and curses on items are told.
+- **Things:** ammunition and thrown weapons aren't counted, and curses on items are told. A spell's
+  costly materials are paid in gold outside a fight (`costly_materials`), and not in one.
+- **Between fights:** Bardic Inspiration is given in a fight only, and a spell that raises the dead
+  works on a fallen companion only while the story has them as fallen, not dead.
 - **Creatures:** trolls die at 0 hit points, and nothing splits in two or changes its shape by itself.
 - **Features:** some high-level ones, such as Quivering Palm, Countercharm, Holy Nimbus and Thief's
   Reflexes; a wizard's spellbook and its rituals (a wizard prepares from the whole list); Remarkable

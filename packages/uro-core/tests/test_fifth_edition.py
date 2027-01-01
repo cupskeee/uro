@@ -294,3 +294,110 @@ async def test_a_plot_the_story_finishes_is_worth_a_fight(store: PostgresEventSt
     view = await award_character(store, campaign, "p1", {"levels": 1})
     assert view.sheet and view.sheet["levels_ready"] == 1
     assert "level" in {c.id for c in view.choices}
+
+
+# --- what the review found (2027-01-01) ---
+
+
+async def test_help_for_someone_out_of_reach_is_not_done_to_oneself(
+    store: PostgresEventStore,
+) -> None:
+    engine, campaign, pc = await _with_tobin(
+        store, {"class": "cleric", "level": 3, "spells": ["cure-wounds"]}
+    )
+    branch = campaign.branch_id
+    sheet = {**(await store.get_sheet(branch, pc)), "hp": 2}
+    hurt = sheet_updated(actor_id=pc, sheet=sheet, ruleset_id="uro-5e")
+    away = beat_resolved(
+        beat_id=new_id(),
+        participant_id="p1",
+        intent_text="I wait",
+        narration="Tobin has gone for help; the Ogre is said to be near.",
+        scene=SceneTold(present=[]),
+        pc_actor_id=pc,
+    )
+    await store.append_beat(branch, [hurt, away])
+
+    async def use(context: str, target: str, *allies: str) -> Any:
+        power = PlanMechanic(
+            affordance="use-power", context=context, target=target, allies=list(allies)
+        )
+        words = f"{context}, for {target}"
+        beat = await engine.run_beat(campaign, "p1", words, plan=BeatPlan(mechanics=[power]))
+        return beat.outcomes[0].outcome, await store.get_sheet(branch, pc)
+
+    for who in ("a:tobin", "Nobody Here"):
+        for what in ("Cure Wounds", "healing potion"):
+            assert await use(what, who) == ("failure", sheet), (what, who)
+    # for themself, however the plan says it, and before a friend beside them
+    outcome, after = await use("healing potion", "me", "a:tobin")
+    assert outcome == "success" and after["hp"] > 2
+    outcome, later = await use("Cure Wounds", pc)
+    assert outcome == "success" and later["hp"] > after["hp"]
+
+
+async def test_a_night_before_a_fight_is_still_a_night(store: PostgresEventStore) -> None:
+    engine, campaign, _ = await _with_tobin(store, {"class": "wizard", "level": 5})
+    branch = campaign.branch_id
+    ogre = next(a.actor_id for a in await store.list_actors(branch) if a.name == "Ogre")
+    began = await store.current_world_time(branch)
+    plan = BeatPlan(
+        mechanics=[PlanMechanic(affordance="rest", context="long"), *_attack(ogre).mechanics]
+    )
+    beat = await engine.run_beat(campaign, "p1", "I rest, then attack the ogre", plan=plan)
+    assert beat.encounter is not None
+    assert await store.current_world_time(branch) == began + 1 == beat.world_day
+    assert (await store.get_sheet(branch, "a:tobin"))["hp"] == 11  # the friend slept too
+    assert await engine.fight_status(campaign) is not None
+
+
+@pytest.mark.parametrize("bad", [True, ["x"], {"s": {1, 2}}])
+async def test_a_hook_that_answers_nonsense_loses_no_turn(
+    store: PostgresEventStore, monkeypatch: pytest.MonkeyPatch, bad: Any
+) -> None:
+    engine, campaign, pc = await _with_tobin(store, {"class": "wizard", "level": 3})
+    before = await store.get_sheet(campaign.branch_id, pc)
+    monkeypatch.setattr(engine._ruleset, "on_cues", lambda sheet, cues: bad, raising=False)
+    beat = await engine.run_beat(campaign, "p1", "I wait", plan=BeatPlan())
+    assert beat.commit_id and await store.get_sheet(campaign.branch_id, pc) == before
+
+
+async def test_an_award_nobody_can_read_is_refused(store: PostgresEventStore) -> None:
+    _, campaign, _ = await _with_tobin(store, {"class": "wizard", "level": 3})
+    for award in ({"xp": float("inf")}, {"level": 1}):
+        with pytest.raises(CharSpecError):
+            await award_character(store, campaign, "p1", award)
+
+
+async def test_target_is_an_older_rulesets_own_word(
+    store: PostgresEventStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from uro_core.rulesets.base import Choice
+    from uro_core.rulesets.uro_basic import UroBasic
+
+    class Older(UroBasic):
+        def pending_choices(self, sheet: dict[str, Any]) -> list[Choice]:
+            return [Choice(id="boost", prompt="Which?")]
+
+        def answer_choice(
+            self, sheet: dict[str, Any], choice_id: str, answer: dict[str, Any]
+        ) -> dict[str, Any]:
+            return {**sheet, "boosted": answer["target"]}
+
+        def progression(self, sheet: dict[str, Any], award: Any) -> dict[str, Any]:
+            return {**sheet, "n": int(award.data["xp"])}
+
+    async def older(*_: Any) -> Older:
+        return Older()
+
+    world = await store.create_world(f"Older-{new_id()}", ruleset_id="uro-basic")
+    campaign = await start_campaign(
+        store, world.world_id, world.main_branch_id, participant_id="p1", new_pc_name="Ada"
+    )
+    monkeypatch.setattr("uro_core.characters.resolve_for_campaign", older)
+    await answer_character_choice(store, campaign, "p1", "boost", {"target": "strength"})
+    pc = await store.campaign_pc(campaign.campaign_id)
+    assert (await store.get_sheet(campaign.branch_id, pc))["boosted"] == "strength"
+    # a ruleset that trusts the number it is given: refused, not a server error
+    with pytest.raises(CharSpecError):
+        await award_character(store, campaign, "p1", {"xp": float("inf")})
