@@ -20,6 +20,8 @@ No migration.
   `resolve_action`, and the player is told why with nothing committed.
 
 - **A ruleset knows a player's own build from an author's (D-151):** `CharSpec.player`.
+- **Traps and hardship cost hit points in `uro-5e`,** by the SRD's example traps and the character's
+  level. They never kill: at 0 hit points a character comes round later that day with 1.
 - **Spells, potions and features by name (D-153).** With `uro-5e`, "I cast Detect Magic" spends the
   slot and does what the spell does, outside a fight too, or says why it can't. Any ruleset can read
   what a check is for in `CheckRequest.context`.

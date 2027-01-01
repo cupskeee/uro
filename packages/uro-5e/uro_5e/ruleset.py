@@ -142,6 +142,21 @@ def revives(s: Any) -> bool:
     return any(o["op"] == "revive" for o in s.always)
 
 
+# What a trap costs by level (1, 5, 11, 17): its DC and its dice, from the SRD's example traps
+# (Poisoned Needle for a nuisance, Collapsing Roof for a deadly one).
+HARM = {
+    "nuisance": ((11, "1d10"), (13, "2d10"), (15, "4d10"), (17, "10d10")),
+    "deadly": ((13, "2d10"), (15, "4d10"), (17, "10d10"), (19, "18d10")),
+}
+HARM_KINDS = {
+    "fire": {"fire", "flame", "flames", "burning", "lava", "furnace"},
+    "poison": {"poison", "poisoned", "venom", "gas", "spores", "toxic", "needle"},
+    "cold": {"cold", "ice", "freezing", "frost", "snow", "blizzard", "icy"},
+    "acid": {"acid", "acidic", "caustic"},
+    "lightning": {"lightning", "shock", "storm"},
+    "piercing": {"spike", "spikes", "spiked", "dart", "darts", "arrow", "arrows", "bolt", "spear"},
+    "slashing": {"blade", "blades", "scythe", "glass"},
+}
 _DC = {"easy": 10, "medium": 15, "hard": 20, "very hard": 25}
 _ALIAS = {
     **{a: a for a in ch.ABILITIES},
@@ -895,14 +910,32 @@ class Fifth:
             Affordance(
                 id="endure",
                 stat="con",
-                difficulty="medium",
-                description="hold out against poison, cold, hunger or pain (a Constitution save)",
+                difficulty="nuisance",
+                description="hold out against poison, cold or pain that wears you down (a "
+                "Constitution save). `context`: what it is",
+            ),
+            Affordance(
+                id="endure-deadly",
+                stat="con",
+                difficulty="deadly",
+                trigger_categories=["deadly_danger"],
+                description="hold out against what could kill: a deadly poison, a killing cold, "
+                "drowning (a Constitution save). `context`: what it is",
             ),
             Affordance(
                 id="dodge-danger",
                 stat="dex",
-                difficulty="medium",
-                description="get clear of a trap or a falling thing (a Dexterity saving throw)",
+                difficulty="nuisance",
+                description="get clear of a small trap, a short fall or a falling thing (a "
+                "Dexterity saving throw). `context`: what it is",
+            ),
+            Affordance(
+                id="dodge-danger-deadly",
+                stat="dex",
+                difficulty="deadly",
+                trigger_categories=["deadly_danger"],
+                description="get clear of what could kill: a deadly trap, a cave-in, a wall of "
+                "fire, a great fall (a Dexterity saving throw). `context`: what it is",
             ),
             Affordance(
                 id="resist-magic",
@@ -945,12 +978,18 @@ class Fifth:
         before = copy.deepcopy(sheet)
         play, b = self._alone(sheet, rng)
         stat = slug(req.stat) or "athletics"
+        danger = req.difficulty.lower()
         if b.hp <= 0 or b.dead:
             words = "dead" if b.dead else "unconscious, at 0 hit points"
             return CheckResult(
                 outcome="failure", trace=f"can't try: {words}", detail={"stat": stat}
             )
-        dc = _DC.get(req.difficulty.lower().replace("_", " "), 15)
+        tier = sum(b.level >= n for n in (5, 11, 17))
+        dc = (
+            HARM[danger][tier][0]
+            if danger in HARM
+            else _DC.get(req.difficulty.lower().replace("_", " "), 15)
+        )
         if m := re.fullmatch(r"(?:dc )?(\d+)", req.difficulty.lower()):
             dc = int(m[1])
         if req.modifiers.get("advantage"):
@@ -972,6 +1011,8 @@ class Fifth:
                 play.say("Heroic Inspiration: rolled again")
                 ok = play.check(b, stat if stat in ch.SKILLS else "athletics", dc)
         b.effects = [e for e in b.effects if e.name not in ("Edge", "Bane")]
+        if danger in HARM:
+            self._harm(play, b, HARM[danger][tier][1], req.context, ok, halves=stat == "dex")
         view = play.rolls.get(b.owner, [{}])[-1]
         after = self._sheet_of(play, [b]) if b.sheet.get("classes") else None
         return CheckResult(
@@ -981,6 +1022,22 @@ class Fifth:
             sheet=after if after is not None and after != before else None,
             player_view=view or None,
         )
+
+    def _harm(
+        self, play: fg.Play, b: Body, dice: str, what: str, saved: bool, *, halves: bool
+    ) -> None:
+        """What a danger costs outside a fight, by the SRD's example traps: all of it, half for one
+        who got clear, none for one who held out. It never kills (the owner's call, 2027-01-01): at
+        0 hit points they lie senseless and come round later that day with 1."""
+        if saved and not halves:
+            return
+        said = set(slug(what).split("-"))
+        kind = next((k for k, words in HARM_KINDS.items() if said & words), "bludgeoning")
+        total = play.roll(dice)
+        play.hurt(b, [(total // 2 if saved else total, kind)], None)
+        if b.hp <= 0 or b.dead:
+            b.hp, b.dead, b.deaths, b.stable = 1, False, [0, 0], True
+            play.say("they lie senseless, NOT dead, and come round later that day with 1 hit point")
 
     # --- fights ----------------------------------------------------------------------------
 
