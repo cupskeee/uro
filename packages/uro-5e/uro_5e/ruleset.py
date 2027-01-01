@@ -1705,11 +1705,15 @@ class Fifth:
                 if b.hp < b.max_hp
                 else "unhurt"
             )
+            # one of several of a kind is its actor's, and the story has a word for that ("bruiser",
+            # not the "Guard" it is played by); something called up in the fight has its own name
+            first = st.bodies.get(b.owner)
+            one_of_them = first is not None and b.name == first.name and not b.summoner
             people.append(
                 {
                     "id": b.id,
                     "actor": b.owner,
-                    "name": b.name if b.id != b.owner else "",
+                    "name": "" if one_of_them else b.name,
                     "team": b.team,
                     "at": list(b.pos),
                     "size": grid.SIZE[b.size],

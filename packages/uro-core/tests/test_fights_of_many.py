@@ -119,6 +119,8 @@ async def test_several_foes_and_a_friend_all_fight(store: PostgresEventStore, ru
     if ruleset == "uro-5e":  # one sheet stands for both, and both are there
         assert sides["defender"] == ["Brute", "a dock rat"]
         assert beat.encounter.view is not None and len(beat.encounter.view["people"]) == 5
+        # the second rat is a dock rat too, and no more named by its stat block than the first
+        assert {p["name"] for p in beat.encounter.view["people"]} == {""}
         assert "a dock rat (2 of them)" in narrator.asked
     else:
         assert sides["defender"] == ["Brute", "a dock rat", "a dock rat 2"]
