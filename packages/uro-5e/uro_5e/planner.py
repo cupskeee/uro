@@ -677,7 +677,14 @@ def _character(play: Play, b: Body, foes: list[Body]) -> None:
         try_("attack", first.id, weapon=pick.id, reckless=own.get("barbarian", 0) >= 2)
     if b.up and b.use_of("action-surge") and not play.over():
         live = [f for f in order if f.up]
-        if live and try_("use:action-surge"):
+        # kept for a turn it buys a blow in: live, one was spent on running at someone too far off
+        if (
+            live
+            and (
+                play.reaches(b, live[0], pick) or play.gap(b, live[0]) <= play.left(b) + _far(pick)
+            )
+            and try_("use:action-surge")
+        ):
             try_("attack", live[0].id, weapon=pick.id)
     live = [f for f in _focus(play, b, play.foes(b)) if f.up]
     if live and b.up and b.bonus:

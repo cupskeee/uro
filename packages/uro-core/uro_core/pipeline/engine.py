@@ -930,7 +930,7 @@ class Engine:
             ctx.recall,
             intent_text,
             pc_actor_id=ctx.pc_actor_id,
-            mechanics_traces=ctx.mechanics_traces,
+            mechanics_traces=[c.told for c in ctx.checks],
             directives=ctx.directives,
             style=style,
             env=env,

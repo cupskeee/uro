@@ -41,6 +41,8 @@ No migration.
   opening move has not been made yet, so it no longer tells your first blow before the dice.
 
 ### Fixed
+- **A passed check gets what it was for (D-159).** The narrator was told only that, say, a persuasion
+  succeeded, and could tell a refusal. It is now told what was being tried.
 - **The roll arrives when it is rolled (D-148).** `beat_checks` was held until the narrator's first
   words, so a client could not show the dice while the player waits. It now leaves as soon as the
   rules have decided, and `uro play` prints it then. A program that streams beats itself can read

@@ -11,6 +11,7 @@ from uro_5e import character as ch
 from uro_5e import fight as fg
 from uro_5e.bodies import Body, from_character, from_monster, weapon_act
 from uro_5e.compile import spell
+from uro_5e.planner import _character
 from uro_5e.steps import step
 from uro_core.pipeline.encounter import ChoiceRefused, TurnChoice, open_fight, take_turn
 from uro_core.rulesets.base import CharSpec, CharSpecError, CheckRequest, Combatant
@@ -267,6 +268,14 @@ def test_action_surge_gives_one_more_action_once() -> None:
     assert len(play.rolls["me"]) == 4
     with pytest.raises(fg.Refused):
         step(play, me, "use:action-surge", None, {})
+
+
+@pytest.mark.parametrize(("apart", "left"), [(1, 0), (30, 1)])
+def test_a_fighter_on_its_own_keeps_a_surge_it_cannot_strike_with(apart: int, left: int) -> None:
+    sheet = {**hero("fighter", 4), "weapons": ["greatsword"]}
+    play, me, _ = scene(sheet, "hill-giant", d20s=[15] * 4, apart=apart)
+    _character(play, me, play.foes(me))
+    assert me.use_of("action-surge") == left
 
 
 def test_wild_shape_keeps_hit_points_and_mind() -> None:

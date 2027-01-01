@@ -29,8 +29,19 @@ class ResolvedCheck(BaseModel):
     result: CheckResult
     # what the game handed this check (D-130); empty when it handed nothing
     modifiers: dict[str, Any] = Field(default_factory=dict)
+    context: str = ""  # what the plan says was being done
+
+    @property
+    def told(self) -> str:
+        """The trace as the narrator gets it: with what was being tried (D-159). Live, it was
+        handed "persuasion 19 vs 15: success" alone and told a refusal."""
+        tried = " ".join(self.context.split())[:_TRIED_LEN].strip()
+        if not tried or tried.casefold() in self.result.trace.casefold():
+            return self.result.trace
+        return f"{self.result.trace} (what was tried: {tried})"
 
 
+_TRIED_LEN = 200
 _MOD_KEYS, _MOD_KEY_LEN, _MOD_TEXT_LEN = 16, 40, 80
 
 
@@ -129,7 +140,13 @@ def resolve_mechanics(
         )
         result = ruleset.resolve_check(req, rng)
         out.resolved.append(
-            ResolvedCheck(actor_id=actor_id, affordance=aff.id, result=result, modifiers=mods)
+            ResolvedCheck(
+                actor_id=actor_id,
+                affordance=aff.id,
+                result=result,
+                modifiers=mods,
+                context=m.context,
+            )
         )
         if result.sheet is not None and result.sheet != sheet:
             current[actor_id] = out.sheets[actor_id] = result.sheet
