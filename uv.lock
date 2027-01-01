@@ -1533,7 +1533,7 @@ wheels = [
 
 [[package]]
 name = "uro-5e"
-version = "0.28.0"
+version = "0.29.0"
 source = { editable = "packages/uro-5e" }
 dependencies = [
     { name = "uro-core" },
@@ -1544,7 +1544,7 @@ requires-dist = [{ name = "uro-core", editable = "packages/uro-core" }]
 
 [[package]]
 name = "uro-cli"
-version = "0.28.0"
+version = "0.29.0"
 source = { editable = "packages/uro-cli" }
 dependencies = [
     { name = "python-dotenv" },
@@ -1567,7 +1567,7 @@ requires-dist = [
 
 [[package]]
 name = "uro-core"
-version = "0.28.0"
+version = "0.29.0"
 source = { editable = "packages/uro-core" }
 dependencies = [
     { name = "jinja2" },
@@ -1612,7 +1612,7 @@ provides-extras = ["postgres", "llm", "nats", "all"]
 
 [[package]]
 name = "uro-server"
-version = "0.28.0"
+version = "0.29.0"
 source = { editable = "packages/uro-server" }
 dependencies = [
     { name = "fastapi" },
