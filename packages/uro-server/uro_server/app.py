@@ -1361,19 +1361,13 @@ def create_app(
         model = str(_require(body, "model")).strip()
         if not model:  # a non-browser client could send "" → a silently-broken binding (review)
             raise HTTPException(status_code=400, detail="model must not be empty")
-        # The embedder role needs an EMBEDDING model (slice 3). Classify by the provider's naming;
-        # reject a chat model, but allow "unknown" (an unclassifiable provider — a live `test` is
-        # the definitive check) so we never hard-block a valid but unrecognized endpoint.
-        if role == "embedder":
-            from uro_core.providers.registry import classify_modality
+        from uro_core.providers.registry import check_embedder, check_reasoning_effort
 
-            if classify_modality(conn.provider, model) == "chat":
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"the embedder role needs an embedding model, not {model!r} "
-                    f"(a chat model on provider {conn.provider!r})",
-                )
-        from uro_core.providers.registry import check_reasoning_effort
+        if role == "embedder":  # needs an EMBEDDING model (slice 3; may ask the model, D-165)
+            try:
+                await check_embedder(store, conn, model)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=_why(exc)) from exc
 
         try:  # D-71: optional; rebinding without it goes back to the provider's default
             effort = check_reasoning_effort(conn, _effort_field(body))

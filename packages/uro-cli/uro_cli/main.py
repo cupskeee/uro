@@ -3440,7 +3440,7 @@ def provider_bind(
     """Bind an engine role to a connection + model. `default` backs any unbound role."""
 
     async def _run() -> None:
-        from uro_core.providers.registry import check_reasoning_effort, classify_modality
+        from uro_core.providers.registry import check_embedder, check_reasoning_effort
 
         if role not in _ROLES:
             raise ValueError(f"unknown role {role!r}; one of: {', '.join(_ROLES)}")
@@ -3453,11 +3453,8 @@ def provider_bind(
             # Match the server's embedder-modality guard (D-47): the embedder needs an EMBEDDING
             # model, so reject a chat model here too — else the binding fails only at runtime, and a
             # codex/anthropic model (always "chat") could silently break semantic memory (review).
-            if role == "embedder" and classify_modality(conn.provider, model) == "chat":
-                raise ValueError(
-                    f"the embedder role needs an embedding model, not {model!r} "
-                    f"(a chat model on provider {conn.provider!r})"
-                )
+            if role == "embedder":
+                await check_embedder(store, conn, model)
             effort = check_reasoning_effort(conn, reasoning_effort)
             await store.set_role_binding(role, connection_id, model, reasoning_effort=effort)
         finally:

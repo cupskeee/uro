@@ -8,6 +8,10 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
 
 ## [Unreleased]
 
+### Fixed
+- **A local embedding model can have any name (D-165).** Binding `embedder` on a `local` or `openai_compat`
+  connection refused a model without "embed" in its name, such as `bge-m3`. Uro now asks it for one embedding.
+
 ## [0.30.0] - 2027-01-02
 
 No migration. If you change the model bound as `embedder`, run `uro memory reembed --switched` once.

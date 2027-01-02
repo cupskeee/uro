@@ -4,6 +4,9 @@ model — the `stub` provider kind exercises the wiring). The credential/router 
 CRUD/FK tests are DB-only. Registry rows are OFF THE BRANCH/EVENT AXIS (an operational table).
 """
 
+import json
+
+import httpx
 import pytest
 from cryptography.fernet import Fernet
 from uro_core.adapters.crypto import SecretsUnavailable, decrypt_secret, encrypt_secret
@@ -413,3 +416,63 @@ def test_an_unbound_probe_takes_a_cheap_model_not_the_list_head() -> None:
         cached_models=[{"id": "big-model-70b"}, {"id": "qwen-mini"}, {"id": "geminist"}],
     )
     assert default_probe_model(compat) == "qwen-mini"
+
+
+async def _embeds_only(request: httpx.Request) -> httpx.Response:
+    """A local server with one embedding model under a name that doesn't say so, and a chat one."""
+    model = json.loads(request.content)["model"] if request.content else ""
+    if request.url.path.endswith("/models"):
+        return httpx.Response(200, json={"data": [{"id": "bge-m3"}, {"id": "llama3"}]})
+    if request.url.path.endswith("/embeddings") and model == "bge-m3":
+        return httpx.Response(200, json={"data": [{"embedding": [0.1, 0.2]}]})
+    if request.url.path.endswith("/embeddings") and model == "hollow":
+        return httpx.Response(200, json={"data": []})
+    return httpx.Response(501, json={"error": {"message": "not supported"}})
+
+
+@pytest.mark.parametrize("kind", ["local", "openai_compat"])
+async def test_a_model_the_owner_named_is_asked_whether_it_embeds(
+    store: PostgresEventStore, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    # D-165: the rule by name ("embed" in it) refused bge-m3 and gte-modernbert-base.
+    from uro_core.providers.registry import (
+        check_embedder,
+        probe_connection,
+        refresh_connection_models,
+    )
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: real(**{**kw, "transport": httpx.MockTransport(_embeds_only)}),
+    )
+    before = await store.list_role_bindings()
+    cid = await store.add_connection(name="mine", provider=kind, base_url="http://127.0.0.1:1/v1")
+    conn = await store.get_connection(cid)
+    assert conn is not None
+    try:
+        await check_embedder(store, conn, "bge-m3")
+        for chat in ("llama3", "hollow"):
+            with pytest.raises(ValueError, match="needs a model that gives embeddings"):
+                await check_embedder(store, conn, chat)
+        await store.set_role_binding("embedder", cid, "bge-m3")
+        listed = {m["id"]: m["modality"] for m in await refresh_connection_models(store, cid)}
+        assert listed == {"bge-m3": "embedding", "llama3": "chat"}
+        out = await probe_connection(store, cid)  # "Test": with the model it is used with
+        assert (out["ok"], out["model"]) == (True, "bge-m3")
+    finally:
+        await store.delete_connection(cid)
+        for b in before:
+            await store.set_role_binding(
+                b.role, b.connection_id, b.model, reasoning_effort=b.reasoning_effort
+            )
+
+
+async def test_a_hosted_chat_model_is_refused_without_a_call(store: PostgresEventStore) -> None:
+    from uro_core.providers.registry import check_embedder
+
+    conn = ModelConnection(id="c", name="o", provider="openai")
+    with pytest.raises(ValueError, match="a chat model on provider 'openai'"):
+        await check_embedder(store, conn, "gpt-4o")
+    await check_embedder(store, conn, "text-embedding-3-small")  # by its name, no call
