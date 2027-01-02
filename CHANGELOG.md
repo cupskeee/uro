@@ -8,6 +8,11 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
 
 ## [Unreleased]
 
+### Fixed
+- **A foe looks the same before a fight as in it (D-166).** The narrator was told a ruleset's `looks` only as a
+  fight broke out, so an ogre told as grey turned purple when attacked. It now knows as soon as the story has
+  noted what someone is, or how dangerous.
+
 ## [0.30.1] - 2027-01-02
 
 No migration.

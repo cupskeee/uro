@@ -142,7 +142,7 @@ from uro_core.rulesets.base import (
 from uro_core.rulesets.rng import Rng
 from uro_core.timeline.beats import fight_checks
 from uro_core.timeline.clock import day_cue
-from uro_core.timeline.models import Campaign, Commit, ThreadView
+from uro_core.timeline.models import ActorView, Campaign, Commit, ThreadView
 from uro_core.worldpack.rules import RulePack
 
 logger = logging.getLogger(__name__)
@@ -748,6 +748,35 @@ class Engine:
             logger.warning("couldn't read the character for the narrator: %s", exc)
             return None
 
+    async def _looks(
+        self, branch_id: str, people: list[ActorView], pc_actor_id: str
+    ) -> dict[str, str]:
+        """How the game has these people look (D-166), so the story shows them so before any fight.
+        Someone without a sheet is read from the one they would get against the player's character;
+        it isn't kept. Best-effort: a turn is told without it."""
+        if not callable(getattr(self._ruleset, "looks", None)):
+            return {}
+        out: dict[str, str] = {}
+        try:
+            met = await self._store.get_sheet(branch_id, pc_actor_id) if pc_actor_id else None
+        except Exception as exc:
+            logger.warning("couldn't read the character's sheet for looks: %s", exc)
+            return {}
+        for a in people:
+            if a.actor_id == pc_actor_id:
+                continue
+            try:
+                sheet = await self._store.get_sheet(branch_id, a.actor_id)
+                if sheet is None:
+                    if not any(await self._store.actor_spec(branch_id, a.actor_id)):
+                        continue  # nothing is noted of them, so the game has nothing to say
+                    sheet = await self._first_sheet(branch_id, a.actor_id, [met] if met else None)
+                if looks := looks_of(self._ruleset, sheet):
+                    out[a.actor_id] = looks
+            except Exception as exc:
+                logger.warning("couldn't read how %r looks: %s", a.actor_id, exc)
+        return out
+
     async def _add_memories(self, branch_id: str, intent_text: str, recall: RecallBundle) -> None:
         """Semantic recall of older beats, into `recall`. The planner doesn't read them, so this
         runs while it plans (D-147): neither waits on the other. Best-effort: never raises."""
@@ -993,6 +1022,7 @@ class Engine:
             campaign.branch_id, intent_text, participant_id, campaign.world_id, pc_actor_id
         )
         recall.character = await self._character_card(campaign.branch_id, pc_actor_id)
+        recall.looks = await self._looks(campaign.branch_id, recall.actors, pc_actor_id)
         search = asyncio.create_task(self._add_memories(campaign.branch_id, intent_text, recall))
         try:
             ctx = await self._decided(

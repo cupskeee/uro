@@ -65,7 +65,8 @@ much of a match they are; a threat is then a word (`deadly`), a kind (`ogre`) or
 your game's or the world's to say: the engine only tells you, when a fight or a check gives someone their first sheet, who they face
 (`CharSpec.facing`, sheets; empty when unknown) and how many stand on their side (`CharSpec.side`).
 That sheet is then theirs, and isn't sized again. `looks(sheet)` (optional) says in a few words what sets someone apart to the eye,
-told to the narrator as a fight breaks out. The three dice built-ins share five fight words (`harmless`, `weak`, `average`,
+told to the narrator whenever they are in the scene or spoken of (D-166), and as a fight breaks out. Before their
+first sheet it is read from a trial one, made against the player's character and not kept, so let it follow from the threat or the spec. The three dice built-ins share five fight words (`harmless`, `weak`, `average`,
 `strong`, `deadly`, in `rulesets/five_words.py`) and map them to a level, a stat spread or trait
 dice, capped, with the spec's own values winning. `CheckRequest.holdings` and `Combatant.holdings`
 carry what the actor holds (`Holding`: item id, name, opaque data from a pack's `{name, data}`
