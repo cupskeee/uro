@@ -11,7 +11,7 @@ from uro_5e import character as ch
 from uro_5e import fight as fg
 from uro_5e.bodies import Body, from_character, from_monster, weapon_act
 from uro_5e.compile import spell
-from uro_5e.planner import _character
+from uro_5e.planner import _character, score, worth
 from uro_5e.steps import step
 from uro_core.pipeline.encounter import ChoiceRefused, TurnChoice, open_fight, take_turn
 from uro_core.rulesets.base import CharSpec, CharSpecError, CheckRequest, Combatant
@@ -442,3 +442,25 @@ def test_a_spell_cast_in_the_story_costs_its_slot_and_tells_the_narrator() -> No
     after = R.answer_choice(sheet, "cast", {"spell": "misty-step"})
     assert after["slots"]["2"] == sheet["slots"]["2"] - 1
     assert any("Misty Step" in line for line in R.sheet_lines(after))
+
+
+def test_a_hero_on_its_own_burns_what_regenerates() -> None:
+    spells = {"cantrips": ["fire-bolt", "ray-of-frost"], "spells": ["magic-missile"]}
+    play, me, (troll,) = scene(hero("wizard", 5, **spells), "troll", apart=9, d20s=[19])
+    me.sheet["slots"].update({"2": 0, "3": 0})  # so no Fireball: a cantrip or the darts
+    _character(play, me, [troll])
+    assert troll.flags.get("no_regen") and me.sheet["slots"]["1"] == 4
+    # burned already, or nearly down, the sure thing is better again
+    bolt, darts = spell("fire-bolt"), spell("magic-missile")
+    assert score(play, me, troll, bolt) < score(play, me, troll, darts, 1)
+    play, me, (troll,) = scene(hero("wizard", 5, **spells), "troll", apart=9)
+    assert score(play, me, troll, bolt) > score(play, me, troll, darts, 1)
+    troll.hp = 5
+    assert score(play, me, troll, bolt) < score(play, me, troll, darts, 1)
+
+
+def test_a_hero_on_its_own_counts_a_vulnerability() -> None:
+    play, me, (skeleton, guard) = scene(hero("fighter"), "skeleton", "guard")
+    hit = [{"op": "damage", "dice": "1d6", "type": "bludgeoning"}]
+    act = spell("fire-bolt")
+    assert worth(play, me, skeleton, hit, act) == 2 * worth(play, me, guard, hit, act)

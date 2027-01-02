@@ -67,6 +67,8 @@ def worth(
                 any(m["k"] == "resist" and m["type"] in (k, "all") for m in mods) for k in kinds
             ):
                 n /= 2
+            elif any(m["k"] == "vulnerable" and m["type"] in kinds for m in mods):
+                n *= 2
             total += min(n, t.hp + 5.0)
         elif (
             o["op"] == "condition"
@@ -102,19 +104,45 @@ def odds_fail(play: Play, a: Body, t: Body, act: Act) -> float:
     return p * (0.4 if t.use_of("legendary-resistance") else 1)
 
 
+def unhealed(
+    play: Play, a: Body, t: Body, ops: list[dict[str, Any]], act: Act, level: int = 0, n: int = 1
+) -> float:
+    """The healing these ops keep from a target that regenerates until burned, as a troll does.
+    Nothing when it's burned already, or when the damage alone should drop it."""
+    hits = [o for o in ops if o["op"] == "damage"]
+    if not hits or t.flags.get("no_regen"):
+        return 0.0
+    mods = play.mods(t)
+    kinds = {k for o in hits for k in o.get("types") or [o["type"]]}
+    kinds -= {m["type"] for m in mods if m["k"] in ("immune", "absorb")}
+    heals = max(
+        (m["v"] for m in mods if m["k"] == "regen" and kinds & {*m.get("stops", [])}), default=0
+    )
+    if not heals:
+        return 0.0
+    dealt = worth(play, a, t, hits, act, level) * n
+    return 0.0 if dealt >= t.hp else min(float(heals), t.max_hp - t.hp + dealt)
+
+
 def score(play: Play, a: Body, t: Body, act: Act, level: int = 0) -> float:
     if act.attack:
         n = act.attacks * (
             1 + (a.level >= 5) + (a.level >= 11) + (a.level >= 17) if act.target.get("beams") else 1
         )
-        return odds_hit(play, a, t, act) * worth(play, a, t, [*act.hit, *act.fail], act, level) * n
+        p, ops = odds_hit(play, a, t, act), [*act.hit, *act.fail]
+        kept = (1 - (1 - p) ** n) * unhealed(play, a, t, ops, act, level, n)
+        return p * worth(play, a, t, ops, act, level) * n + kept
     if act.save:
         p = odds_fail(play, a, t, act)
         full = worth(play, a, t, act.fail, act, level)
         half = any(o["op"] == "half" for o in act.success)
         hurt = worth(play, a, t, [o for o in act.fail if o["op"] == "damage"], act, level)
-        return p * full + (1 - p) * hurt * 0.5 * half + worth(play, a, t, act.always, act, level)
-    return worth(play, a, t, act.always, act, level) * act.attacks
+        kept = (1 if half else p) * unhealed(play, a, t, act.fail, act, level)
+        kept = max(kept, unhealed(play, a, t, act.always, act, level))
+        whole = worth(play, a, t, act.always, act, level)
+        return p * full + (1 - p) * hurt * 0.5 * half + whole + kept
+    kept = unhealed(play, a, t, act.always, act, level, act.attacks)
+    return worth(play, a, t, act.always, act, level) * act.attacks + kept
 
 
 def _focus(play: Play, a: Body, foes: list[Body]) -> list[Body]:
