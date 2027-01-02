@@ -73,6 +73,8 @@ class RecallBundle(BaseModel):
     # Where the last turn that recorded it left this character's scene (D-145); None: nobody has
     # said, or it is over (days went by, a fight broke out).
     scene: SceneTold | None = None
+    # How the game has these people look, by actor id, where it says (D-166). Set by the engine.
+    looks: dict[str, str] = Field(default_factory=dict)
     # The story before `recent_beats`, a sentence a turn, oldest first (D-146).
     story: list[str] = Field(default_factory=list)
     # the search for older memories failed (D-143): what's here stands without them
@@ -287,8 +289,10 @@ def time_passed_line(days: int) -> str:
     )
 
 
-def _person(a: ActorView) -> str:
-    return f"{a.name} ({a.role})" if a.role and a.role != "pc" else a.name
+def _person(a: ActorView, looks: dict[str, str] | None = None) -> str:
+    who = f"{a.name} ({a.role})" if a.role and a.role != "pc" else a.name
+    said = (looks or {}).get(a.actor_id)
+    return f"{who} [as the game has them: {said}]" if said else who
 
 
 def _character_lines(card: CharacterCard) -> str:
@@ -324,9 +328,9 @@ def scene_split(
     ]
 
 
-def _scene_lines(scene: SceneTold, people: list[ActorView]) -> str:
+def _scene_lines(scene: SceneTold, people: list[ActorView], looks: dict[str, str]) -> str:
     here, elsewhere = scene_split(scene, people)
-    there = ", ".join([*(_person(a) for a in here), *scene.others]) or "nobody else"
+    there = ", ".join([*(_person(a, looks) for a in here), *scene.others]) or "nobody else"
     lines = ["THE SCENE AS THIS TURN BEGINS (the player's action may change it):"]
     if scene.place:
         lines.append(f"- Where: {scene.place}")
@@ -334,7 +338,7 @@ def _scene_lines(scene: SceneTold, people: list[ActorView]) -> str:
     if elsewhere:
         lines.append(
             "- Spoken of, NOT here (they can't speak or act unless the story brings them, or the "
-            "player goes to them): " + ", ".join(_person(a) for a in elsewhere)
+            "player goes to them): " + ", ".join(_person(a, looks) for a in elsewhere)
         )
     return "\n".join(lines)
 
@@ -408,11 +412,11 @@ def build_narrator_messages(
         )
     people = [a for a in recall.actors if a.actor_id != pc_actor_id or recall.character is None]
     if recall.scene is not None:
-        context_lines.append(_scene_lines(recall.scene, people))
+        context_lines.append(_scene_lines(recall.scene, people, recall.looks))
     elif people:  # nobody has said who is there: a name in the last turns is all there is to go on
         context_lines.append(
             "NAMED LATELY (the turns above say who is there and who is only spoken of): "
-            + ", ".join(_person(a) for a in people)
+            + ", ".join(_person(a, recall.looks) for a in people)
         )
     # Ongoing plots (docs/17): the live stakes the narrator should keep in motion — this is how a
     # Reaction-Layer thread-state change (a dormant plot the engine just woke) reaches the story.

@@ -391,6 +391,31 @@ async def test_a_foe_is_made_knowing_who_it_faces(store: PostgresEventStore) -> 
     assert "ogre [as the game has them: red and huge]" in narrator.asked
 
 
+async def test_the_narrator_knows_how_someone_looks_before_any_fight(
+    store: PostgresEventStore,
+) -> None:
+    """D-166: read from a sheet they would get, which isn't kept; nothing of whom nothing is noted,
+    and a ruleset that fails at it never fails the turn."""
+    engine, c, narrator = await _begin(store)
+    rules = engine._ruleset
+    assert rules is not None
+    await store.append_beat(
+        c.branch_id, [actor_created(actor_id="a:grusk", name="Grusk", threat="deadly")]
+    )
+    rules.looks = lambda sheet: "purple"  # type: ignore[attr-defined]
+    await engine.run_beat(c, "p1", "I ask Tobin about Grusk", plan=BeatPlan())
+    assert "Grusk [as the game has them: purple]" in narrator.asked
+    assert "Tobin [" not in narrator.asked and "Ada [" not in narrator.asked
+    assert await store.get_sheet(c.branch_id, "a:grusk") is None
+
+    def broken(spec: CharSpec, rng: Rng) -> dict[str, Any]:
+        raise RuntimeError("no such foe")
+
+    rules.new_character = broken  # type: ignore[method-assign]
+    await engine.run_beat(c, "p1", "I ask again about Grusk", plan=BeatPlan())
+    assert "Grusk" in narrator.asked and "[as the game" not in narrator.asked
+
+
 @pytest.mark.parametrize(
     ("said", "read"),
     [
