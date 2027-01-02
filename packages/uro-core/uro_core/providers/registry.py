@@ -297,6 +297,7 @@ async def build_router_from_registry(store: ModelRegistry) -> ProviderRouter | N
 # The `embedder` role needs an EMBEDDING model; other roles a chat model. There is no universal
 # cross-provider "is_embedding" flag, so classify per adapter by the model id. Unknown providers →
 # "unknown" (the binding is allowed with a warning; a live `test` is the definitive check).
+# On an endpoint whose models the owner names, a "chat" here is a guess: see `check_embedder`.
 def classify_modality(provider: str, model_id: str) -> str:
     m = model_id.lower()
     if provider in ("anthropic", "codex", "claude_cli", "codex_cli"):
@@ -383,7 +384,8 @@ def default_probe_model(conn: ModelConnection, bindings: list[RoleBinding] | Non
     should say whether the connection works with the models it will be USED with.
 
     1. The model bound to the `default` role, if that binding is on this connection; else the
-       model of any other chat role bound to it (narrator first, then by role name).
+       model of any other chat role bound to it (narrator first, then by role name); else the
+       embedder's, on a connection used for nothing else (D-165).
     2. The pinned known-good chat default, if the connection lists it — by its exact id or as a
        dated id of it (`claude-haiku-4-5` ↔ `claude-haiku-4-5-20251001`, the form Anthropic
        lists), calling the id the connection lists — or if none were discovered.
@@ -399,6 +401,9 @@ def default_probe_model(conn: ModelConnection, bindings: list[RoleBinding] | Non
     order = {"default": 0, "narrator": 1}
     for b in sorted(mine, key=lambda b: (order.get(b.role, 2), b.role)):
         if b.role != "embedder" and classify_modality(conn.provider, b.model) == "chat":
+            return b.model
+    for b in mine:
+        if b.role == "embedder":
             return b.model
     pinned = _DEFAULT_PROBE_MODEL.get(conn.provider, "")
     cached = [str(m["id"]) for m in conn.cached_models or [] if m.get("id")]
@@ -429,8 +434,42 @@ async def refresh_connection_models(
     if conn is None:
         raise KeyError(connection_id)
     models = await discover_models(conn, await _access_token(store, conn))
+    embedders = await _embedders_on(store, connection_id)
+    models = [{**m, "modality": "embedding"} if m["id"] in embedders else m for m in models]
     await store.set_connection_models(connection_id, models)
     return models
+
+
+async def _embedders_on(store: ModelRegistry, connection_id: str) -> set[str]:
+    """The model bound to `embedder` on this connection, if any: whatever its name says, it is one
+    (`check_embedder` let it be bound)."""
+    return {
+        b.model
+        for b in await store.list_role_bindings()
+        if b.role == "embedder" and b.connection_id == connection_id
+    }
+
+
+# Endpoints whose model names are the owner's to choose (a file name, a server's alias).
+_OWNER_NAMED = frozenset({"local", "openai_compat"})
+
+
+async def check_embedder(store: ModelRegistry, conn: ModelConnection, model: str) -> None:
+    """Raise ValueError unless `model` can back the `embedder` role (D-47, D-165). A name that says
+    it embeds is believed. Where the owner names the models, one that doesn't say so is asked for
+    one embedding (a LIVE call): `gte-modernbert-base` and `bge-m3` are embedding models too."""
+    if classify_modality(conn.provider, model) != "chat":
+        return
+    if conn.provider not in _OWNER_NAMED:
+        raise ValueError(
+            f"the embedder role needs an embedding model, not {model!r} "
+            f"(a chat model on provider {conn.provider!r})"
+        )
+    out = await probe_connection(store, conn.id, model, embedding=True)
+    if not out["ok"]:
+        raise ValueError(
+            f"the embedder role needs a model that gives embeddings; asked for one, {out['detail']}"
+        )
 
 
 # Kinds whose ProviderError text is safe to show (built without any credential in it). Every other
@@ -444,6 +483,7 @@ async def probe_connection(
     model: str = "",
     *,
     reasoning_effort: str | None = None,
+    embedding: bool = False,
 ) -> dict[str, Any]:
     """A 1-call liveness probe of a connection (D-47 slice 3) — `POST /providers/{id}/test` and
     `uro provider test`. Returns `{ok, model, detail}` — `model` is the one actually probed
@@ -451,7 +491,9 @@ async def probe_connection(
     with the safe reason in `detail`, not an error.
     KeyError if the connection doesn't exist; ValueError for an effort the connection can't take.
     With `reasoning_effort` (D-71) the probe sends it, so a model that rejects it fails here rather
-    than on every call of the role it's bound to. Metered (stage `test`, D-66) when it can be."""
+    than on every call of the role it's bound to. Metered (stage `test`, D-66) when it can be.
+    An embedding model is asked for an embedding: one whose name says so, one bound to `embedder`
+    here, or any model with `embedding=True`."""
     from uro_core.providers.base import Message
 
     conn = await store.get_connection(connection_id)
@@ -465,9 +507,16 @@ async def probe_connection(
     router = ProviderRouter(
         bindings={"test": provider}, recorder=getattr(store, "record_llm_call", None)
     )
+    embeds = (
+        embedding
+        or classify_modality(conn.provider, probe_model) == "embedding"
+        or probe_model in await _embedders_on(store, connection_id)
+    )
     try:
-        if classify_modality(conn.provider, probe_model) == "embedding":
-            await router.embed("test", ["ping"])
+        if embeds:
+            vectors = await router.embed("test", ["ping"])
+            if not vectors or not vectors[0]:
+                raise ProviderError("the provider returned no embedding")
         else:
             await router.complete(
                 "test",

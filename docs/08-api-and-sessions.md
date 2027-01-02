@@ -104,7 +104,7 @@ DELETE /providers/{id}                                            delete a conne
 POST /providers/credentials      {provider, access_token, auth_mode?}    store a credential, encrypted at rest (OPERATOR-only; 501 w/o URO_SECRET_KEY)
 PATCH  /providers/credentials/{id} {access_token, refresh_token?}  rotate a key in place; every linked connection uses it (OPERATOR-only)
 DELETE /providers/credentials/{id}                                delete a credential (linked connections unlinked) (OPERATOR-only)
-PUT  /providers/roles/{role}     {connection_id, model}           bind an engine role → connection+model (OPERATOR-only, D-47); embedder needs an embedding model
+PUT  /providers/roles/{role}     {connection_id, model}           bind an engine role → connection+model (OPERATOR-only, D-47); embedder needs an embedding model (on `local` and `openai_compat`, one whose name doesn't say so is asked for an embedding: a live call, D-165)
 DELETE /providers/roles/{role}                                    unbind a role (OPERATOR-only)
 POST /providers/{id}/refresh                                      discover a connection's models → cached_models w/ modality (LIVE call; OPERATOR-only, D-47)
 POST /providers/{id}/test        {model?}                         probe a connection with a 1-token call → {ok, detail} (OPERATOR-only)
