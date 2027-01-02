@@ -11,6 +11,9 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
 ### Fixed
 - **A local embedding model can have any name (D-165).** Binding `embedder` on a `local` or `openai_compat`
   connection refused a model without "embed" in its name, such as `bge-m3`. Uro now asks it for one embedding.
+- **A fighter Uro plays by itself uses what a foe is weak to (`uro-5e`).** It chose by damage alone, so it cast
+  Magic Missile at a troll, which healed it back. It now counts double damage to the Vulnerable, and the
+  healing that fire or acid keeps from a creature that regenerates until burned. Foes choose the same way.
 
 ## [0.30.0] - 2027-01-02
 

@@ -1509,7 +1509,9 @@ class Play:
                 return 0
             if any(m["k"] == "resist" and m["type"] in (k, "all") for m in mods):
                 return 1
-            return 3 if any(m["k"] == "vulnerable" and m["type"] == k for m in mods) else 2
+            if any(m["k"] == "vulnerable" and m["type"] == k for m in mods):
+                return 4
+            return 3 if any(m["k"] == "regen" and k in m.get("stops", []) for m in mods) else 2
 
         return str(max(kinds, key=worth))
 
