@@ -1,13 +1,13 @@
 [project]
 name = "uro-5e"
-version = "0.30.1"
+version = "0.30.2"
 description = "Fifth edition rules for Uro, from the SRD 5.2.1 (5E compatible)"
 license = "MIT AND CC-BY-4.0"
 license-files = ["LICENSE", "LICENSE-SRD"]
 readme = "README.md"
 authors = [{ name = "cupskeee" }]
 requires-python = ">=3.12"
-dependencies = ["uro-core==0.30.1"]
+dependencies = ["uro-core==0.30.2"]
 
 [project.urls]
 Homepage = "https://github.com/cupskeee/uro"
