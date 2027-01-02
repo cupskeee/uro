@@ -370,6 +370,15 @@ async def test_uro_memory_reembed_is_metered(
     assert "re-embedded 1 memory" in result.output
     assert await embed_calls() > before
 
+    # D-164: after changing the embedder, everything moves, and never one world alone
+    result = await asyncio.to_thread(CliRunner().invoke, app, ["memory", "reembed", "--switched"])
+    assert result.exit_code == 0, result.output
+    assert "re-embedded" in result.output
+    result = await asyncio.to_thread(
+        CliRunner().invoke, app, ["memory", "reembed", "--switched", "--world", w.world_id]
+    )
+    assert result.exit_code == 2
+
 
 @pytest_asyncio.fixture
 async def paced(store: PostgresEventStore, monkeypatch: pytest.MonkeyPatch) -> str:

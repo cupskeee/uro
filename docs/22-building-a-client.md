@@ -186,6 +186,8 @@ the story into world state), `planner` (decides what a turn involves), `embedder
 memory — needs an **embedding** model; without one, recall of older beats is off), `dialogue`
 (optional: NPC speech on another model), `judge` (capability probes). One chat model on `default`
 plus an embedding model on `embedder` is a complete setup.
+After changing the embedder of a database that has stories, run `uro memory reembed --switched` once:
+two models' vectors can't be searched together, so older turns aren't recalled until then (D-164).
 
 **The flow:**
 

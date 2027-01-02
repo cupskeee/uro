@@ -8,6 +8,7 @@ be tested offline, not just the plumbing.
 import math
 from collections.abc import AsyncIterator
 
+import pytest
 from uro_core.adapters.postgres.store import PostgresEventStore
 from uro_core.domain.ids import new_id
 from uro_core.errors import ProviderError
@@ -418,6 +419,112 @@ async def test_reembed_never_mixes_two_dimensions_on_a_branch(store: PostgresEve
     assert await store.reembed_memories(other_model, world_id=world.world_id) == (0, 1)
     hits = await store.search(world.main_branch_id, [0.5] * 8, 4)  # still searchable as before
     assert [h.text for h in hits] == [narration]
+
+
+async def _remembered(
+    store: PostgresEventStore, intent: str, narration: str, vector: list[float]
+) -> str:
+    """A world with one beat remembered as the engine does it; its main branch."""
+    from uro_core.domain.events import beat_resolved
+    from uro_core.pipeline.recall import memory_embed_text
+
+    world = await store.create_world(f"test-{new_id()}")
+    commit = await store.append_beat(
+        world.main_branch_id,
+        [beat_resolved(beat_id="b", participant_id="p", intent_text=intent, narration=narration)],
+    )
+    await store.add_memory(
+        branch_id=world.main_branch_id,
+        commit_id=commit.commit_id,
+        kind="beat",
+        text=narration,
+        vector=vector,
+        entity_refs=[],
+        embed_text=memory_embed_text(intent, narration),
+    )
+    return world.main_branch_id
+
+
+async def _vectors(store: PostgresEventStore, branches: list[str]) -> list[list[float]]:
+    async with store.pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT v.vector::text AS v FROM memory_index m "
+            "JOIN embeddings v ON v.content_hash = m.content_hash WHERE m.branch_id = ANY($1)",
+            branches,
+        )
+    return [[float(x) for x in r["v"].strip("[]").split(",")] for r in rows]
+
+
+@pytest.mark.parametrize("dims", [8, 256])  # another size, and another model of the same size
+async def test_switching_the_embedder_moves_every_memory(
+    store: PostgresEventStore, dims: int
+) -> None:
+    # D-164: `reembed` skips a memory of another dimension and can't see another model of the same
+    # one, so a deployment that changed its embedder lost recall of everything told before.
+    from uro_core.pipeline.recall import memory_embed_text
+
+    told = f"The tide comes in at {new_id()}."
+    old = [0.5] * dims
+    a = await _remembered(store, "I wait", told, old)
+    b = await _remembered(store, "I wait", told, old)  # the same text: one vector for two worlds
+    gone = f"Nobody remembers {new_id()}."
+    async with store.pool.acquire() as conn:  # a vector left with no memory
+        await conn.execute(
+            "INSERT INTO embeddings (content_hash, vector) "
+            "VALUES (encode(sha256(convert_to($1, 'UTF8')), 'hex'), $2::vector)",
+            gone,
+            str(old),
+        )
+
+    async def embed(texts: list[str]) -> list[list[float]]:
+        return [hashing_embedding(t) for t in texts]
+
+    assert await store.switch_embedder(embed) >= 2
+    want = hashing_embedding(memory_embed_text("I wait", told))
+    got = await _vectors(store, [a, b])
+    assert len(got) == 2
+    assert all(v == pytest.approx(want, abs=1e-5) for v in got)
+    hits = await store.search(a, want, 4)
+    assert [h.text for h in hits] == [told]  # shown as before, without the intent
+    # a later beat with the orphan's text gets the new model's vector, not the one left behind
+    c = await _remembered(store, "", gone, hashing_embedding(gone))
+    assert (await _vectors(store, [c]))[0] == pytest.approx(hashing_embedding(gone), abs=1e-5)
+
+
+async def test_a_failed_switch_moves_nothing(store: PostgresEventStore) -> None:
+    old = [0.5] * 8
+    branches = [await _remembered(store, "I wait", f"Dusk {new_id()}.", old) for _ in range(3)]
+    calls = 0
+
+    async def dies(texts: list[str]) -> list[list[float]]:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise ProviderError("embedder is down")
+        return [hashing_embedding(t) for t in texts]
+
+    async def empty(texts: list[str]) -> list[list[float]]:
+        return [[] for _ in texts]
+
+    with pytest.raises(ProviderError):
+        await store.switch_embedder(dies, batch=1)
+    with pytest.raises(ValueError, match="nothing moved"):
+        await store.switch_embedder(empty)
+    assert await _vectors(store, branches) == [old] * 3
+
+
+async def test_a_beat_told_during_a_switch_is_moved_too(store: PostgresEventStore) -> None:
+    old = [0.5] * 8
+    first = await _remembered(store, "I wait", f"Dusk {new_id()}.", old)
+    late: list[str] = []
+
+    async def embed(texts: list[str]) -> list[list[float]]:
+        if not late:  # a server still on the old embedder saves a turn meanwhile
+            late.append(await _remembered(store, "I go", f"Dawn {new_id()}.", old))
+        return [hashing_embedding(t) for t in texts]
+
+    await store.switch_embedder(embed)
+    assert {len(v) for v in await _vectors(store, [first, *late])} == {256}
 
 
 async def test_semantic_k_zero_turns_semantic_recall_off(store: PostgresEventStore) -> None:

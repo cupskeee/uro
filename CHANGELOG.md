@@ -21,6 +21,9 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
   the SRD: `prices` (tools, mounts, carts and ships, food and lodging, living costs, hirelings, paid
   spellcasting) and `rules` (travel, mounted and underwater combat, trade, crafting). Each magic item
   says its `value`. They are for reading: nothing is charged by itself.
+- **Changing the embedder keeps the memories (D-164).** Bind the new model, then run
+  `uro memory reembed --switched` once: every memory is embedded again with it, all or nothing. Before,
+  memories of another vector size were skipped, and older turns were no longer recalled.
 
 ### Changed
 - **Strong and deadly foes in `uro-5e` suit the character's level.** They come from the SRD's fight budget for
