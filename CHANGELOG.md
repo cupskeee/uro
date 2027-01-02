@@ -8,6 +8,10 @@ Why things are the way they are is in [`docs/internal/decisions.md`](docs/intern
 
 ## [Unreleased]
 
+## [0.30.1] - 2027-01-02
+
+No migration.
+
 ### Fixed
 - **A local embedding model can have any name (D-165).** Binding `embedder` on a `local` or `openai_compat`
   connection refused a model without "embed" in its name, such as `bge-m3`. Uro now asks it for one embedding.
@@ -1701,7 +1705,8 @@ milestones** below (P1–P10) are the pre-1.0 history folded into this release.
 - Initial design: re-scoped from a consumer *platform* to a headless *engine* (the engine/platform
   boundary). Decisions D-1…D-15 (see [`docs/decisions.md`](docs/internal/decisions.md)).
 
-[Unreleased]: https://github.com/cupskeee/uro/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/cupskeee/uro/compare/v0.30.1...HEAD
+[0.30.1]: https://github.com/cupskeee/uro/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/cupskeee/uro/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/cupskeee/uro/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/cupskeee/uro/compare/v0.27.1...v0.28.0
